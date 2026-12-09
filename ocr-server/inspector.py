@@ -13,6 +13,7 @@ Performance architecture:
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import gc
 import hashlib
@@ -4183,3 +4184,134 @@ def count_document_pages(
         "corrupt": True,
         "error": "Format dokumen tidak valid atau rusak",
     })
+
+
+def render_pdf_pages_for_magnifier(
+    data: bytes,
+    filename: str = "",
+    content_type: str = "",
+    dpi: int = 220,
+    max_pages: int = 8,
+) -> dict[str, Any]:
+    """Render PDF or image pages to high-DPI JPEGs strictly in RAM for inline quick magnification."""
+    try:
+        eff_dpi = max(72, min(300, int(dpi)))
+    except Exception:
+        eff_dpi = 220
+    try:
+        eff_max_pages = max(1, min(15, int(max_pages)))
+    except Exception:
+        eff_max_pages = 8
+
+    if not data:
+        return {
+            "ok": False,
+            "page_count": 0,
+            "rendered_count": 0,
+            "truncated": False,
+            "dpi": eff_dpi,
+            "pages": [],
+            "error": "File kosong",
+        }
+
+    head = data.lstrip()[:8]
+    fname_low = (filename or "").lower()
+    ctype_low = (content_type or "").lower()
+    is_pdf = head.startswith(b"%PDF-") or fname_low.endswith(".pdf") or "pdf" in ctype_low
+
+    if is_pdf:
+        try:
+            doc = pymupdf.open(stream=data, filetype="pdf")
+            try:
+                if getattr(doc, "needs_pass", False):
+                    return {
+                        "ok": False,
+                        "page_count": 0,
+                        "rendered_count": 0,
+                        "truncated": False,
+                        "dpi": eff_dpi,
+                        "pages": [],
+                        "error": "PDF terenkripsi/password",
+                    }
+                page_count = int(len(doc))
+                if page_count <= 0:
+                    return {
+                        "ok": False,
+                        "page_count": 0,
+                        "rendered_count": 0,
+                        "truncated": False,
+                        "dpi": eff_dpi,
+                        "pages": [],
+                        "error": "PDF tidak memiliki halaman",
+                    }
+                limit = min(page_count, eff_max_pages)
+                pages: list[dict[str, Any]] = []
+                for idx in range(limit):
+                    page = doc[idx]
+                    pix = page.get_pixmap(dpi=eff_dpi, alpha=False)
+                    jpg_bytes = pix.tobytes("jpeg", jpg_quality=90)
+                    pages.append(
+                        {
+                            "page": idx + 1,
+                            "width": int(pix.width),
+                            "height": int(pix.height),
+                            "mime": "image/jpeg",
+                            "base64": base64.b64encode(jpg_bytes).decode("ascii"),
+                        }
+                    )
+                return {
+                    "ok": True,
+                    "page_count": page_count,
+                    "rendered_count": len(pages),
+                    "truncated": page_count > limit,
+                    "dpi": eff_dpi,
+                    "pages": pages,
+                }
+            finally:
+                doc.close()
+        except Exception as exc:
+            return {
+                "ok": False,
+                "page_count": 0,
+                "rendered_count": 0,
+                "truncated": False,
+                "dpi": eff_dpi,
+                "pages": [],
+                "error": f"PDF gagal dirender: {exc}",
+            }
+
+    try:
+        arr = np.frombuffer(data, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is not None and img.size > 0:
+            ok_enc, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+            if ok_enc:
+                h, w = img.shape[:2]
+                return {
+                    "ok": True,
+                    "page_count": 1,
+                    "rendered_count": 1,
+                    "truncated": False,
+                    "dpi": eff_dpi,
+                    "pages": [
+                        {
+                            "page": 1,
+                            "width": int(w),
+                            "height": int(h),
+                            "mime": "image/jpeg",
+                            "base64": base64.b64encode(buf.tobytes()).decode("ascii"),
+                        }
+                    ],
+                }
+    except Exception:
+        pass
+
+    return {
+        "ok": False,
+        "page_count": 0,
+        "rendered_count": 0,
+        "truncated": False,
+        "dpi": eff_dpi,
+        "pages": [],
+        "error": "Format dokumen tidak valid atau rusak",
+    }

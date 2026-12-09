@@ -16,6 +16,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import audit_log
@@ -25,6 +26,7 @@ from inspector import (
     cross_check_identity,
     get_annotated_pdf_bytes,
     get_engine_status,
+    render_pdf_pages_for_magnifier,
     warmup_ocr_engines,
 )
 from pelamar_store import STORE
@@ -130,6 +132,25 @@ async def pdf_page_count(file: UploadFile = File(...)):
         filename=file.filename or "",
         content_type=file.content_type or "",
     )
+
+
+@app.post("/render-pdf-pages")
+async def render_pdf_pages_endpoint(
+    file: UploadFile = File(...),
+    dpi: int = Form(220),
+    max_pages: int = Form(8),
+):
+    """Render PDF/image pages to high-DPI JPEGs strictly in RAM for the inline quick magnifier."""
+    data = await file.read()
+    result = await asyncio.to_thread(
+        render_pdf_pages_for_magnifier,
+        data=data,
+        filename=file.filename or "",
+        content_type=file.content_type or "",
+        dpi=dpi,
+        max_pages=max_pages,
+    )
+    return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/analyze")

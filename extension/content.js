@@ -1,0 +1,5085 @@
+/**
+ * Content script for SSCASN Verifikator portal (verifikasi-sscasn.bkn.go.id).
+ *  - Badges applicant cards on Daftar Pelamar (UMUM vs KHUSUS) using local Excel index.
+ *  - Optionally hides KHUSUS cards when user enables the toggle.
+ *  - Reads visible text & document URLs on demand.
+ *  - Auto-frames embedded PDF viewers on /detail:
+ *      * Transkrip / Daftar Nilai -> full single-page fit (#navpanes=0&page=1&view=Fit) + comfortable height.
+ *      * Surat Lamaran -> last page scrolled to bottom-right (#navpanes=0&page=999&view=FitH,9999) for meterai & TTD.
+ *  - Optionally switches ONLY the Transkrip/Daftar Nilai toggle to Valid when all strict checks pass.
+ * NEVER clicks Submit, Simpan, or auto-finalizes verification.
+ */
+
+(function () {
+  const BADGE_CLASS = "verdok-formasi-badge";
+  const KTP_HEADING_RE = /KARTU\s+TANDA\s+PENDUDUK/i;
+  const KTP_HEADING_EXACT_RE = /^KARTU\s+TANDA\s+PENDUDUK(?:\s*\(KTP\))?$/i;
+  const OTHER_ACCORDION_RE =
+    /FORMASI\s+DILAMAR|PENDIDIKAN|SERTIFIKAT\s+BAHASA|RIWAYAT\s+PEKERJAAN|PERSYARATAN\s+UMUM|PERSYARATAN\s+KHUSUS/i;
+  const DANGEROUS_EXPAND_TEXT_RE =
+    /SUBMIT|SIMPAN|TUTUP|VERIFIKASI|KUNCI|EXPAND\s+ALL|COLLAPSE\s+ALL/i;
+  const NON_KTP_IMG_RE =
+    /(?:^data:image\/svg\+xml|\b(?:spinner|loading|loader|placeholder|no[-_]?image|default[-_]?avatar|pas[-_]?foto|avatar|profile)\b)/i;
+  const PDF_VIEWER_PRESETS = {
+    transkrip: {
+      hash: "#navpanes=0&page=1&view=Fit",
+      expandHeight: true,
+    },
+    surat_lamaran: {
+      hash: "#navpanes=0&page=999&view=FitH,9999",
+      expandHeight: false,
+    },
+  };
+  let hideKhusus = false;
+  let badgeTimer = null;
+  let pdfPresetTimer = null;
+  let activeDocFetchCount = 0;
+  let isBadging = false;
+  let badgeVersion = 0;
+  let pelamarCacheLoaded = false;
+  const pelamarCache = new Map();
+  const createdHighlightBlobUrls = new Set();
+  const ktpResizeCleanups = new Set();
+  let viewerLoadSeqCounter = 0;
+  const handledListErrorEls = new WeakMap();
+  let lastHandledListErrorSig = "";
+  let lastHandledListErrorAt = 0;
+  let bodyFallbackSuppressedSig = "";
+  let bodyFallbackSuppressedUntil = 0;
+  let refreshSeqCounter = 0;
+  let refreshTrack = null; // { seq, clickedAt, sawLoading, settled, settledAt }
+  const REFRESH_PENDING_MAX_MS = 1500;
+  const FAST_CLAIM_CLICK_GUARD_MS = 1050;
+  let fastClaimConfig = {
+    enabled: false,
+    mode: "slta",
+    targetJabatan: "ALL_S1",
+    excludeNiks: [],
+    excludeRegs: [],
+    previousNiks: [],
+    emptyState: false,
+    armedAt: 0,
+  };
+  let fastClaimClickGuardUntil = 0;
+  let pendingAutoClaimResult = null;
+  const AGE_GUARD_BANNER_ID = "verdok-age-guard-banner";
+  const AGE_GUARD_MODAL_ID = "verdok-age-guard-modal";
+  const AGE_CUTOFF = { year: 2026, month: 11, day: 27 };
+  const AGE_LIMITS = {
+    SLTA: { minYears: 18, maxYears: 28, minDob: "1998-11-27", maxDob: "2008-11-27", tmsId: "3n" },
+    "D-III": { minYears: 18, maxYears: 30, minDob: "1996-11-27", maxDob: "2008-11-27", tmsId: "3o" },
+    "D-IV": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3p" },
+    "S-1": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3p" },
+    "S-2": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3p" },
+  };
+  let ageGuardOcrContext = null;
+  const ageGuardBypassKeys = new Set();
+  let ageGuardTimer = null;
+  let lastAgeGuardApplicantKey = "";
+  const DETAIL_CLOSE_PENDING_TTL_MS = 60000;
+  let lastDetailIdentity = null;
+  let pendingDetailClose = null;
+
+  function isDetailPageUrl(url = window.location?.href || "") {
+    return /\/detail(?:[/?#]|$)/i.test(String(url || ""));
+  }
+
+  function isListPageUrl(url = window.location?.href || "") {
+    return !isDetailPageUrl(url) && /\/portal\/verification\/verifikator\/[^/?#]+\/?(?:[?#].*)?$/i.test(String(url || ""));
+  }
+
+  function persistPendingDetailClose(entry) {
+    try {
+      if (entry) {
+        chrome?.storage?.local?.set?.({ verdokPendingDetailClose: entry });
+      } else {
+        chrome?.storage?.local?.remove?.("verdokPendingDetailClose");
+      }
+    } catch {
+      // ignore storage errors in restricted contexts/tests
+    }
+  }
+
+  function checkDetailCloseNavigation() {
+    if (!pendingDetailClose) return;
+    if (isListPageUrl()) {
+      if (!pendingDetailClose.confirmedExit && Date.now() - (pendingDetailClose.clickedAt || 0) <= DETAIL_CLOSE_PENDING_TTL_MS) {
+        pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
+        persistPendingDetailClose(pendingDetailClose);
+      }
+    }
+  }
+
+  function markPendingDetailCloseExitIfActive() {
+    if (!pendingDetailClose) return;
+    if (Date.now() - (pendingDetailClose.clickedAt || 0) <= DETAIL_CLOSE_PENDING_TTL_MS) {
+      pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
+      persistPendingDetailClose(pendingDetailClose);
+    }
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("beforeunload", () => {
+      markPendingDetailCloseExitIfActive();
+      for (const u of Array.from(createdHighlightBlobUrls)) {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      }
+      createdHighlightBlobUrls.clear();
+    });
+    window.addEventListener("pagehide", markPendingDetailCloseExitIfActive);
+    window.addEventListener("popstate", checkDetailCloseNavigation);
+    window.addEventListener("hashchange", checkDetailCloseNavigation);
+  }
+
+  function injectStyles() {
+    if (typeof document.createElement !== "function" || !document.head) return;
+    if (document.getElementById("verdok-copilot-styles")) return;
+    const style = document.createElement("style");
+    style.id = "verdok-copilot-styles";
+    style.textContent = `
+      .${BADGE_CLASS} {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin: 0 0 8px 0;
+        padding: 5px 8px;
+        border-radius: 6px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 11.5px;
+        font-weight: 700;
+        line-height: 1.3;
+      }
+      .${BADGE_CLASS}.verdok-umum {
+        background: #e8f7ee;
+        color: #145c32;
+        border: 1px solid #2e9e5b;
+      }
+      .${BADGE_CLASS}.verdok-khusus {
+        background: #fdecec;
+        color: #9b1c1c;
+        border: 1.5px solid #dc2626;
+      }
+      .${BADGE_CLASS}.verdok-unknown {
+        background: #f1f5f9;
+        color: #475569;
+        border: 1px dashed #94a3b8;
+        font-weight: 600;
+      }
+      .${BADGE_CLASS} .verdok-sub {
+        font-weight: 500;
+        font-size: 10.5px;
+        opacity: 0.9;
+      }
+      .verdok-card-khusus {
+        outline: 2px dashed #dc2626 !important;
+        opacity: 0.42 !important;
+        transition: opacity 0.15s ease;
+      }
+      .verdok-card-khusus:hover {
+        opacity: 0.85 !important;
+      }
+      .verdok-card-umum {
+        outline: 2px solid #2e9e5b !important;
+      }
+      .verdok-card-hidden {
+        display: none !important;
+      }
+      .verdok-pdf-transkrip-viewer {
+        min-height: 740px !important;
+      }
+      .verdok-pdf-transkrip-wrap {
+        min-height: 740px !important;
+      }
+      .verdok-pdf-full-viewer {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        height: 82vh !important;
+        min-height: 700px !important;
+        display: block !important;
+        box-sizing: border-box !important;
+      }
+      .verdok-pdf-full-wrap {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        flex: 1 1 100% !important;
+        align-self: stretch !important;
+        grid-column: 1 / -1 !important;
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+        box-sizing: border-box !important;
+      }
+      .verdok-pdf-full-row {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: wrap !important;
+        align-items: center !important;
+        gap: 10px !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+      }
+      .verdok-pdf-full-ancestor {
+        width: 100% !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+      }
+      .verdok-hl-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin: 4px 38px 6px 0;
+        padding: 4px 8px;
+        border-radius: 7px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 11px;
+        line-height: 1.2;
+      }
+      .verdok-ktp-hl-bar {
+        margin: 4px 0 6px 0;
+        width: 100%;
+        flex-basis: 100%;
+      }
+      .verdok-hl-group {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+      }
+      .verdok-hl-btn {
+        appearance: none;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #334155;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        line-height: 1.2;
+      }
+      .verdok-hl-btn:hover {
+        background: #f1f5f9;
+      }
+      .verdok-hl-btn.is-active {
+        background: #0f766e;
+        color: #ffffff;
+        border-color: #0f766e;
+      }
+      .verdok-hl-btn.is-alert {
+        background: #fef2f2;
+        color: #b91c1c;
+        border-color: #ef4444;
+      }
+      .verdok-hl-btn.is-alert.is-active {
+        background: #dc2626;
+        color: #ffffff;
+        border-color: #b91c1c;
+      }
+      .verdok-ktp-host {
+        position: relative !important;
+      }
+      .verdok-ktp-overlay {
+        position: absolute;
+        pointer-events: none;
+        z-index: 25;
+        overflow: visible;
+      }
+      .verdok-hl-hidden {
+        display: none !important;
+      }
+      .verdok-ktp-box {
+        position: absolute;
+        box-sizing: border-box;
+        border-radius: 3px;
+        border: 2px solid;
+        pointer-events: none;
+      }
+      .verdok-hl-sev-ms {
+        background: rgba(22, 163, 74, 0.20);
+        border-color: #15803d;
+      }
+      .verdok-hl-sev-warn {
+        background: rgba(245, 158, 11, 0.24);
+        border-color: #b45309;
+      }
+      .verdok-hl-sev-tms {
+        background: rgba(220, 38, 38, 0.24);
+        border-color: #b91c1c;
+      }
+      .verdok-hl-sev-info {
+        background: rgba(37, 99, 235, 0.18);
+        border-color: #1d4ed8;
+      }
+      .verdok-ktp-tag {
+        position: absolute;
+        left: -2px;
+        top: -17px;
+        padding: 1px 5px;
+        border-radius: 3px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.25;
+        white-space: nowrap;
+        color: #ffffff;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      }
+      .verdok-hl-sev-ms .verdok-ktp-tag {
+        background: #15803d;
+      }
+      .verdok-hl-sev-warn .verdok-ktp-tag {
+        background: #b45309;
+      }
+      .verdok-hl-sev-tms .verdok-ktp-tag {
+        background: #b91c1c;
+      }
+      .verdok-hl-sev-info .verdok-ktp-tag {
+        background: #1d4ed8;
+      }
+      #${AGE_GUARD_BANNER_ID} {
+        position: sticky;
+        top: 8px;
+        z-index: 9998;
+        margin: 8px 16px;
+        padding: 10px 14px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #991b1b, #b91c1c);
+        color: #ffffff;
+        border: 2px solid #fecaca;
+        box-shadow: 0 8px 24px rgba(153, 27, 27, 0.35);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 13px;
+        line-height: 1.4;
+      }
+      #${AGE_GUARD_BANNER_ID} .verdok-ag-title {
+        font-size: 14px;
+        font-weight: 800;
+        letter-spacing: 0.2px;
+        margin-bottom: 2px;
+      }
+      #${AGE_GUARD_BANNER_ID} .verdok-ag-sub {
+        font-size: 12px;
+        opacity: 0.96;
+      }
+      #${AGE_GUARD_MODAL_ID} {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483646;
+        background: rgba(15, 23, 42, 0.72);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      #${AGE_GUARD_MODAL_ID} .verdok-ag-card {
+        width: 100%;
+        max-width: 480px;
+        background: #ffffff;
+        color: #0f172a;
+        border-radius: 14px;
+        border: 3px solid #dc2626;
+        box-shadow: 0 24px 48px rgba(0, 0, 0, 0.4);
+        overflow: hidden;
+      }
+      #${AGE_GUARD_MODAL_ID} .verdok-ag-head {
+        background: #b91c1c;
+        color: #ffffff;
+        padding: 14px 18px;
+        font-size: 15px;
+        font-weight: 800;
+      }
+      #${AGE_GUARD_MODAL_ID} .verdok-ag-body {
+        padding: 16px 18px;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      #${AGE_GUARD_MODAL_ID} .verdok-ag-meta {
+        margin: 10px 0;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        font-size: 12.5px;
+        color: #7f1d1d;
+      }
+      #${AGE_GUARD_MODAL_ID} .verdok-ag-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: flex-end;
+        padding: 12px 18px 16px;
+        background: #f8fafc;
+        border-top: 1px solid #e2e8f0;
+      }
+      #${AGE_GUARD_MODAL_ID} .verdok-ag-btn-safe {
+        appearance: none;
+        border: none;
+        background: #0f766e;
+        color: #ffffff;
+        padding: 9px 14px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      #${AGE_GUARD_MODAL_ID} .verdok-ag-btn-override {
+        appearance: none;
+        border: 1px solid #fca5a5;
+        background: #ffffff;
+        color: #991b1b;
+        padding: 9px 12px;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  /**
+   * Event-driven DOM condition waiter backed by MutationObserver (+ safety poll fallback).
+   * Resolves in <5ms the exact frame React/MUI mounts or updates target elements.
+   */
+  function waitForCondition(checkFn, timeoutMs = 2000, pollIntervalMs = 60) {
+    const immediate = checkFn();
+    if (immediate) return Promise.resolve(immediate);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        obs.disconnect();
+        clearInterval(intervalId);
+        clearTimeout(timeoutId);
+        resolve(val);
+      };
+
+      const check = () => {
+        try {
+          const v = checkFn();
+          if (v) done(v);
+        } catch {
+          // ignore transient DOM errors
+        }
+      };
+
+      const obs = new MutationObserver(check);
+      if (document.body) {
+        obs.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["src", "data", "style", "class", "aria-expanded", "open", "data-state", "hidden"],
+        });
+      }
+      const intervalId = setInterval(check, pollIntervalMs);
+      const timeoutId = setTimeout(() => done(null), timeoutMs);
+    });
+  }
+
+  function findApplicantCards() {
+    // Match cards on Daftar Pelamar: containers holding a VERIFIKASI button + NIK + Nomor Registrasi
+    const buttons = Array.from(document.querySelectorAll("button, a")).filter((el) =>
+      /^\s*VERIFIKASI\s*$/i.test(el.innerText || "")
+    );
+    const cards = [];
+    const seen = new Set();
+
+    for (const btn of buttons) {
+      let node = btn.parentElement;
+      let best = null;
+      for (let depth = 0; depth < 7 && node && node !== document.body; depth++) {
+        const txt = node.innerText || "";
+        const hasNik = /\b\d{16}\b/.test(txt);
+        const hasReg = /Nomor\s+Registrasi/i.test(txt);
+        if (hasNik && hasReg) {
+          // Ensure we didn't climb up to the grid wrapper containing multiple cards
+          const verifCount = Array.from(node.querySelectorAll("button, a")).filter((b) =>
+            /^\s*VERIFIKASI\s*$/i.test(b.innerText || "")
+          ).length;
+          if (verifCount === 1) {
+            best = node;
+          } else {
+            break;
+          }
+        }
+        node = node.parentElement;
+      }
+      if (best && !seen.has(best)) {
+        seen.add(best);
+        const txt = best.innerText || "";
+        const nikMatch = txt.match(/NIK\s*[:\n\r\s]+(\d{16})/i) || txt.match(/\b(\d{16})\b/);
+        const regMatch = txt.match(/Nomor\s+Registrasi\s*[:\n\r\s]+(\d{12,20})/i);
+        cards.push({
+          el: best,
+          nik: nikMatch ? nikMatch[1] : "",
+          noRegister: regMatch ? regMatch[1] : "",
+        });
+      }
+    }
+    return cards;
+  }
+
+  function applyCardBadge(cardInfo, rec) {
+    const { el } = cardInfo;
+    el.classList.remove("verdok-card-khusus", "verdok-card-umum", "verdok-card-hidden");
+
+    let badge = el.querySelector(`:scope > .${BADGE_CLASS}`);
+    if (!badge) {
+      badge = document.createElement("div");
+      badge.className = BADGE_CLASS;
+      el.prepend(badge);
+    }
+
+    if (!rec) {
+      badge.className = `${BADGE_CLASS} verdok-unknown`;
+      badge.innerHTML = `<span>⚪ Belum ada di Excel</span><span class="verdok-sub">(Klik Get Excel Terbaru di Co-Pilot)</span>`;
+      return;
+    }
+
+    el.dataset.verdokJabatan = rec.jabatan || "";
+    el.dataset.verdokPendidikan = rec.pendidikan || "";
+    el.dataset.verdokIsUmum = rec.is_umum ? "1" : "0";
+
+    const extraParts = [];
+    if (rec.pendidikan) extraParts.push(rec.pendidikan);
+    if (rec.ipk) extraParts.push(`IPK ${rec.ipk}`);
+    if (rec.tgl_lahir_ktp && rec.tgl_lahir_ijazah && rec.tgl_lahir_ktp !== rec.tgl_lahir_ijazah) {
+      extraParts.push("⚠️ Beda Tgl Lahir KTP/Ijazah");
+    }
+    const extraHtml = extraParts.length
+      ? `<span class="verdok-sub">• ${extraParts.join(" • ")}</span>`
+      : "";
+
+    if (rec.is_umum) {
+      badge.className = `${BADGE_CLASS} verdok-umum`;
+      badge.innerHTML = `<span>🟢 UMUM</span>${extraHtml}`;
+      el.classList.add("verdok-card-umum");
+    } else {
+      const jf = rec.jenis_formasi || "KHUSUS";
+      const disab = rec.jenis_disabilitas && !/non/i.test(rec.jenis_disabilitas)
+        ? ` (${rec.jenis_disabilitas})`
+        : "";
+      badge.className = `${BADGE_CLASS} verdok-khusus`;
+      badge.innerHTML = `<span>⛔ KHUSUS: ${jf}${disab}</span>${extraHtml}`;
+      el.classList.add("verdok-card-khusus");
+      if (hideKhusus) {
+        el.classList.add("verdok-card-hidden");
+      }
+    }
+  }
+
+  async function badgeDashboardCards(force = false) {
+    if (isBadging) return;
+    const cards = findApplicantCards();
+    if (!cards.length) return;
+    injectStyles();
+
+    if (force) {
+      badgeVersion += 1;
+      pelamarCache.clear();
+      pelamarCacheLoaded = false;
+    }
+    const pending = cards.filter((c) => {
+      const key = `${c.nik}|${c.noRegister}|${hideKhusus ? 1 : 0}|${badgeVersion}`;
+      return c.el.dataset.verdokKey !== key;
+    });
+    if (!pending.length) return;
+
+    const missingNiks = [];
+    const missingRegs = [];
+    for (const c of pending) {
+      const hasCached =
+        pelamarCacheLoaded &&
+        ((c.nik && pelamarCache.has(c.nik)) || (c.noRegister && pelamarCache.has(c.noRegister)));
+      if (!hasCached) {
+        if (c.nik) missingNiks.push(c.nik);
+        if (c.noRegister) missingRegs.push(c.noRegister);
+      }
+    }
+
+    isBadging = true;
+    try {
+      if (missingNiks.length || missingRegs.length || !pelamarCacheLoaded) {
+        const resp = await chrome.runtime.sendMessage({
+          type: "LOOKUP_PELAMAR",
+          niks: missingNiks.length ? missingNiks : pending.map((c) => c.nik).filter(Boolean),
+          noRegisters: missingRegs.length ? missingRegs : pending.map((c) => c.noRegister).filter(Boolean),
+        });
+        if (!resp?.ok || !resp.loaded) return;
+        pelamarCacheLoaded = true;
+        const results = resp.results || {};
+        for (const c of pending) {
+          const rec = results[c.nik] || results[c.noRegister] || null;
+          if (c.nik) pelamarCache.set(c.nik, rec);
+          if (c.noRegister) pelamarCache.set(c.noRegister, rec);
+        }
+      }
+      for (const card of pending) {
+        const rec =
+          (card.nik && pelamarCache.get(card.nik)) ||
+          (card.noRegister && pelamarCache.get(card.noRegister)) ||
+          null;
+        applyCardBadge(card, rec);
+        card.el.dataset.verdokKey = `${card.nik}|${card.noRegister}|${hideKhusus ? 1 : 0}|${badgeVersion}`;
+      }
+    } catch {
+      // Local server offline — silently skip
+    } finally {
+      setTimeout(() => {
+        isBadging = false;
+      }, 60);
+    }
+  }
+
+  function scheduleBadgeScan() {
+    if (isBadging) return;
+    clearTimeout(badgeTimer);
+    badgeTimer = setTimeout(() => badgeDashboardCards(false), 180);
+  }
+
+  // Load saved toggle preference
+  chrome.storage?.local?.get(["hideKhusus"], (res) => {
+    hideKhusus = Boolean(res?.hideKhusus);
+    scheduleBadgeScan();
+  });
+
+  // Re-badge when SSCASN renders new cards (pagination / filter / SPA navigation)
+  // and auto-frame newly mounted PDF viewers on /detail pages (manual clicks too).
+  const observer = new MutationObserver((mutations) => {
+    let hasAddedElement = false;
+    let hasViewerMutation = false;
+    for (const m of mutations) {
+      if (m.type === "attributes") {
+        const tag = String(m.target?.tagName || "").toUpperCase();
+        if (tag === "IFRAME" || tag === "EMBED" || tag === "OBJECT") {
+          hasViewerMutation = true;
+        }
+        continue;
+      }
+      if (m.target?.classList?.contains?.(BADGE_CLASS) || m.target?.closest?.(`.${BADGE_CLASS}`)) {
+        continue;
+      }
+      for (const n of Array.from(m.addedNodes || [])) {
+        if (n.nodeType !== 1) continue;
+        if (n.id === AGE_GUARD_BANNER_ID || n.id === AGE_GUARD_MODAL_ID) {
+          continue;
+        }
+        if (!n.classList?.contains(BADGE_CLASS) && !n.closest?.(`.${BADGE_CLASS}`)) {
+          hasAddedElement = true;
+        }
+        const tag = String(n.tagName || "").toUpperCase();
+        if (
+          tag === "IFRAME" ||
+          tag === "EMBED" ||
+          tag === "OBJECT" ||
+          (typeof n.querySelector === "function" &&
+            n.querySelector("iframe[src], embed[src], object[data]"))
+        ) {
+          hasViewerMutation = true;
+        }
+      }
+      if (!hasViewerMutation) {
+        for (const n of Array.from(m.removedNodes || [])) {
+          if (n.nodeType !== 1) continue;
+          const tag = String(n.tagName || "").toUpperCase();
+          if (
+            tag === "IFRAME" ||
+            tag === "EMBED" ||
+            tag === "OBJECT" ||
+            n.classList?.contains?.("verdok-pdf-full-wrap") ||
+            (typeof n.querySelector === "function" &&
+              n.querySelector("iframe[src], embed[src], object[data]"))
+          ) {
+            hasViewerMutation = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!isBadging && hasAddedElement) {
+      scheduleBadgeScan();
+      scheduleAgeGuardRefresh();
+    }
+    if (hasViewerMutation) schedulePdfViewerScan();
+    checkDetailCloseNavigation();
+    if (isListPageUrl()) {
+      updateRefreshTrackState(hasAddedElement);
+      if (fastClaimConfig.enabled) {
+        tryFastClaimOnList("observer");
+      }
+    } else if (isDetailPageUrl()) {
+      disarmFastClaim();
+      fastClaimClickGuardUntil = 0;
+    }
+  });
+  if (document.body) {
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src", "data", "disabled", "aria-disabled"],
+    });
+    schedulePdfViewerScan();
+  }
+
+  function dmyToIso(dmy) {
+    if (!dmy) return "";
+    const m = dmy.match(/(\d{1,2})[-/.](\d{1,2})[-/.](19\d{2}|20\d{2})/);
+    if (!m) return "";
+    return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  }
+
+  function collectLeafCells() {
+    const out = [];
+    const nodes = document.querySelectorAll("td, th, div");
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.children.length > 0) continue;
+      const txt = (el.textContent || "").trim();
+      if (txt) out.push({ el, text: txt });
+    }
+    return out;
+  }
+
+  function readTableFieldFromCells(cells, labelRegex) {
+    for (let i = 0; i < cells.length; i++) {
+      if (labelRegex.test(cells[i].text)) {
+        const next = cells[i].el.nextElementSibling;
+        if (next) {
+          const val = (next.textContent || "").trim();
+          if (val) return val;
+        }
+      }
+    }
+    return "";
+  }
+
+  function extractPageData() {
+    const bodyText = document.body ? document.body.innerText || "" : "";
+
+    const tglIjazahMatch = bodyText.match(/Tgl\s*Lahir\s*Ijazah\s*[:\-]?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4})/i);
+    const tglKtpMatch = bodyText.match(/Tgl\s*Lahir\s*KTP\s*[:\-]?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4})/i);
+    const tmpHeaderMatch = bodyText.match(/([^\n\r,]{2,45}),\s*Tgl\s*Lahir\s*Ijazah/i);
+    const tmpKtpMatch = bodyText.match(/Tempat\s*Lahir\s*KTP\s*[:\-]?\s*([^\n\r]+)/i);
+    const tmpIjazahMatch = bodyText.match(/Tempat\s*Lahir\s*Ijazah\s*[:\-]?\s*([^\n\r]+)/i);
+    const namaKtpMatch = bodyText.match(/Nama\s*(?:Sesuai\s*)?KTP\s*[:\-]?\s*([^\n\r]+)/i);
+    const regMatch = bodyText.match(/#(\d{12,20})/) || bodyText.match(/Nomor\s+Registrasi\s*[:\-]?\s*(\d{12,20})/i);
+    const noRegister = regMatch ? regMatch[1] : "";
+
+    // Find 16-digit NIK while excluding Nomor Registrasi (SSCASN Kemenkum no_register starts with 30...)
+    const all16 = Array.from(bodyText.matchAll(/\b(\d{16})\b/g)).map((m) => m[1]);
+    // Prefer the 16-digit number appearing right before "Tgl Lahir" in the profile header
+    const headerNikMatch = bodyText.match(/\b(\d{16})\b[^\n]{0,30}\r?\n[^\n]{0,80}Tgl\s*Lahir\s*Ijazah/i);
+    const nikVal =
+      (headerNikMatch && headerNikMatch[1] !== noRegister ? headerNikMatch[1] : "") ||
+      all16.find((n) => n !== noRegister && !n.startsWith("3038") && !n.startsWith("3004")) ||
+      all16.find((n) => n !== noRegister) ||
+      "";
+
+    // Extract applicant Name from line directly above NIK in SSCASN profile header if table field is absent
+    let headerNama = "";
+    if (nikVal) {
+      const lines = bodyText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const nikIdx = lines.findIndex((l) => l.includes(nikVal));
+      if (nikIdx > 0) {
+        const prev = lines[nikIdx - 1];
+        if (/^[A-Za-z][A-Za-z\s.'`,-]{2,60}$/.test(prev) && !/verifikasi|pelamar|daftar|nik/i.test(prev)) {
+          headerNama = prev;
+        }
+      }
+    }
+
+    // Single-pass DOM scan for all detail page table fields (7x faster than querying DOM 7 times)
+    const leafCells = collectLeafCells();
+    const parseIpkVal = (raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return "";
+      const m = s.match(/(?:^|[^\d])([0-4](?:[.,]\d{1,3})?)(?=$|[^\d])/);
+      if (!m) return "";
+      const norm = m[1].replace(",", ".");
+      const num = parseFloat(norm);
+      return Number.isFinite(num) && num > 0 && num <= 4.0 ? norm : "";
+    };
+    const ipkRawCell = readTableFieldFromCells(
+      leafCells,
+      /^(?:Nilai\s*)?IPK(?:\s*\/\s*Nilai)?(?:\s*[:\-])?$|^(?:Nilai\s*\/\s*IPK|Nilai\s+IPK\s*\/\s*Ijazah|Indeks\s+Prestasi(?:\s+Kumulatif)?)(?:\s*[:\-])?$/i
+    );
+    const ipkTextRe =
+      /(?:Nilai\s*(?:\/\s*)?IPK|IPK(?:\s*\/\s*Nilai)?|Indeks\s+Prestasi(?:\s+Kumulatif)?)\s*[:\-]?\s*([0-4](?:[.,]\d{1,3})?)(?=$|[^\d.,])/i;
+    const ipkFieldVal =
+      (ipkRawCell
+        ? parseIpkVal(ipkRawCell) ||
+          (/^[-—–]+$|^(?:n\/a|kosong|tidak\s+ada)$/i.test(ipkRawCell) ? "" : "")
+        : "") ||
+      (!/^[-—–]+$|^(?:n\/a|kosong|tidak\s+ada)$/i.test(ipkRawCell || "")
+        ? parseIpkVal((bodyText.match(ipkTextRe) || [])[1]) ||
+          parseIpkVal(((document.body?.textContent || "").match(ipkTextRe) || [])[1])
+        : "");
+    const namaField =
+      readTableFieldFromCells(leafCells, /^Nama(?:\s+(?:Sesuai\s+)?KTP|\s+Pelamar|\s+Lengkap)?$/i) ||
+      (namaKtpMatch ? namaKtpMatch[1].trim() : "") ||
+      headerNama;
+    const tmpKtpField =
+      readTableFieldFromCells(leafCells, /^Tempat\s+Lahir(?:\s+KTP)?$/i) ||
+      (tmpKtpMatch ? tmpKtpMatch[1].trim() : "") ||
+      (tmpHeaderMatch ? tmpHeaderMatch[1].trim() : "");
+    const tmpIjazahField =
+      readTableFieldFromCells(leafCells, /^Tempat\s+Lahir\s+Ijazah$/i) ||
+      (tmpIjazahMatch ? tmpIjazahMatch[1].trim() : "") ||
+      (tmpHeaderMatch ? tmpHeaderMatch[1].trim() : "");
+    const jabatanField = readTableFieldFromCells(leafCells, /^Jabatan$/i);
+    const jenisFormasiField = readTableFieldFromCells(leafCells, /^Jenis\s+Formasi$/i);
+    const lokasiFormasiField = readTableFieldFromCells(leafCells, /^Lokasi\s+Formasi$/i);
+    const prodiField =
+      readTableFieldFromCells(leafCells, /^Kualifikasi\s+Pendidikan\s+Pada\s+Formasi$/i) ||
+      readTableFieldFromCells(leafCells, /^(?:Program\s+Studi|Pendidikan)$/i);
+    const perguruanTinggiField = readTableFieldFromCells(
+      leafCells,
+      /^(?:Perguruan\s+Tinggi(?:\s*\/\s*Sekolah)?|Nama\s+(?:Perguruan\s+Tinggi|Sekolah)|Asal\s+Sekolah)$/i
+    );
+    const tglIjazahDocField = readTableFieldFromCells(leafCells, /^Tanggal\s+Ijazah$/i);
+    const tahunLulusField = readTableFieldFromCells(leafCells, /^Tahun\s+Lulus$/i);
+
+    let formasi = "Umum";
+    const jenisFormasiLine =
+      jenisFormasiField ||
+      (bodyText.match(/Jenis\s+(?:Formasi|Kebutuhan)\s*[:\-]?\s*([^\n\r]+)/i)?.[1] || "").trim();
+    const sanitizedBody = bodyText
+      .replace(/bukan\s+penyandang\s+disabilitas/gi, "")
+      .replace(/non[\s-]*disabilitas/gi, "")
+      .replace(/kecuali[^\n\r]{0,120}(?:cum\s*laude|lulusan\s*terbaik)/gi, "");
+    const jfSource = jenisFormasiLine || sanitizedBody;
+    if (/cum\s*laude|lulusan\s*terbaik/i.test(jfSource)) formasi = "Cum Laude";
+    else if (
+      /penyandang\s*disabilitas|formasi\s*disabilitas/i.test(jfSource) ||
+      (jenisFormasiLine && /\bdisabilitas\b/i.test(jenisFormasiLine))
+    ) {
+      formasi = "Disabilitas";
+    } else if (/orang\s*asli\s*papua|putra\/putri\s*papua|\boap\b/i.test(jfSource)) formasi = "OAP";
+
+    const meteraiInfoMatch = bodyText.match(/Berkas\s+menggunakan\s+meterai[^\n\r]*/i);
+    const meteraiInfo = meteraiInfoMatch ? meteraiInfoMatch[0].trim() : "";
+
+    const links = Array.from(document.querySelectorAll("a[href]")).map((a) => a.href);
+    const videoUrl =
+      links.find((u) => /youtube\.com|youtu\.be|drive\.google\.com/i.test(u)) ||
+      (bodyText.match(/https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be|drive\.google\.com)\S+/i) || [""])[0];
+
+    const docs = [];
+    const seen = new Set();
+    const addDoc = (item) => {
+      const key = item.url || item.buttonText;
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      docs.push(item);
+    };
+
+    // 1. Pick the actual KTP image strictly inside the KTP section scope (never climbing into profile Pas Foto!)
+    const scopedKtpCandidates = [];
+    const fallbackKtpCandidates = [];
+    const pushKtpCandidate = (list, img) => {
+      if (img && img.src && !list.includes(img)) list.push(img);
+    };
+    const ktpAcc = findKtpAccordion();
+    if (ktpAcc) {
+      for (const panel of getKtpPanelScopes(ktpAcc)) {
+        const imgs =
+          panel.tagName === "IMG"
+            ? [panel]
+            : Array.from(panel.querySelectorAll ? panel.querySelectorAll("img") : []);
+        imgs.forEach((img) => pushKtpCandidate(scopedKtpCandidates, img));
+      }
+    } else {
+      const ktpHeading = leafCells.find((c) => /KARTU\s+TANDA\s+PENDUDUK/i.test(c.text))?.el ||
+        Array.from(
+          document.querySelectorAll("mat-panel-title, mat-expansion-panel-header, h1, h2, h3, h4, h5, h6, p, span, button")
+        ).find(
+          (el) => el.children.length === 0 && /KARTU\s+TANDA\s+PENDUDUK/i.test((el.textContent || "").trim())
+        );
+      if (ktpHeading) {
+        let box = ktpHeading.parentElement;
+        for (let i = 0; i < 4 && box && box !== document.body; i++) {
+          if (hasDangerousOrSiblingContent(box)) break;
+          if (!isExplicitAccordionItem(box) && hasPrecedingProfileSibling(box, ktpHeading)) break;
+          const imgs = Array.from(box.querySelectorAll("img")).filter((img) => img.src);
+          if (imgs.length) {
+            imgs.forEach((img) => pushKtpCandidate(scopedKtpCandidates, img));
+            break;
+          }
+          box = box.parentElement;
+        }
+      }
+    }
+    document.querySelectorAll('img[alt*="KTP" i]').forEach((img) => {
+      pushKtpCandidate(fallbackKtpCandidates, img);
+    });
+    const ktpImg = pickBestKtpImg(scopedKtpCandidates, fallbackKtpCandidates);
+    if (ktpImg && ktpImg.src) {
+      addDoc({
+        url: ktpImg.src,
+        label: "e-KTP Pelamar (langsung dari halaman)",
+        kind: "image",
+        docType: "ktp",
+        mode: "direct",
+      });
+    }
+
+    // 2. Document preview buttons under Persyaratan Umum (e.g. Transkrip, Surat Lamaran)
+    const docButtons = Array.from(document.querySelectorAll("button")).filter((b) => {
+      const t = (b.innerText || "").trim();
+      if (!t || /^(TUTUP|SIMPAN\s+DRAF|SUBMIT\s+VERIFIKASI|Buka\s+Kunci|Expand\s+All|Collapse\s+All|Change\s+Password|Keluar)/i.test(t)) {
+        return false;
+      }
+      return /Transkrip|Daftar\s+Nilai|Surat\s+Lamaran|Surat\s+Pernyataan|Akreditasi|Disabilitas|Papua|OAP|Akta/i.test(t);
+    });
+    docButtons.forEach((b) => {
+      const label = (b.innerText || "").trim().slice(0, 80);
+      let docType = "auto";
+      if (/Transkrip|Daftar\s+Nilai/i.test(label)) docType = "transkrip";
+      else if (/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(label)) docType = "surat_lamaran";
+      else if (/Akreditasi/i.test(label)) docType = "akreditasi";
+      else if (/Disabilitas/i.test(label)) docType = "disabilitas";
+      else if (/Papua|OAP|Akta/i.test(label)) docType = "oap";
+      addDoc({
+        buttonText: label,
+        label,
+        kind: "pdf",
+        docType,
+        mode: "modal_button",
+      });
+    });
+
+    // 3. Any already-open iframe/embed/object PDFs
+    document.querySelectorAll("iframe[src], embed[src], object[data]").forEach((el, idx) => {
+      const url = getViewerBaseUrl(el);
+      if (!url || url === "about:blank") return;
+      const absUrl = new URL(url, window.location.href).href;
+      addDoc({ url: absUrl, label: `PDF Terbuka #${idx + 1}`, kind: "pdf", docType: "auto", mode: "direct" });
+    });
+
+    if (isDetailPageUrl() && (nikVal || noRegister)) {
+      lastDetailIdentity = {
+        nik: nikVal,
+        noRegister,
+        nama: namaField || "",
+        applicantKey: nikVal || noRegister || "",
+        url: window.location?.href || "",
+      };
+    }
+
+    return {
+      url: window.location.href,
+      title: document.title,
+      nik: nikVal,
+      no_register: noRegister,
+      nama: namaField,
+      tempat_lahir_ktp: tmpKtpField,
+      tempat_lahir_ijazah: tmpIjazahField,
+      jabatan: jabatanField,
+      jenis_formasi: jenisFormasiField || "",
+      lokasi_formasi: lokasiFormasiField,
+      prodi: prodiField,
+      perguruan_tinggi: perguruanTinggiField,
+      tgl_ijazah_doc: dmyToIso(tglIjazahDocField),
+      tahun_lulus: (tahunLulusField.match(/\b(19|20)\d{2}\b/) || [""])[0],
+      tgl_lahir_ktp: tglKtpMatch ? dmyToIso(tglKtpMatch[1]) : "",
+      tgl_lahir_ijazah: tglIjazahMatch ? dmyToIso(tglIjazahMatch[1]) : "",
+      ipk: ipkFieldVal,
+      formasi,
+      meterai_info: meteraiInfo,
+      video_url: videoUrl,
+      raw_snippet: bodyText.slice(0, 3000),
+      docs,
+    };
+  }
+
+  function blobToBase64Native(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = String(reader.result || "");
+        const commaIdx = res.indexOf(",");
+        resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : "");
+      };
+      reader.onerror = () => reject(reader.error || new Error("FileReader gagal"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function fetchDocumentAsBase64(url) {
+    if (url.startsWith("data:")) {
+      const commaIdx = url.indexOf(",");
+      const header = url.slice(5, commaIdx);
+      const contentType = header.split(";")[0] || "application/octet-stream";
+      const base64 = url.slice(commaIdx + 1);
+      return { base64, contentType, size: Math.floor((base64.length * 3) / 4) };
+    }
+    const resp = await fetch(url, { credentials: "include" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const contentType = resp.headers.get("content-type") || "application/octet-stream";
+    const blob = await resp.blob();
+    const base64 = await blobToBase64Native(blob);
+    return { base64, contentType, size: blob.size };
+  }
+
+  function findSingleDocCardContainer(btn) {
+    let node = btn?.parentElement;
+    for (let i = 0; i < 12 && node && node !== document.body; i++) {
+      const cbs = node.querySelectorAll('input[type="checkbox"]');
+      const sws = node.querySelectorAll('[role="switch"]');
+      if (cbs.length === 1 || (cbs.length === 0 && sws.length === 1)) {
+        return node;
+      }
+      if (cbs.length > 1 || sws.length > 1) {
+        return null;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  function closeViewerNear(viewerEl, scopeEl, excludeBtn = null) {
+    // Strictly close ONLY the viewer's own X button or modal close — NEVER footer TUTUP/SIMPAN/SUBMIT
+    const searchRoots = [viewerEl?.parentElement, viewerEl?.parentElement?.parentElement, scopeEl].filter(Boolean);
+    for (const root of searchRoots) {
+      const closeBtn = Array.from(root.querySelectorAll('button, [role="button"]')).find((b) => {
+        if (b === excludeBtn || b.disabled || b.offsetParent === null) return false;
+        if (b.closest && b.closest(".verdok-hl-bar")) return false;
+        const t = (b.innerText || "").trim();
+        if (/SUBMIT|SIMPAN|VERIFIKASI|KUNCI/i.test(t)) return false;
+        const aria = (b.getAttribute("aria-label") || "").trim();
+        const title = (b.getAttribute("title") || "").trim();
+        return (
+          /^(×|✕|✖|x|close)$/i.test(t) ||
+          /^(close|tutup)\b/i.test(aria) ||
+          /^(close|tutup)\b/i.test(title) ||
+          b.classList.contains("btn-close")
+        );
+      });
+      if (closeBtn) {
+        closeBtn.click();
+        return true;
+      }
+    }
+
+    // Fallback for SSCASN's icon-only SVG close button (pink [X] at top-right of PDF viewer):
+    // strictly stay inside the viewer's immediate wrapper, NEVER climbing into card/page containers.
+    const tightRoots = [viewerEl?.parentElement, viewerEl?.parentElement?.parentElement].filter(Boolean);
+    for (const root of tightRoots) {
+      if (root === document || root === document.body || root === scopeEl) break;
+      if (excludeBtn && typeof root.contains === "function" && root.contains(excludeBtn)) break;
+      if (root.querySelectorAll('input[type="checkbox"], [role="switch"]').length > 0) break;
+
+      const iconBtns = Array.from(root.querySelectorAll('button, [role="button"]')).filter((b) => {
+        if (b === excludeBtn || b.disabled || b.offsetParent === null) return false;
+        if (b.closest && b.closest(".verdok-hl-bar")) return false;
+        const t = (b.innerText || "").trim();
+        if (t && !/^[×✕✖x]$/i.test(t)) return false;
+        const aria = (b.getAttribute("aria-label") || "").trim();
+        const title = (b.getAttribute("title") || "").trim();
+        if (
+          /download|unduh|print|cetak|zoom|rotate|putar|open|buka|tab|window|external|fullscreen|submit|simpan|verifikasi|kunci/i.test(
+            `${aria} ${title}`
+          )
+        ) {
+          return false;
+        }
+        if (b.closest && b.closest("a")) return false;
+        if (b.querySelector && b.querySelector("a")) return false;
+        return Boolean(b.querySelector && b.querySelector("svg, i"));
+      });
+      if (iconBtns.length === 1) {
+        iconBtns[0].click();
+        return true;
+      }
+      if (iconBtns.length > 1 && typeof viewerEl?.getBoundingClientRect === "function") {
+        const vr = viewerEl.getBoundingClientRect();
+        const best = iconBtns
+          .map((b) => {
+            const br = typeof b.getBoundingClientRect === "function" ? b.getBoundingClientRect() : null;
+            const dist = br ? Math.hypot(br.right - vr.right, br.top - vr.top) : Number.POSITIVE_INFINITY;
+            return { b, dist };
+          })
+          .sort((a, c) => a.dist - c.dist)[0];
+        if (best && Number.isFinite(best.dist)) {
+          best.b.click();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function stripUrlHash(url) {
+    return String(url || "").split("#")[0].trim();
+  }
+
+  function getViewerRawUrl(el) {
+    return (el?.getAttribute?.("src") || el?.getAttribute?.("data") || "").trim();
+  }
+
+  function getViewerBaseUrl(el) {
+    const raw = getViewerRawUrl(el);
+    const stripped = stripUrlHash(raw);
+    const orig = el?.dataset?.verdokOriginalUrl || "";
+    const annot = el?.dataset?.verdokAnnotatedUrl || "";
+    if ((!raw || raw === "about:blank") && orig) {
+      return orig;
+    }
+    if (annot && stripped === annot && orig) {
+      return orig;
+    }
+    return stripped;
+  }
+
+  function inferDocTypeFromLabel(label) {
+    const t = String(label || "").trim();
+    if (!t) return "";
+    if (/Transkrip|Daftar\s+Nilai/i.test(t)) return "transkrip";
+    if (/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(t)) return "surat_lamaran";
+    return "";
+  }
+
+  function inferViewerDocType(viewerEl) {
+    const scope = findSingleDocCardContainer(viewerEl);
+    if (!scope || scope === document || scope === document.body) return "";
+    const btns = Array.from(scope.querySelectorAll("button"));
+    let hasTranskrip = false;
+    let hasLamaran = false;
+    for (const b of btns) {
+      const kind = inferDocTypeFromLabel((b.innerText || b.textContent || "").trim());
+      if (kind === "transkrip") hasTranskrip = true;
+      else if (kind === "surat_lamaran") hasLamaran = true;
+    }
+    if (hasTranskrip && !hasLamaran) return "transkrip";
+    if (hasLamaran && !hasTranskrip) return "surat_lamaran";
+    if (!hasTranskrip && !hasLamaran) {
+      const txt = String(scope.innerText || scope.textContent || "");
+      const txtTr = /Transkrip|Daftar\s+Nilai/i.test(txt);
+      const txtSl = /Surat\s+Lamaran|Surat\s+Pernyataan/i.test(txt);
+      if (txtTr && !txtSl) return "transkrip";
+      if (txtSl && !txtTr) return "surat_lamaran";
+    }
+    return "";
+  }
+
+  function isInsideHighlightBar(el) {
+    let cur = el;
+    for (let i = 0; i < 4 && cur && cur !== document && cur !== document.body; i++) {
+      if (cur.classList?.contains?.("verdok-hl-bar")) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function hasCardSwitchOrCheckbox(el) {
+    if (!el || typeof el.querySelectorAll !== "function") return false;
+    return el.querySelectorAll('input[type="checkbox"], [role="switch"]').length > 0;
+  }
+
+  function isTightViewerWrapper(parent) {
+    if (!parent || parent === document || parent === document.body) return false;
+    if (typeof parent.querySelectorAll === "function") {
+      if (hasCardSwitchOrCheckbox(parent)) {
+        return false;
+      }
+      const hasDocOrDangerBtn = Array.from(parent.querySelectorAll("button")).some((b) => {
+        if (isInsideHighlightBar(b)) return false;
+        const txt = (b.innerText || b.textContent || "").trim();
+        if (!txt || /^(?:×|✕|✖|x|close|tutup)$/i.test(txt)) return false;
+        return (
+          txt.length >= 3 ||
+          /Transkrip|Daftar\s+Nilai|Surat\s+Lamaran|Surat\s+Pernyataan|Ijazah|Akreditasi|Sertifikat|SUBMIT|SIMPAN|VERIFIKASI/i.test(
+            txt
+          )
+        );
+      });
+      if (hasDocOrDangerBtn) return false;
+    }
+    return true;
+  }
+
+  function expandPdfViewerToFullCard(viewerEl) {
+    if (!viewerEl) return;
+    const tag = String(viewerEl.tagName || "").toUpperCase();
+    if (tag !== "IFRAME" && tag !== "EMBED" && tag !== "OBJECT") return;
+    injectStyles();
+
+    viewerEl.classList?.add("verdok-pdf-full-viewer");
+
+    const card = findSingleDocCardContainer(viewerEl);
+    let node = viewerEl.parentElement;
+    let appliedRow = false;
+    const maxDepth = card ? 6 : 2;
+
+    for (let depth = 0; depth < maxDepth && node && node !== document && node !== document.body; depth++) {
+      if (node === card || hasCardSwitchOrCheckbox(node)) break;
+
+      if (!appliedRow && isTightViewerWrapper(node)) {
+        node.classList?.add("verdok-pdf-full-wrap");
+      } else if (!appliedRow && card) {
+        node.classList?.add("verdok-pdf-full-row");
+        appliedRow = true;
+      } else if (card) {
+        node.classList?.add("verdok-pdf-full-ancestor");
+      } else {
+        break;
+      }
+      node = node.parentElement;
+    }
+  }
+
+  function cleanupStaleFullCardViewerClasses() {
+    if (typeof document.querySelectorAll !== "function") return;
+    const clsList = ["verdok-pdf-full-wrap", "verdok-pdf-full-row", "verdok-pdf-full-ancestor"];
+    for (const cls of clsList) {
+      const els = document.querySelectorAll(`.${cls}`);
+      for (let i = 0; i < els.length; i++) {
+        const el = els[i];
+        const hasVisibleViewer = Array.from(
+          el.querySelectorAll?.("iframe[src], embed[src], object[data]") || []
+        ).some((v) => v.offsetParent !== null);
+        if (!hasVisibleViewer) {
+          el.classList?.remove(cls);
+        }
+      }
+    }
+  }
+
+  function applyPdfViewerPreset(viewerEl, docType) {
+    const preset = PDF_VIEWER_PRESETS[docType];
+    if (!viewerEl || !preset) return false;
+    const tag = String(viewerEl.tagName || "").toUpperCase();
+    if (tag !== "IFRAME" && tag !== "EMBED" && tag !== "OBJECT") return false;
+
+    const rawUrl = getViewerRawUrl(viewerEl);
+    const baseUrl = getViewerBaseUrl(viewerEl);
+    if (!baseUrl || baseUrl === "about:blank" || /^(?:data|javascript):/i.test(baseUrl)) {
+      return false;
+    }
+
+    if (!viewerEl.dataset) viewerEl.dataset = {};
+    const appliedKey = `${docType}|${baseUrl}`;
+    if (viewerEl.dataset.verdokPdfApplied === appliedKey) {
+      return false;
+    }
+
+    viewerEl.dataset.verdokOriginalUrl = baseUrl;
+    viewerEl.dataset.verdokPdfApplied = appliedKey;
+
+    expandPdfViewerToFullCard(viewerEl);
+
+    if (preset.expandHeight) {
+      injectStyles();
+      viewerEl.classList?.add("verdok-pdf-transkrip-viewer");
+      let wrap = viewerEl.parentElement;
+      for (let depth = 0; depth < 2 && isTightViewerWrapper(wrap); depth++) {
+        wrap.classList?.add("verdok-pdf-transkrip-wrap");
+        wrap = wrap.parentElement;
+      }
+    } else {
+      viewerEl.classList?.remove("verdok-pdf-transkrip-viewer");
+      let wrap = viewerEl.parentElement;
+      for (let depth = 0; depth < 2 && isTightViewerWrapper(wrap); depth++) {
+        wrap.classList?.remove("verdok-pdf-transkrip-wrap");
+        wrap = wrap.parentElement;
+      }
+    }
+
+    const attr = tag === "OBJECT" ? "data" : "src";
+    const targetUrl = `${baseUrl}${preset.hash}`;
+    if (rawUrl === targetUrl) {
+      return true;
+    }
+
+    // Reload via about:blank so Chromium's built-in PDF viewer re-parses fragment params on blob: URLs
+    viewerEl.setAttribute(attr, "about:blank");
+    setTimeout(() => {
+      if (typeof document.contains === "function" && !document.contains(viewerEl)) return;
+      if (viewerEl.dataset?.verdokPdfApplied !== appliedKey) return;
+      if (viewerEl.dataset?.verdokHighlightActive === "1") return;
+      viewerEl.setAttribute(attr, targetUrl);
+    }, 30);
+    return true;
+  }
+
+  function scanAndApplyPdfViewerPresets() {
+    if (activeDocFetchCount > 0) return;
+    if (!/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) {
+      pruneOrphanHighlightBlobUrls();
+      return;
+    }
+    pruneOrphanHighlightBlobUrls();
+    cleanupStaleFullCardViewerClasses();
+    const viewers = document.querySelectorAll("iframe[src], embed[src], object[data]");
+    for (let i = 0; i < viewers.length; i++) {
+      const el = viewers[i];
+      if (el.offsetParent === null) continue;
+      expandPdfViewerToFullCard(el);
+      if (el.dataset?.verdokHighlightActive === "1") {
+        const curBase = getViewerBaseUrl(el);
+        if (!curBase || curBase === el.dataset.verdokOriginalUrl) {
+          continue;
+        }
+        cleanupViewerHighlight(el, false);
+      }
+      const docType = inferViewerDocType(el);
+      if (docType) {
+        applyPdfViewerPreset(el, docType);
+      }
+    }
+  }
+
+  function schedulePdfViewerScan() {
+    if (activeDocFetchCount > 0) return;
+    if (!/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) return;
+    clearTimeout(pdfPresetTimer);
+    pdfPresetTimer = setTimeout(scanAndApplyPdfViewerPresets, 120);
+  }
+
+  async function openDocButtonAndFetchPdf(buttonText, autoClose = false, excludeUrls = []) {
+    // Safety guard: only click document preview buttons, NEVER submit/save buttons
+    if (/SUBMIT|SIMPAN|TUTUP|VERIFIKASI|KUNCI/i.test(buttonText)) {
+      throw new Error("Aksi diblokir oleh pengaman read-only.");
+    }
+    const btn = Array.from(document.querySelectorAll("button")).find(
+      (b) => (b.innerText || "").trim().slice(0, 80) === buttonText
+    );
+    if (!btn) throw new Error(`Tombol dokumen "${buttonText}" tidak ditemukan di halaman.`);
+
+    activeDocFetchCount += 1;
+    try {
+      // Strictly isolate to THIS card's single-toggle container (never fall back to a multi-card wrapper or document!)
+      const strictScope = findSingleDocCardContainer(btn);
+      const excludeSet = new Set(
+        (Array.isArray(excludeUrls) ? excludeUrls : [])
+          .filter((u) => typeof u === "string" && u)
+          .map(stripUrlHash)
+          .filter(Boolean)
+      );
+      const getViewerUrl = (el) => getViewerBaseUrl(el);
+      const isUsableUrl = (u) => Boolean(u && u !== "about:blank" && !excludeSet.has(u));
+
+      // Snapshot currently visible viewer URLs BEFORE clicking so we never grab a previous card's PDF
+      const existingUrls = new Set(
+        Array.from(document.querySelectorAll("iframe[src], embed[src], object[data]"))
+          .filter((el) => el.offsetParent !== null)
+          .map(getViewerUrl)
+          .filter(Boolean)
+      );
+
+      const findScopedViewer = () => {
+        if (!strictScope) return null;
+        const scopedViewer = Array.from(
+          strictScope.querySelectorAll("iframe[src], embed[src], object[data]")
+        ).find((el) => {
+          const u = getViewerUrl(el);
+          return isUsableUrl(u) && el.offsetParent !== null;
+        });
+        if (scopedViewer) {
+          return {
+            viewerEl: scopedViewer,
+            pdfUrl: getViewerUrl(scopedViewer),
+            canvasEl: null,
+          };
+        }
+        const scopedCanvas = Array.from(strictScope.querySelectorAll("canvas")).find(
+          (c) => c.offsetParent !== null && c.width >= 300 && c.height >= 300
+        );
+        if (scopedCanvas) {
+          return { viewerEl: null, pdfUrl: "", canvasEl: scopedCanvas };
+        }
+        return null;
+      };
+
+      const findNewViewerAnywhere = () => {
+        const newViewer = Array.from(document.querySelectorAll("iframe[src], embed[src], object[data]")).find((el) => {
+          const u = getViewerUrl(el);
+          if (!isUsableUrl(u) || existingUrls.has(u) || el.offsetParent === null) return false;
+          // Never steal a viewer mounted inside a DIFFERENT document card (e.g. Card 1 re-rendering a new blob: URL while Card 2 loads)
+          if (strictScope) {
+            const elCard = findSingleDocCardContainer(el);
+            if (elCard && elCard !== strictScope) return false;
+          }
+          return true;
+        });
+        if (newViewer) {
+          return {
+            viewerEl: newViewer,
+            pdfUrl: getViewerUrl(newViewer),
+            canvasEl: null,
+          };
+        }
+        return null;
+      };
+
+      // Only reuse an already-open viewer if it is strictly proven to belong to THIS card
+      let found = findScopedViewer();
+      if (!found) {
+        btn.click();
+        // Event-driven MutationObserver wait (catches PDF viewer in <5ms instead of 200ms polling!)
+        found = await waitForCondition(() => findScopedViewer() || findNewViewerAnywhere(), 8000, 60);
+      }
+
+      if (!found) {
+        throw new Error("PDF viewer belum muncul setelah 8 detik. Pastikan dokumen tidak gagal load.");
+      }
+
+      let result;
+      if (found.pdfUrl) {
+        const absUrl = found.pdfUrl.startsWith("blob:") || found.pdfUrl.startsWith("data:")
+          ? found.pdfUrl
+          : new URL(found.pdfUrl, window.location.href).href;
+        result = await fetchDocumentAsBase64(absUrl);
+        result.sourceUrl = found.pdfUrl;
+      } else if (found.canvasEl) {
+        const dataUrl = found.canvasEl.toDataURL("image/png");
+        result = await fetchDocumentAsBase64(dataUrl);
+        result.sourceUrl = "";
+      } else {
+        throw new Error("PDF viewer tidak berisi dokumen yang dapat dibaca.");
+      }
+
+      if (autoClose && found.viewerEl) {
+        const closed = closeViewerNear(found.viewerEl, strictScope, btn);
+        if (closed) {
+          await waitForCondition(
+            () => !document.contains(found.viewerEl) || found.viewerEl.offsetParent === null,
+            600,
+            30
+          );
+        }
+      } else if (!autoClose && found.viewerEl) {
+        expandPdfViewerToFullCard(found.viewerEl);
+        const keepHighlight =
+          found.viewerEl.dataset?.verdokHighlightActive === "1" &&
+          found.pdfUrl &&
+          found.pdfUrl === found.viewerEl.dataset?.verdokOriginalUrl;
+        if (!keepHighlight) {
+          const docType = inferDocTypeFromLabel(buttonText) || inferViewerDocType(found.viewerEl);
+          if (docType) {
+            applyPdfViewerPreset(found.viewerEl, docType);
+          }
+        }
+      }
+      return result;
+    } finally {
+      activeDocFetchCount = Math.max(0, activeDocFetchCount - 1);
+    }
+  }
+
+  function findTranskripCardForToggle(btn) {
+    return findSingleDocCardContainer(btn);
+  }
+
+  async function toggleSingleCardValidSwitch(scope, cardLabel) {
+    if (!scope || scope === document || scope === document.body) {
+      return { ok: false, reason: `Kontainer kartu ${cardLabel} tunggal tidak ditemukan — dibatalkan demi keamanan.` };
+    }
+
+    // Extra safety: never operate on a container that encloses Submit / Simpan buttons
+    const dangerousBtn = Array.from(scope.querySelectorAll("button")).find((b) =>
+      /SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF/i.test((b.innerText || "").trim())
+    );
+    if (dangerousBtn) {
+      return { ok: false, reason: "Kontainer mencakup tombol Submit/Simpan — dibatalkan demi keamanan." };
+    }
+
+    const checkboxes = Array.from(scope.querySelectorAll('input[type="checkbox"]'));
+    if (checkboxes.length === 1) {
+      const cb = checkboxes[0];
+      if (cb.disabled) {
+        return { ok: false, reason: `Toggle Valid pada kartu ${cardLabel} sedang disabled.` };
+      }
+      if (cb.checked) {
+        return { ok: true, toggled: false, alreadyValid: true };
+      }
+      cb.click();
+      await sleep(50);
+      if (!cb.checked) {
+        const wrapper = cb.closest?.('label, [role="switch"], .MuiSwitch-root');
+        if (wrapper && wrapper !== cb) {
+          wrapper.click();
+          await sleep(50);
+        }
+      }
+      return {
+        ok: Boolean(cb.checked),
+        toggled: Boolean(cb.checked),
+        alreadyValid: false,
+        reason: cb.checked ? "" : "Toggle tidak berubah ke status Valid.",
+      };
+    }
+
+    if (checkboxes.length === 0) {
+      const switches = Array.from(scope.querySelectorAll('[role="switch"]'));
+      if (switches.length === 1) {
+        const sw = switches[0];
+        if (sw.getAttribute("aria-checked") === "true") {
+          return { ok: true, toggled: false, alreadyValid: true };
+        }
+        sw.click();
+        await sleep(50);
+        const nowOn = sw.getAttribute("aria-checked") === "true";
+        return {
+          ok: nowOn,
+          toggled: nowOn,
+          alreadyValid: false,
+          reason: nowOn ? "" : "Switch tidak berubah ke status Valid.",
+        };
+      }
+    }
+
+    return { ok: false, reason: `Toggle Valid tunggal pada kartu ${cardLabel} tidak ditemukan.` };
+  }
+
+  function inferAgeGuardJenjang(prodi = "", jabatan = "") {
+    const p = String(prodi || "").toUpperCase();
+    if (p.trim()) {
+      if (/\bS-?2\b|MAGISTER/.test(p)) return "S-2";
+      if (/\bD-?IV\b|\bD4\b|DIPLOMA\s*(?:IV|4)/.test(p)) return "D-IV";
+      if (/\bD-?III\b|\bD3\b|DIPLOMA\s*(?:III|3)/.test(p)) return "D-III";
+      if (
+        /\b(?:SMA|SMK|STM|SMU|MA|MAK|SLTA|PAKET\s*C)\b|MADRASAH\s+ALIYAH|SEKOLAH\s+(?:MENENGAH|LANJUTAN)/.test(
+          p
+        )
+      ) {
+        return "SLTA";
+      }
+      if (/\bS-?1\b|SARJANA|STRATA\s*1/.test(p)) return "S-1";
+    }
+    const j = String(jabatan || "").trim();
+    if (j) {
+      if (/pengadministrasi\s+perkantoran/i.test(j)) return "SLTA";
+      if (/pengolah\s+data\s+dan\s+informasi/i.test(j)) return "D-III";
+      if (/dosen\s+asisten\s+ahli|widyaiswara/i.test(j)) return "S-2";
+      return "S-1";
+    }
+    return "";
+  }
+
+  function calcAgeOnCutoffIso(dobIso) {
+    const m = String(dobIso || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    const dob = { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+    let years = AGE_CUTOFF.year - dob.year;
+    let months = AGE_CUTOFF.month - dob.month;
+    let days = AGE_CUTOFF.day - dob.day;
+    if (days < 0) {
+      months -= 1;
+      const prevMonthDays = new Date(AGE_CUTOFF.year, AGE_CUTOFF.month - 1, 0).getDate();
+      days += prevMonthDays;
+    }
+    if (months < 0) {
+      years -= 1;
+      months += 12;
+    }
+    return {
+      years,
+      months,
+      days,
+      label: `${years} thn ${months} bln ${days} hr`,
+    };
+  }
+
+  function isDobOutsideSpec(dobIso, spec) {
+    if (!dobIso || !spec) return "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dobIso)) return "";
+    if (dobIso < spec.minDob) return "TOO_OLD";
+    if (dobIso > spec.maxDob) return "TOO_YOUNG";
+    return "";
+  }
+
+  function getMatchedAgeGuardOcrContext(applicantKey, url) {
+    if (!ageGuardOcrContext) return null;
+    const ctxKey = String(ageGuardOcrContext.applicantKey || "").trim();
+    const curKey = String(applicantKey || "").trim();
+    if (ctxKey && curKey && ctxKey !== curKey) {
+      return null;
+    }
+    if (!curKey && ageGuardOcrContext.url && url && ageGuardOcrContext.url !== url) {
+      return null;
+    }
+    return ageGuardOcrContext;
+  }
+
+  function evaluatePageAgeGuard(prefetchedData = null) {
+    const url = window.location?.href || "";
+    if (!/\/detail(?:[/?#]|$)/i.test(url)) {
+      return { blocked: false, status: "NOT_DETAIL" };
+    }
+    let d = prefetchedData;
+    if (!d) {
+      try {
+        d = extractPageData();
+      } catch {
+        return { blocked: false, status: "NO_DATA" };
+      }
+    }
+    const applicantKey = d.nik || d.no_register || "";
+    if (lastAgeGuardApplicantKey && applicantKey && lastAgeGuardApplicantKey !== applicantKey) {
+      ageGuardBypassKeys.clear();
+      if (ageGuardOcrContext?.applicantKey && ageGuardOcrContext.applicantKey !== applicantKey) {
+        ageGuardOcrContext = null;
+      }
+      closeAgeGuardModal();
+    }
+    if (applicantKey) {
+      lastAgeGuardApplicantKey = applicantKey;
+    }
+
+    const ctx = getMatchedAgeGuardOcrContext(applicantKey, url);
+    const jenjang = inferAgeGuardJenjang(d.prodi, d.jabatan) || ctx?.jenjang || "";
+    const spec = AGE_LIMITS[jenjang] || {
+      minYears: 18,
+      maxYears: 35,
+      minDob: "1991-11-27",
+      maxDob: "2008-11-27",
+      tmsId: "3p",
+    };
+
+    const effectiveDob = d.tgl_lahir_ktp || d.tgl_lahir_ijazah || ctx?.ocrKtpDob || "";
+    const primaryViolation = isDobOutsideSpec(effectiveDob, spec);
+    const ijazahViolation = isDobOutsideSpec(d.tgl_lahir_ijazah, spec);
+    const ocrKtpViolation = isDobOutsideSpec(ctx?.ocrKtpDob, spec);
+    const ocrTrViolation = isDobOutsideSpec(ctx?.ocrTranskripDob, spec);
+
+    const hasPrimaryTms = Boolean(primaryViolation) || Boolean(ctx?.hasUsiaTms);
+    const hasConflictTms =
+      !hasPrimaryTms &&
+      Boolean(ijazahViolation || ocrKtpViolation || ocrTrViolation || ctx?.hasOcrUsiaWarn);
+
+    if (!hasPrimaryTms && !hasConflictTms) {
+      const ageObj = effectiveDob ? calcAgeOnCutoffIso(effectiveDob) : null;
+      return {
+        blocked: false,
+        status: "MS",
+        jenjang: jenjang || "Umum",
+        ageLabel: ageObj ? ageObj.label : "-",
+        applicantKey,
+      };
+    }
+
+    const offenderDob =
+      (primaryViolation && effectiveDob) ||
+      (ijazahViolation && d.tgl_lahir_ijazah) ||
+      (ocrTrViolation && ctx?.ocrTranskripDob) ||
+      (ocrKtpViolation && ctx?.ocrKtpDob) ||
+      effectiveDob;
+    const ageObj = offenderDob ? calcAgeOnCutoffIso(offenderDob) : null;
+    const ageLabel = ageObj ? ageObj.label : "-";
+    const violationKind = primaryViolation || ijazahViolation || ocrTrViolation || ocrKtpViolation || "TOO_OLD";
+    const severity = hasPrimaryTms ? "TMS" : "CONFLICT_TMS";
+    const headline =
+      severity === "TMS"
+        ? violationKind === "TOO_YOUNG"
+          ? `USIA TMS (Belum 18 Tahun) — ${ageLabel} per 27 Nov 2026`
+          : `USIA TMS (Terlalu Tua / Lewat Batas) — ${ageLabel} per 27 Nov 2026`
+        : `KONFLIK TGL LAHIR BERPOTENSI USIA TMS (${offenderDob} / ${ageLabel} per 27 Nov 2026)`;
+
+    return {
+      blocked: true,
+      severity,
+      violationKind,
+      headline,
+      jenjang: jenjang || "Umum",
+      maxYears: spec.maxYears,
+      minYears: spec.minYears,
+      minDob: spec.minDob,
+      maxDob: spec.maxDob,
+      tmsId: spec.tmsId,
+      ageLabel,
+      offenderDob,
+      applicantKey,
+      nama: d.nama || "",
+      nik: d.nik || "",
+      tglKtp: d.tgl_lahir_ktp || "",
+      tglIjazah: d.tgl_lahir_ijazah || "",
+      ocrTranskripDob: ctx?.ocrTranskripDob || "",
+    };
+  }
+
+  function isToggleElCurrentlyValid(el) {
+    if (!el) return false;
+    if (el.tagName === "INPUT" && el.type === "checkbox") {
+      return Boolean(el.checked);
+    }
+    if (el.getAttribute?.("role") === "switch") {
+      return el.getAttribute("aria-checked") === "true";
+    }
+    const innerCb = el.querySelector?.('input[type="checkbox"]');
+    if (innerCb) return Boolean(innerCb.checked);
+    const innerSw = el.querySelector?.('[role="switch"]');
+    if (innerSw) return innerSw.getAttribute("aria-checked") === "true";
+    return Boolean(
+      el.classList?.contains("mat-checked") ||
+        el.classList?.contains("mat-mdc-slide-toggle-checked") ||
+        el.getAttribute?.("aria-checked") === "true"
+    );
+  }
+
+  function findToggleTriggerFromEventTarget(target) {
+    if (!target || typeof target.closest !== "function") return null;
+    if (target.closest(`#${AGE_GUARD_MODAL_ID}, #${AGE_GUARD_BANNER_ID}`)) return null;
+    return target.closest('input[type="checkbox"], [role="switch"], mat-slide-toggle, label');
+  }
+
+  function findDocCardScopeForToggle(toggleEl) {
+    let node = toggleEl;
+    for (let i = 0; i < 12 && node && node !== document.body; i++) {
+      const cbs = node.querySelectorAll ? Array.from(node.querySelectorAll('input[type="checkbox"]')) : [];
+      const sws = node.querySelectorAll ? Array.from(node.querySelectorAll('[role="switch"]')) : [];
+      if (cbs.length > 1 || sws.length > 1) return null;
+      const btns = node.querySelectorAll ? Array.from(node.querySelectorAll("button")) : [];
+      const hasDanger = btns.some((b) =>
+        /SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF/i.test((b.innerText || b.textContent || "").trim())
+      );
+      if (hasDanger) return null;
+      const hasDocMarker =
+        btns.some((b) =>
+          /Transkrip|Daftar\s+Nilai|Surat\s+Lamaran|Surat\s+Pernyataan|Akreditasi|Disabilitas|Papua|OAP|Akta/i.test(
+            (b.innerText || b.textContent || "").trim()
+          )
+        ) ||
+        /Transkrip\s+Nilai|Daftar\s+Nilai|Surat\s+Lamaran|Surat\s+Pernyataan/i.test(
+          node.innerText || node.textContent || ""
+        );
+      if ((cbs.length === 1 || (cbs.length === 0 && sws.length === 1)) && hasDocMarker) {
+        return node;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  function getDocCardKindFromScope(scope) {
+    if (!scope) return "";
+    const btns = scope.querySelectorAll ? Array.from(scope.querySelectorAll("button")) : [];
+    const btnTexts = btns.map((b) => (b.innerText || b.textContent || "").trim()).join(" ");
+    if (/Transkrip|Daftar\s+Nilai/i.test(btnTexts)) return "transkrip";
+    if (/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(btnTexts)) return "surat_lamaran";
+    const txt = String(scope.innerText || scope.textContent || "");
+    if (/Transkrip|Daftar\s+Nilai/i.test(txt) && !/Surat\s+Lamaran/i.test(txt)) return "transkrip";
+    if (/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(txt) && !/Transkrip|Daftar\s+Nilai/i.test(txt)) {
+      return "surat_lamaran";
+    }
+    return "other";
+  }
+
+  function findTranskripCardScopeOnPage() {
+    const btns = Array.from(document.querySelectorAll("button")).filter(
+      (b) =>
+        !/SUBMIT|SIMPAN|TUTUP|VERIFIKASI|KUNCI/i.test((b.innerText || b.textContent || "").trim()) &&
+        /Transkrip|Daftar\s+Nilai/i.test((b.innerText || b.textContent || "").trim())
+    );
+    for (const btn of btns) {
+      const scope = findDocCardScopeForToggle(btn) || findSingleDocCardContainer(btn);
+      if (scope && getDocCardKindFromScope(scope) === "transkrip") return scope;
+    }
+    return null;
+  }
+
+  function getAllDocCardValidSummary() {
+    const docBtns = Array.from(document.querySelectorAll("button")).filter((b) => {
+      const t = (b.innerText || b.textContent || "").trim();
+      if (!t || /SUBMIT|SIMPAN|TUTUP|VERIFIKASI|KUNCI/i.test(t)) return false;
+      return /Transkrip|Daftar\s+Nilai|Surat\s+Lamaran|Surat\s+Pernyataan|Akreditasi|Disabilitas|Papua|OAP|Akta/i.test(
+        t
+      );
+    });
+    const seenScopes = new Set();
+    let totalCards = 0;
+    let transkripValid = null;
+    let anyInvalid = false;
+    for (const btn of docBtns) {
+      const scope = findDocCardScopeForToggle(btn) || findSingleDocCardContainer(btn);
+      if (!scope || seenScopes.has(scope)) continue;
+      const state = isCardToggleCurrentlyValid(scope);
+      if (!state.ok) continue;
+      seenScopes.add(scope);
+      totalCards += 1;
+      const kind = getDocCardKindFromScope(scope);
+      if (kind === "transkrip") {
+        transkripValid = state.valid;
+      }
+      if (!state.valid) {
+        anyInvalid = true;
+      }
+    }
+    return { totalCards, transkripValid, anyInvalid };
+  }
+
+  function removeAgeGuardBanner() {
+    const old = document.getElementById?.(AGE_GUARD_BANNER_ID);
+    if (old) old.remove();
+  }
+
+  function refreshAgeGuardBanner() {
+    if (!document.body || typeof document.createElement !== "function") return;
+    const guard = evaluatePageAgeGuard();
+    if (!guard.blocked) {
+      removeAgeGuardBanner();
+      return;
+    }
+    injectStyles();
+    let banner = document.getElementById?.(AGE_GUARD_BANNER_ID);
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = AGE_GUARD_BANNER_ID;
+      document.body.prepend?.(banner);
+    }
+    const dobSummary = [
+      guard.tglKtp ? `KTP: ${guard.tglKtp}` : "",
+      guard.tglIjazah ? `Ijazah: ${guard.tglIjazah}` : "",
+      guard.ocrTranskripDob ? `OCR Transkrip: ${guard.ocrTranskripDob}` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+    banner.innerHTML =
+      `<div class="verdok-ag-title">⛔ TAHAN! ${guard.headline}</div>` +
+      `<div class="verdok-ag-sub">Jenjang ${guard.jenjang} (maks ${guard.maxYears} thn, lahir min ${guard.minDob}) • ${dobSummary} • <b>Jangan centang Valid pada Transkrip/Daftar Nilai — pilih Tidak Valid + alasan TMS ${guard.tmsId}!</b></div>`;
+  }
+
+  function scheduleAgeGuardRefresh() {
+    clearTimeout(ageGuardTimer);
+    ageGuardTimer = setTimeout(refreshAgeGuardBanner, 120);
+  }
+
+  function closeAgeGuardModal() {
+    const existing = document.getElementById?.(AGE_GUARD_MODAL_ID);
+    if (existing) existing.remove();
+  }
+
+  function showAgeGuardModal({ mode = "toggle", guard, triggerEl = null }) {
+    if (!document.body || typeof document.createElement !== "function") return;
+    injectStyles();
+    closeAgeGuardModal();
+
+    const modal = document.createElement("div");
+    modal.id = AGE_GUARD_MODAL_ID;
+    const isSubmit = mode === "submit";
+    const headline = isSubmit
+      ? "TAHAN SUBMIT! Pelamar Ini Usia TMS (Melewati Batas)"
+      : "TAHAN! Jangan Validkan Transkrip / Daftar Nilai";
+    const actionAdvice = isSubmit
+      ? `Kamu hampir meloloskan (MS) pelamar yang umurnya melewati batas! Matikan toggle <b>Valid</b> pada kartu <b>Transkrip / Daftar Nilai</b> lalu pilih alasan TMS <b>${guard.tmsId}</b> sebelum Submit.`
+      : `Per Juknis, alasan TMS usia diinput di kartu <b>Transkrip / Daftar Nilai</b> (kode TMS <b>${guard.tmsId}</b>). Jangan ubah kartu ini ke <b>Valid</b>!`;
+
+    const card = document.createElement("div");
+    card.className = "verdok-ag-card";
+
+    const head = document.createElement("div");
+    head.className = "verdok-ag-head";
+    head.textContent = `⛔ ${headline}`;
+
+    const body = document.createElement("div");
+    body.className = "verdok-ag-body";
+
+    const meta = document.createElement("div");
+    meta.className = "verdok-ag-meta";
+    meta.innerHTML =
+      `<div><b>Pelamar:</b> ${guard.nama || "-"} ${guard.nik ? `(${guard.nik})` : ""}</div>` +
+      `<div><b>Status Usia:</b> ${guard.headline}</div>` +
+      `<div><b>Tgl Lahir KTP / Ijazah:</b> ${guard.tglKtp || "-"} / ${guard.tglIjazah || "-"}${guard.ocrTranskripDob ? ` • OCR: ${guard.ocrTranskripDob}` : ""}</div>` +
+      `<div><b>Batas ${guard.jenjang}:</b> ${guard.minYears}–${guard.maxYears} thn per 27 Nov 2026 (lahir ${guard.minDob} s.d. ${guard.maxDob})</div>`;
+
+    const advice = document.createElement("div");
+    advice.innerHTML = actionAdvice;
+
+    body.appendChild(meta);
+    body.appendChild(advice);
+
+    const actions = document.createElement("div");
+    actions.className = "verdok-ag-actions";
+
+    const holdBtn = document.createElement("button");
+    holdBtn.id = "verdok-age-btn-hold";
+    holdBtn.className = "verdok-ag-btn-safe";
+    holdBtn.textContent = isSubmit ? "🛡️ Tahan Submit — Cek Transkrip" : "🛡️ Tahan & Batalkan (Tetap Tidak Valid)";
+    holdBtn.addEventListener("click", () => {
+      closeAgeGuardModal();
+      if (isSubmit) {
+        const trScope = findTranskripCardScopeOnPage();
+        trScope?.scrollIntoView?.({ block: "center" });
+      }
+    });
+
+    const overrideBtn = document.createElement("button");
+    overrideBtn.id = "verdok-age-btn-override";
+    overrideBtn.className = "verdok-ag-btn-override";
+    overrideBtn.textContent = isSubmit ? "Tetap Lanjutkan Submit" : "Tetap Validkan (Abaikan)";
+    overrideBtn.addEventListener("click", () => {
+      const key = `${mode}|${guard.applicantKey || ""}`;
+      ageGuardBypassKeys.add(key);
+      closeAgeGuardModal();
+      if (triggerEl && typeof triggerEl.click === "function") {
+        if (!triggerEl.dataset) triggerEl.dataset = {};
+        triggerEl.dataset.verdokAgeGuardBypass = "1";
+        try {
+          triggerEl.click();
+        } finally {
+          delete triggerEl.dataset.verdokAgeGuardBypass;
+        }
+      }
+    });
+
+    actions.appendChild(overrideBtn);
+    actions.appendChild(holdBtn);
+    card.appendChild(head);
+    card.appendChild(body);
+    card.appendChild(actions);
+    modal.appendChild(card);
+    document.body.appendChild(modal);
+    holdBtn.focus?.();
+  }
+
+  function handleAgeGuardInteraction(e, target) {
+    if (!target) return;
+    if (typeof target.closest === "function" && target.closest(`#${AGE_GUARD_MODAL_ID}, #${AGE_GUARD_BANNER_ID}`)) {
+      return;
+    }
+
+    // 1. Guard manual SUBMIT VERIFIKASI / SIMPAN DRAF clicks when age is TMS and Transkrip is still Valid (or no card Invalid)
+    const actionBtn = typeof target.closest === "function" ? target.closest('button, a, [role="button"]') : null;
+    if (actionBtn) {
+      if (actionBtn.dataset?.verdokAgeGuardBypass === "1") return;
+      const label = (actionBtn.innerText || actionBtn.textContent || "").trim();
+      if (/\b(?:SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF)\b/i.test(label)) {
+        const guard = evaluatePageAgeGuard();
+        if (guard.blocked && !ageGuardBypassKeys.has(`submit|${guard.applicantKey || ""}`)) {
+          const docSummary = getAllDocCardValidSummary();
+          const shouldHoldSubmit =
+            docSummary.transkripValid === true ||
+            (docSummary.totalCards > 0 && !docSummary.anyInvalid) ||
+            docSummary.totalCards === 0;
+          if (shouldHoldSubmit) {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            e.stopImmediatePropagation?.();
+            showAgeGuardModal({ mode: "submit", guard, triggerEl: actionBtn });
+          }
+        }
+        return;
+      }
+    }
+
+    // 2. Guard manual toggle turning Transkrip/Daftar Nilai ON (Valid) when age is TMS
+    const toggleTrigger = findToggleTriggerFromEventTarget(target);
+    if (toggleTrigger) {
+      if (toggleTrigger.dataset?.verdokAgeGuardBypass === "1") return;
+      const scope = findDocCardScopeForToggle(toggleTrigger);
+      if (!scope) return;
+      const kind = getDocCardKindFromScope(scope);
+      if (kind !== "transkrip") return;
+      const cardToggleState = isCardToggleCurrentlyValid(scope);
+      if ((cardToggleState.ok && cardToggleState.valid) || isToggleElCurrentlyValid(toggleTrigger)) {
+        return; // never block turning OFF (Valid -> Tidak Valid), including MDC sibling labels
+      }
+      const guard = evaluatePageAgeGuard();
+      if (guard.blocked && !ageGuardBypassKeys.has(`toggle|${guard.applicantKey || ""}`)) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        e.stopImmediatePropagation?.();
+        showAgeGuardModal({ mode: "toggle", guard, triggerEl: toggleTrigger });
+      }
+    }
+  }
+
+  function extractQuickDetailIdentity() {
+    const bodyText = document.body ? document.body.innerText || "" : "";
+    if (
+      lastDetailIdentity &&
+      lastDetailIdentity.applicantKey &&
+      bodyText.includes(lastDetailIdentity.applicantKey)
+    ) {
+      return { ...lastDetailIdentity };
+    }
+    const regMatch = bodyText.match(/#(\d{12,20})/) || bodyText.match(/Nomor\s+Registrasi\s*[:\-]?\s*(\d{12,20})/i);
+    const noRegister = regMatch ? regMatch[1] : "";
+    const all16 = Array.from(bodyText.matchAll(/\b(\d{16})\b/g)).map((m) => m[1]);
+    const headerNikMatch = bodyText.match(/\b(\d{16})\b[^\n]{0,30}\r?\n[^\n]{0,80}Tgl\s*Lahir\s*Ijazah/i);
+    const nik =
+      (headerNikMatch && headerNikMatch[1] !== noRegister ? headerNikMatch[1] : "") ||
+      all16.find((n) => n !== noRegister && !n.startsWith("3038") && !n.startsWith("3004")) ||
+      all16.find((n) => n !== noRegister) ||
+      "";
+    const namaMatch = bodyText.match(/Nama\s*(?:Sesuai\s*)?KTP\s*[:\-]?\s*([^\n\r]+)/i);
+    return {
+      nik,
+      noRegister,
+      nama: namaMatch ? namaMatch[1].trim() : "",
+      applicantKey: nik || noRegister || "",
+    };
+  }
+
+  function clearPendingDetailClose({ notify = false } = {}) {
+    if (!pendingDetailClose) return;
+    pendingDetailClose = null;
+    persistPendingDetailClose(null);
+    if (notify) {
+      try {
+        Promise.resolve(chrome?.runtime?.sendMessage?.({ type: "SSCASN_DETAIL_CLOSE_CLEARED" })).catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function isIconOnlyChildNode(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "MAT-ICON" || tag === "SVG" || tag === "I") return true;
+    if (el.getAttribute?.("aria-hidden") === "true") return true;
+    const cls = String(el.className || "");
+    return /\b(?:material-icons|fa|fas|far|fal|mdi)\b/.test(cls);
+  }
+
+  function getActionButtonVisibleText(btn) {
+    if (!btn) return "";
+    const childNodes = btn.childNodes;
+    if (childNodes && childNodes.length > 0) {
+      const collect = (node) => {
+        if (!node) return "";
+        if (node.nodeType === 3) return node.nodeValue || node.textContent || "";
+        if (node.nodeType !== 1) return "";
+        if (isIconOnlyChildNode(node)) return " ";
+        if (node.childNodes && node.childNodes.length > 0) {
+          return Array.from(node.childNodes).map(collect).join(" ");
+        }
+        return node.innerText || node.textContent || "";
+      };
+      const out = Array.from(childNodes).map(collect).join(" ").replace(/\s+/g, " ").trim();
+      if (out || (btn.children && btn.children.length > 0)) return out;
+    }
+    if (btn.children && btn.children.length > 0) {
+      const hasOnlyIcons = Array.from(btn.children).every((ch) => isIconOnlyChildNode(ch));
+      if (hasOnlyIcons) return "";
+      const nonIconParts = Array.from(btn.children)
+        .filter((ch) => !isIconOnlyChildNode(ch))
+        .map((ch) => ch.innerText || ch.textContent || "")
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (nonIconParts) return nonIconParts;
+    }
+    return String(btn.innerText || btn.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function isDialogContainerElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const role = el.getAttribute?.("role") || "";
+    if (role === "dialog" || role === "alertdialog") return true;
+    const cls = String(el.className || "");
+    return /\b(?:modal|mat-mdc-dialog-container|mat-dialog-container|p-dialog|swal2-popup)\b/.test(cls);
+  }
+
+  function findEnclosingDialog(el) {
+    let cur = el;
+    for (let i = 0; i < 10 && cur && cur !== document.body; i++) {
+      if (isDialogContainerElement(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  const CONFIRM_EXIT_LABEL_RE =
+    /^(?:ya(?:\s*,?\s*(?:tutup|keluar|lanjut(?:kan)?))?|iya|ok|oke|lanjut(?:kan)?|close|tutup|yes|confirm|konfirmasi|setuju)[!.]*$/i;
+
+  function isElementVisibleForAction(el) {
+    if (!el || el.hidden || el.hasAttribute?.("hidden") || el.getAttribute?.("aria-hidden") === "true") {
+      return false;
+    }
+    if (el.style?.display === "none" || el.style?.visibility === "hidden") return false;
+    if (el.offsetParent !== null) return true;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.position === "fixed" || cs.position === "sticky")) {
+          return cs.display !== "none" && cs.visibility !== "hidden";
+        }
+      } catch {
+        // ignore detached nodes
+      }
+    }
+    return false;
+  }
+
+  function hasViewerMediaInside(container) {
+    if (!container || typeof container.querySelector !== "function") return false;
+    if (container.querySelector("iframe, embed, object") || container.querySelector('img[alt*="KTP" i]')) {
+      return true;
+    }
+    if (typeof container.querySelectorAll === "function") {
+      const canvases = Array.from(container.querySelectorAll("canvas"));
+      if (canvases.some((c) => (c.width || 0) >= 300 && (c.height || 0) >= 300)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isViewerContainerElement(btn) {
+    const dialog = findEnclosingDialog(btn);
+    if (dialog && hasViewerMediaInside(dialog)) {
+      return true;
+    }
+    let cur = btn?.parentElement;
+    for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
+      const hasMedia =
+        typeof cur.querySelector === "function" &&
+        (Boolean(cur.querySelector("iframe, embed, object")) ||
+          (typeof cur.querySelectorAll === "function" &&
+            Array.from(cur.querySelectorAll("canvas")).some((c) => (c.width || 0) >= 300 && (c.height || 0) >= 300)));
+      if (hasMedia) {
+        const btns = typeof cur.querySelectorAll === "function" ? Array.from(cur.querySelectorAll("button")) : [];
+        const hasFooterSubmit = btns.some((b) =>
+          /\b(?:SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF)\b/i.test(b.innerText || b.textContent || "")
+        );
+        if (!hasFooterSubmit && btns.length <= 6) {
+          return true;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isDetailPageCloseButton(actionBtn) {
+    if (!actionBtn || !isDetailPageUrl()) return false;
+    if (actionBtn.disabled || actionBtn.getAttribute?.("aria-disabled") === "true") return false;
+    if (typeof actionBtn.closest === "function") {
+      if (actionBtn.closest(`#${AGE_GUARD_MODAL_ID}`) || actionBtn.closest(`#${AGE_GUARD_BANNER_ID}`) || actionBtn.closest(".verdok-hl-bar")) {
+        return false;
+      }
+    }
+    const cls = String(actionBtn.className || "");
+    const id = String(actionBtn.id || "");
+    if (cls.includes("verdok-") || id.startsWith("verdok")) return false;
+
+    const label = getActionButtonVisibleText(actionBtn);
+    if (!label) return false;
+    if (
+      /SUBMIT|SIMPAN|VERIFIKASI|KUNCI|TRANSKRIP|DAFTAR\s+NILAI|SURAT\s+LAMARAN|SURAT\s+PERNYATAAN|AKREDITASI|DISABILITAS|PAPUA|OAP|AKTA|KTP|DOWNLOAD|UNDUH|PRINT|CETAK|ZOOM|ROTATE|PUTAR/i.test(
+        label
+      )
+    ) {
+      return false;
+    }
+    if (!/^(?:close|tutup(?:\s+halaman)?|kembali(?:\s+ke\s+daftar)?)$/i.test(label)) {
+      return false;
+    }
+    if (isViewerContainerElement(actionBtn)) return false;
+    return true;
+  }
+
+  function findSafeExitConfirmButton() {
+    const buttons = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+    for (const btn of buttons) {
+      if (!isElementVisibleForAction(btn) || btn.disabled || btn.getAttribute?.("aria-disabled") === "true") {
+        continue;
+      }
+      if (typeof btn.closest === "function") {
+        if (
+          btn.closest(`#${AGE_GUARD_MODAL_ID}`) ||
+          btn.closest(`#${AGE_GUARD_BANNER_ID}`) ||
+          btn.closest(".verdok-hl-bar")
+        ) {
+          continue;
+        }
+      }
+      const cls = String(btn.className || "");
+      const id = String(btn.id || "");
+      if (cls.includes("verdok-") || id.startsWith("verdok")) continue;
+
+      const dialog = findEnclosingDialog(btn);
+      if (!dialog) continue;
+      if (dialog.id === AGE_GUARD_MODAL_ID || String(dialog.className || "").includes("verdok-")) continue;
+      if (hasViewerMediaInside(dialog)) continue;
+
+      const label = (
+        getActionButtonVisibleText(btn) ||
+        btn.innerText ||
+        btn.textContent ||
+        ""
+      )
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!label) continue;
+      if (/SUBMIT|SIMPAN|VERIFIKASI|KUNCI|BATAL|TIDAK|CANCEL|NO/i.test(label)) continue;
+      if (CONFIRM_EXIT_LABEL_RE.test(label)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  async function exitDetailToList(opts = {}) {
+    if (!isDetailPageUrl()) {
+      return { ok: false, error: "Diblokir: hanya boleh di halaman detail pelamar." };
+    }
+
+    const closeWaitMs = Number(opts?.closeWaitMs) > 0 ? Number(opts.closeWaitMs) : 1200;
+    const confirmWaitMs = Number(opts?.confirmWaitMs) > 0 ? Number(opts.confirmWaitMs) : 1200;
+    const reloadDelayMs = Number(opts?.reloadDelayMs) >= 0 ? Number(opts.reloadDelayMs) : 40;
+
+    disarmFastClaim();
+    const identity = extractQuickDetailIdentity();
+    if (identity.nik || identity.noRegister) {
+      pendingDetailClose = {
+        ...identity,
+        source: "hunt",
+        clickedAt: Date.now(),
+        confirmedExit: false,
+        url: window.location?.href || "",
+      };
+      persistPendingDetailClose(pendingDetailClose);
+    }
+
+    const pageCloseBtn = Array.from(document.querySelectorAll('button, a, [role="button"]')).find(
+      (b) => isElementVisibleForAction(b) && !findEnclosingDialog(b) && isDetailPageCloseButton(b)
+    );
+
+    if (pageCloseBtn) {
+      pageCloseBtn.click();
+      const firstOutcome = await waitForCondition(
+        () => {
+          if (!isDetailPageUrl()) return { kind: "left" };
+          const confirmBtn = findSafeExitConfirmButton();
+          if (confirmBtn) return { kind: "confirm", confirmBtn };
+          return null;
+        },
+        closeWaitMs,
+        30
+      );
+
+      if (firstOutcome?.kind === "left") {
+        if (pendingDetailClose) {
+          pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
+          persistPendingDetailClose(pendingDetailClose);
+        }
+        return { ok: true, method: "close", nik: identity.nik, noRegister: identity.noRegister };
+      }
+
+      if (firstOutcome?.kind === "confirm" && firstOutcome.confirmBtn) {
+        if (pendingDetailClose) {
+          pendingDetailClose = { ...pendingDetailClose, clickedAt: Date.now(), confirmedByDialog: true };
+          persistPendingDetailClose(pendingDetailClose);
+        }
+        firstOutcome.confirmBtn.click();
+        const leftAfterConfirm = await waitForCondition(() => !isDetailPageUrl(), confirmWaitMs, 30);
+        if (leftAfterConfirm) {
+          if (pendingDetailClose) {
+            pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
+            persistPendingDetailClose(pendingDetailClose);
+          }
+          return { ok: true, method: "close_confirm", nik: identity.nik, noRegister: identity.noRegister };
+        }
+      }
+    }
+
+    if (pendingDetailClose) {
+      pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
+      persistPendingDetailClose(pendingDetailClose);
+    }
+    setTimeout(() => {
+      if (isDetailPageUrl()) window.location.reload();
+    }, reloadDelayMs);
+    return { ok: true, method: "reload", nik: identity.nik, noRegister: identity.noRegister };
+  }
+
+  function handleDetailCloseInteraction(target) {
+    if (!target || !isDetailPageUrl()) return;
+    if (typeof target.closest === "function") {
+      if (target.closest(`#${AGE_GUARD_MODAL_ID}`) || target.closest(`#${AGE_GUARD_BANNER_ID}`) || target.closest(".verdok-hl-bar")) {
+        return;
+      }
+    }
+    const actionBtn =
+      typeof target.closest === "function"
+        ? target.closest('button, a, [role="button"]')
+        : target.tagName === "BUTTON" || target.tagName === "A"
+          ? target
+          : null;
+    if (!actionBtn) return;
+
+    const rawLabel = (
+      getActionButtonVisibleText(actionBtn) ||
+      actionBtn.innerText ||
+      actionBtn.textContent ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (/\b(?:SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF)\b/i.test(rawLabel)) {
+      clearPendingDetailClose({ notify: true });
+      return;
+    }
+
+    const activeDialog = findEnclosingDialog(actionBtn);
+    if (
+      pendingDetailClose &&
+      Date.now() - (pendingDetailClose.clickedAt || 0) <= DETAIL_CLOSE_PENDING_TTL_MS &&
+      activeDialog &&
+      !hasViewerMediaInside(activeDialog)
+    ) {
+      if (/^(?:batal|tidak|cancel|no)$/i.test(rawLabel)) {
+        clearPendingDetailClose({ notify: true });
+        return;
+      }
+      if (CONFIRM_EXIT_LABEL_RE.test(rawLabel)) {
+        pendingDetailClose = {
+          ...pendingDetailClose,
+          clickedAt: Date.now(),
+          confirmedByDialog: true,
+        };
+        persistPendingDetailClose(pendingDetailClose);
+        try {
+          Promise.resolve(
+            chrome?.runtime?.sendMessage?.({
+              type: "SSCASN_DETAIL_CLOSE_CLICKED",
+              ...pendingDetailClose,
+            })
+          ).catch(() => {});
+        } catch {
+          // ignore
+        }
+        return;
+      }
+    }
+
+    if (!isDetailPageCloseButton(actionBtn)) return;
+
+    const identity = extractQuickDetailIdentity();
+    if (!identity.nik && !identity.noRegister) return;
+    pendingDetailClose = {
+      ...identity,
+      clickedAt: Date.now(),
+      confirmedExit: false,
+      url: window.location?.href || "",
+    };
+    persistPendingDetailClose(pendingDetailClose);
+    try {
+      Promise.resolve(
+        chrome?.runtime?.sendMessage?.({
+          type: "SSCASN_DETAIL_CLOSE_CLICKED",
+          ...pendingDetailClose,
+        })
+      ).catch(() => {});
+    } catch {
+      // ignore
+    }
+  }
+
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener(
+      "click",
+      (e) => {
+        handleAgeGuardInteraction(e, e?.target);
+        handleDetailCloseInteraction(e?.target);
+      },
+      true
+    );
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        if (e?.key === "Enter" || e?.key === " ") {
+          handleAgeGuardInteraction(e, e?.target);
+          handleDetailCloseInteraction(e?.target);
+        }
+      },
+      true
+    );
+  }
+
+  function setDocumentValidBlockedCheck() {
+    return evaluatePageAgeGuard();
+  }
+
+  if (document.body && /\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) {
+    refreshAgeGuardBanner();
+  }
+
+  async function setDocumentValid(buttonText) {
+    const url = window.location.href || "";
+    if (!/\/detail(?:[/?#]|$)/i.test(url)) {
+      return { ok: false, reason: "Diblokir: hanya boleh di halaman detail pelamar." };
+    }
+    const label = String(buttonText || "").trim();
+    if (!label || /SUBMIT|SIMPAN|TUTUP|VERIFIKASI|KUNCI/i.test(label)) {
+      return { ok: false, reason: "Aksi diblokir oleh pengaman anti-submit." };
+    }
+    if (!/Transkrip|Daftar\s+Nilai/i.test(label)) {
+      return { ok: false, reason: "Auto-centang Valid hanya diizinkan untuk kartu Transkrip/Daftar Nilai." };
+    }
+    const ageGuard = setDocumentValidBlockedCheck();
+    if (ageGuard.blocked) {
+      return {
+        ok: false,
+        blockedByAgeGuard: true,
+        reason: `Diblokir pengaman usia: ${ageGuard.headline}`,
+      };
+    }
+
+    const allButtons = Array.from(document.querySelectorAll("button"));
+    const btn =
+      allButtons.find((b) => (b.innerText || "").trim().slice(0, 80) === label) ||
+      allButtons.find((b) => b.offsetParent !== null && /Transkrip|Daftar\s+Nilai/i.test((b.innerText || "").trim()));
+    if (!btn) {
+      return { ok: false, reason: "Tombol dokumen Transkrip/Daftar Nilai tidak ditemukan di halaman." };
+    }
+
+    const scope = findTranskripCardForToggle(btn);
+    return toggleSingleCardValidSwitch(scope, "Transkrip");
+  }
+
+  async function setSuratLamaranValid(buttonText) {
+    const url = window.location.href || "";
+    if (!/\/detail(?:[/?#]|$)/i.test(url)) {
+      return { ok: false, reason: "Diblokir: hanya boleh di halaman detail pelamar." };
+    }
+    const label = String(buttonText || "").trim();
+    if (!label || /SUBMIT|SIMPAN|TUTUP|VERIFIKASI|KUNCI/i.test(label)) {
+      return { ok: false, reason: "Aksi diblokir oleh pengaman anti-submit." };
+    }
+    if (!/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(label)) {
+      return { ok: false, reason: "Aksi ini hanya diizinkan untuk kartu Surat Lamaran & Pernyataan." };
+    }
+
+    const allButtons = Array.from(document.querySelectorAll("button"));
+    const btn =
+      allButtons.find((b) => (b.innerText || "").trim().slice(0, 80) === label) ||
+      allButtons.find(
+        (b) => b.offsetParent !== null && /Surat\s+Lamaran|Surat\s+Pernyataan/i.test((b.innerText || "").trim())
+      );
+    if (!btn) {
+      return { ok: false, reason: "Tombol dokumen Surat Lamaran tidak ditemukan di halaman." };
+    }
+
+    const scope = findTranskripCardForToggle(btn);
+    if (scope && typeof scope.innerText === "string" && scope.innerText.trim()) {
+      if (!/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(scope.innerText)) {
+        return { ok: false, reason: "Kontainer tidak sesuai dengan kartu Surat Lamaran — dibatalkan demi keamanan." };
+      }
+    }
+    return toggleSingleCardValidSwitch(scope, "Surat Lamaran");
+  }
+
+  function normalizeOptionText(s) {
+    return String(s || "")
+      .replace(/\u00a0/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function optionTextsEqual(a, b) {
+    const na = normalizeOptionText(a).replace(/\.+$/, "").toLowerCase();
+    const nb = normalizeOptionText(b).replace(/\.+$/, "").toLowerCase();
+    return Boolean(na && nb && na === nb);
+  }
+
+  function optionMatchesTarget(candidateText, targetText) {
+    if (optionTextsEqual(candidateText, targetText)) return true;
+    const normTarget = normalizeOptionText(targetText).replace(/\.+$/, "").toLowerCase();
+    if (normTarget.endsWith("/terunggah")) {
+      const altTarget = normTarget.slice(0, -"/terunggah".length).trim();
+      return optionTextsEqual(candidateText, altTarget);
+    }
+    return false;
+  }
+
+  function isPlaceholderReasonText(s) {
+    const norm = normalizeOptionText(s);
+    if (!norm) return true;
+    return /^--\s*pilih\s+alasan\s*--$/i.test(norm) || /^alasan\s+tidak\s+valid$/i.test(norm);
+  }
+
+  function isCardToggleCurrentlyValid(scope) {
+    const checkboxes = Array.from(scope.querySelectorAll('input[type="checkbox"]'));
+    if (checkboxes.length === 1) {
+      return { ok: true, valid: Boolean(checkboxes[0].checked) };
+    }
+    if (checkboxes.length === 0) {
+      const switches = Array.from(scope.querySelectorAll('[role="switch"]'));
+      if (switches.length === 1) {
+        return { ok: true, valid: switches[0].getAttribute("aria-checked") === "true" };
+      }
+    }
+    return { ok: false, valid: false };
+  }
+
+  function closeOpenSelectOverlay(panel) {
+    try {
+      const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+      panel?.dispatchEvent?.(esc);
+      document.dispatchEvent?.(esc);
+      const backdrop = document.querySelector?.(".cdk-overlay-backdrop");
+      if (backdrop && backdrop.offsetParent !== null) {
+        backdrop.click?.();
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+
+  async function selectDocumentTmsReason({ docKind = "", buttonText = "", optionText = "" } = {}) {
+    const url = window.location.href || "";
+    if (!/\/detail(?:[/?#]|$)/i.test(url)) {
+      return { ok: false, reason: "Diblokir: hanya boleh di halaman detail pelamar." };
+    }
+
+    const kind = String(docKind || "").trim().toLowerCase();
+    if (kind !== "transkrip" && kind !== "surat_lamaran") {
+      return { ok: false, reason: "Jenis dokumen tidak didukung untuk auto-pilih Alasan Tidak Valid." };
+    }
+
+    const label = String(buttonText || "").trim();
+    const targetOption = normalizeOptionText(optionText);
+    if (!label || !targetOption || /SUBMIT|SIMPAN|TUTUP|VERIFIKASI|KUNCI/i.test(label)) {
+      return { ok: false, reason: "Parameter tidak valid atau diblokir oleh pengaman anti-submit." };
+    }
+
+    const docRegex =
+      kind === "surat_lamaran" ? /Surat\s+Lamaran|Surat\s+Pernyataan/i : /Transkrip|Daftar\s+Nilai/i;
+    const cardLabel = kind === "surat_lamaran" ? "Surat Lamaran" : "Transkrip";
+
+    if (!docRegex.test(label)) {
+      return { ok: false, reason: `Tombol dokumen tidak sesuai dengan jenis kartu ${cardLabel}.` };
+    }
+
+    const allButtons = Array.from(document.querySelectorAll("button"));
+    const btn =
+      allButtons.find((b) => (b.innerText || "").trim().slice(0, 80) === label) ||
+      allButtons.find((b) => b.offsetParent !== null && docRegex.test((b.innerText || "").trim()));
+    if (!btn) {
+      return { ok: false, reason: `Tombol dokumen ${cardLabel} tidak ditemukan di halaman.` };
+    }
+
+    const scope = findSingleDocCardContainer(btn);
+    if (!scope || scope === document || scope === document.body) {
+      return { ok: false, reason: `Kontainer kartu ${cardLabel} tunggal tidak ditemukan — dibatalkan demi keamanan.` };
+    }
+
+    const dangerousBtn = Array.from(scope.querySelectorAll("button")).find((b) =>
+      /SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF/i.test((b.innerText || "").trim())
+    );
+    if (dangerousBtn) {
+      return { ok: false, reason: "Kontainer mencakup tombol Submit/Simpan — dibatalkan demi keamanan." };
+    }
+
+    if (typeof scope.innerText === "string" && scope.innerText.trim() && !docRegex.test(scope.innerText)) {
+      return { ok: false, reason: `Kontainer tidak sesuai dengan kartu ${cardLabel} — dibatalkan demi keamanan.` };
+    }
+
+    // Never touch the Valid/Tidak Valid toggle, and never pick a TMS reason if card is already Valid
+    const toggleState = isCardToggleCurrentlyValid(scope);
+    if (!toggleState.ok) {
+      return { ok: false, reason: `Toggle Valid/Tidak Valid tunggal pada kartu ${cardLabel} tidak ditemukan.` };
+    }
+    if (toggleState.valid) {
+      return { ok: false, reason: `Kartu ${cardLabel} sudah berstatus Valid — tidak mengubah Alasan Tidak Valid.` };
+    }
+
+    const findSelectsInNode = (root) => {
+      const raw = Array.from(
+        root.querySelectorAll('mat-select, [role="combobox"], [aria-haspopup="listbox"], select')
+      ).filter(
+        (el) =>
+          el.offsetParent !== null &&
+          !el.disabled &&
+          el.getAttribute?.("aria-disabled") !== "true" &&
+          !el.classList?.contains("mat-select-disabled")
+      );
+      return raw.filter((el) => !raw.some((other) => other !== el && other.contains?.(el)));
+    };
+
+    let selects = findSelectsInNode(scope);
+    if (!selects.length) {
+      // Allow climbing up to 3 levels ONLY while still strictly inside this single-toggle card
+      let parent = scope.parentElement;
+      for (let depth = 0; depth < 3 && parent && parent !== document.body; depth++) {
+        const pCbs = parent.querySelectorAll('input[type="checkbox"]');
+        const pSws = parent.querySelectorAll('[role="switch"]');
+        if (!(pCbs.length === 1 || (pCbs.length === 0 && pSws.length === 1))) break;
+        const hasDanger = Array.from(parent.querySelectorAll("button")).some((b) =>
+          /SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF/i.test((b.innerText || "").trim())
+        );
+        if (hasDanger) break;
+        const found = findSelectsInNode(parent);
+        if (found.length) {
+          selects = found;
+          break;
+        }
+        parent = parent.parentElement;
+      }
+    }
+
+    let selectEl = selects.length === 1 ? selects[0] : null;
+    if (!selectEl && selects.length > 1) {
+      const matched = selects.filter((el) => /Alasan\s+Tidak\s+Valid|Pilih\s+Alasan/i.test(getTriggerContextText(el)));
+      if (matched.length === 1) selectEl = matched[0];
+    }
+    if (!selectEl) {
+      return { ok: false, reason: `Dropdown Alasan Tidak Valid pada kartu ${cardLabel} tidak ditemukan.` };
+    }
+
+    // Native <select> support
+    if (selectEl.tagName === "SELECT") {
+      const currentOpt = selectEl.options?.[selectEl.selectedIndex];
+      const currentText = normalizeOptionText(currentOpt?.text || "");
+      if (optionMatchesTarget(currentText, targetOption)) {
+        return { ok: true, selected: currentText, alreadySelected: true };
+      }
+      if (!isPlaceholderReasonText(currentText)) {
+        return {
+          ok: false,
+          skipped: true,
+          reason: `Alasan Tidak Valid sudah dipilih sebelumnya ("${currentText}").`,
+        };
+      }
+      const optArr = Array.from(selectEl.options || []);
+      const matchOpt =
+        optArr.find((o) => optionTextsEqual(o.text, targetOption)) ||
+        optArr.find((o) => optionMatchesTarget(o.text, targetOption));
+      if (!matchOpt) {
+        return { ok: false, reason: `Opsi "${targetOption}" tidak ditemukan di dropdown ${cardLabel}.` };
+      }
+      selectEl.value = matchOpt.value;
+      selectEl.dispatchEvent(new Event("input", { bubbles: true }));
+      selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+      return { ok: true, selected: normalizeOptionText(matchOpt.text), alreadySelected: false };
+    }
+
+    // Check current selected value on Angular Material <mat-select>
+    const valueEl = selectEl.querySelector?.(".mat-select-value-text, .mat-select-value");
+    const currentText = normalizeOptionText(valueEl ? valueEl.textContent : selectEl.textContent);
+    if (optionMatchesTarget(currentText, targetOption)) {
+      return { ok: true, selected: currentText, alreadySelected: true };
+    }
+    if (!isPlaceholderReasonText(currentText)) {
+      return {
+        ok: false,
+        skipped: true,
+        reason: `Alasan Tidak Valid sudah dipilih sebelumnya ("${currentText}").`,
+      };
+    }
+
+    const selectId = selectEl.id || "";
+    const findOwnedPanelById = () => {
+      const controlsIds = [];
+      const ariaControls = selectEl.getAttribute?.("aria-controls");
+      if (ariaControls) controlsIds.push(...ariaControls.split(/\s+/).filter(Boolean));
+      if (selectId) controlsIds.push(`${selectId}-panel`);
+
+      for (const pid of controlsIds) {
+        const byId = document.getElementById?.(pid);
+        if (byId && byId.offsetParent !== null) {
+          const opts = Array.from(byId.querySelectorAll('mat-option, [role="option"]')).filter(
+            (o) => o.offsetParent !== null
+          );
+          if (opts.length) return { panel: byId, options: opts };
+        }
+      }
+      return null;
+    };
+
+    const findTargetPanel = () => {
+      const owned = findOwnedPanelById();
+      if (owned) return owned;
+
+      const panels = Array.from(
+        document.querySelectorAll('.mat-select-panel[role="listbox"], .cdk-overlay-pane [role="listbox"], [role="listbox"]')
+      ).filter((p) => p.offsetParent !== null);
+      for (const p of panels) {
+        const opts = Array.from(p.querySelectorAll('mat-option, [role="option"]')).filter(
+          (o) => o.offsetParent !== null
+        );
+        if (opts.length) return { panel: p, options: opts };
+      }
+      return null;
+    };
+
+    let opened = findOwnedPanelById();
+    if (!opened) {
+      selectEl.scrollIntoView?.({ block: "nearest" });
+      const triggerEl = selectEl.querySelector?.(".mat-select-trigger") || selectEl;
+      triggerEl.click();
+      opened = await waitForCondition(findTargetPanel, 1500, 30);
+    }
+    if (!opened) {
+      return { ok: false, reason: `Panel opsi Alasan Tidak Valid tidak muncul pada kartu ${cardLabel}.` };
+    }
+
+    const { panel, options } = opened;
+    const findOptionWith = (matcher) =>
+      options.find((opt) => {
+        if (opt.getAttribute?.("aria-disabled") === "true") return false;
+        const optSpan = opt.querySelector?.(".mat-option-text");
+        const txt = normalizeOptionText(optSpan ? optSpan.textContent : opt.textContent);
+        return matcher(txt, targetOption);
+      });
+    const targetOpt = findOptionWith(optionTextsEqual) || findOptionWith(optionMatchesTarget);
+
+    if (!targetOpt) {
+      closeOpenSelectOverlay(panel);
+      return {
+        ok: false,
+        reason: `Opsi "${targetOption}" tidak ditemukan di dropdown ${cardLabel} (${options.length} opsi).`,
+      };
+    }
+
+    const optSpan = targetOpt.querySelector?.(".mat-option-text");
+    const chosenText = normalizeOptionText(optSpan ? optSpan.textContent : targetOpt.textContent);
+    targetOpt.click();
+
+    await waitForCondition(
+      () => !document.contains?.(panel) || panel.offsetParent === null,
+      500,
+      25
+    );
+
+    return { ok: true, selected: chosenText, alreadySelected: false };
+  }
+
+  function normalizeSpace(s) {
+    return String(s || "").replace(/\s+/g, " ").trim();
+  }
+
+  function hasDangerousOrSiblingContent(el) {
+    if (!el) return true;
+    const txt = normalizeSpace(el.textContent || "");
+    if (OTHER_ACCORDION_RE.test(txt) || DANGEROUS_EXPAND_TEXT_RE.test(txt)) return true;
+    if (el.querySelectorAll && el.querySelectorAll('input[type="checkbox"], [role="switch"]').length > 0) {
+      return true;
+    }
+    return false;
+  }
+
+  function isSemanticAccordionTrigger(el) {
+    if (!el) return false;
+    if (
+      el.tagName === "BUTTON" ||
+      el.tagName === "SUMMARY" ||
+      el.tagName === "MAT-EXPANSION-PANEL-HEADER"
+    ) {
+      return true;
+    }
+    if (el.getAttribute?.("role") === "button") return true;
+    if (el.getAttribute?.("aria-expanded") !== null) return true;
+    if (el.getAttribute?.("aria-controls") !== null) return true;
+    if (
+      el.classList?.contains("mat-expansion-panel-header") ||
+      el.classList?.contains("MuiAccordionSummary-root") ||
+      el.classList?.contains("accordion-button") ||
+      el.classList?.contains("ant-collapse-header") ||
+      el.classList?.contains("p-accordion-header-link")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function isExplicitAccordionItem(el) {
+    if (!el) return false;
+    return (
+      el.tagName === "DETAILS" ||
+      el.tagName === "MAT-EXPANSION-PANEL" ||
+      Boolean(el.classList?.contains("mat-expansion-panel")) ||
+      Boolean(el.classList?.contains("MuiAccordion-root")) ||
+      Boolean(el.classList?.contains("accordion-item")) ||
+      Boolean(el.classList?.contains("ant-collapse-item"))
+    );
+  }
+
+  function isElementVisiblyExpanded(el, stopAt = null) {
+    if (!el || el.hidden || el.offsetParent === null) return false;
+    let cur = el;
+    while (cur && cur !== document.body) {
+      if (cur.hidden) return false;
+      if (cur.getAttribute?.("aria-hidden") === "true") return false;
+      if (
+        cur.classList?.contains("MuiCollapse-hidden") ||
+        cur.classList?.contains("hidden") ||
+        cur.classList?.contains("d-none") ||
+        cur.classList?.contains("ant-collapse-content-inactive") ||
+        cur.classList?.contains("ant-collapse-content-hidden") ||
+        (cur.classList?.contains("collapse") && !cur.classList?.contains("show"))
+      ) {
+        return false;
+      }
+      if (typeof window.getComputedStyle === "function") {
+        const cs = window.getComputedStyle(cur);
+        if (cs) {
+          if (cs.display === "none" || cs.visibility === "hidden") return false;
+          const h = parseFloat(cs.height);
+          const mh = parseFloat(cs.maxHeight);
+          const clips =
+            cs.overflow === "hidden" ||
+            cs.overflowY === "hidden" ||
+            cs.overflow === "clip" ||
+            cs.overflowY === "clip";
+          if ((h === 0 && clips) || (mh === 0 && clips)) return false;
+        }
+      }
+      if (cur === stopAt) break;
+      cur = cur.parentElement;
+    }
+    if (el.tagName !== "IMG" && typeof el.getBoundingClientRect === "function") {
+      const r = el.getBoundingClientRect();
+      if (r && (r.width === 0 || r.height === 0)) return false;
+    }
+    return true;
+  }
+
+  function hasPrecedingProfileSibling(container, targetEl) {
+    if (!container || !targetEl) return false;
+    const children = Array.from(container.children || []);
+    const branchIdx = children.findIndex((ch) => ch === targetEl || ch.contains?.(targetEl));
+    if (branchIdx <= 0) return false;
+    return children.slice(0, branchIdx).some((ch) => {
+      if (ch.querySelector && ch.querySelector("img")) return true;
+      return /Tgl\s*Lahir|Domisili|BELUM[_\s]*KAWIN/i.test(ch.textContent || "");
+    });
+  }
+
+  function isPlausibleKtpImg(img) {
+    if (!img || !img.src) return false;
+    const src = String(img.src || "").trim();
+    if (!src || src === "about:blank") return false;
+    const alt = String(img.alt || "").trim();
+    const hasKtpAlt = /\bktp\b/i.test(alt);
+    if (!hasKtpAlt && (NON_KTP_IMG_RE.test(src) || NON_KTP_IMG_RE.test(alt))) {
+      return false;
+    }
+    const nw = Number(img.naturalWidth) || 0;
+    const nh = Number(img.naturalHeight) || 0;
+    if (img.complete === true && nw === 0 && nh === 0) {
+      return false;
+    }
+    if (nw > 0 && nh > 0 && Math.max(nw, nh) < 80) {
+      return false;
+    }
+    return true;
+  }
+
+  function pickBestKtpImg(scopedCandidates = [], fallbackCandidates = []) {
+    const pickFrom = (list) => {
+      const valid = list.filter(isPlausibleKtpImg);
+      if (!valid.length) return null;
+      const visibleLarge = valid
+        .filter((img) => img.offsetParent !== null && (img.naturalWidth || img.clientWidth) >= 120)
+        .sort(
+          (a, b) =>
+            (b.naturalWidth || b.clientWidth) * (b.naturalHeight || b.clientHeight) -
+            (a.naturalWidth || a.clientWidth) * (a.naturalHeight || a.clientHeight)
+        )[0];
+      if (visibleLarge) return visibleLarge;
+      const largestLoaded = valid
+        .filter((img) => (img.naturalWidth || img.clientWidth) >= 120)
+        .sort(
+          (a, b) =>
+            (b.naturalWidth || b.clientWidth) * (b.naturalHeight || b.clientHeight) -
+            (a.naturalWidth || a.clientWidth) * (a.naturalHeight || a.clientHeight)
+        )[0];
+      return largestLoaded || valid[0];
+    };
+    return pickFrom(scopedCandidates) || pickFrom(fallbackCandidates) || null;
+  }
+
+  function resolveKtpItemContainer(headerRoot) {
+    let itemContainer = headerRoot;
+    let node = headerRoot.parentElement;
+    for (let depth = 0; depth < 4 && node && node !== document.body; depth++) {
+      if (hasDangerousOrSiblingContent(node)) break;
+      if (!isExplicitAccordionItem(node) && hasPrecedingProfileSibling(node, headerRoot)) {
+        break;
+      }
+      itemContainer = node;
+      if (isExplicitAccordionItem(node)) break;
+      const hasBodySibling = Array.from(node.children || []).some(
+        (ch) => ch !== headerRoot && !ch.contains?.(headerRoot)
+      );
+      if (hasBodySibling) break;
+      node = node.parentElement;
+    }
+    return itemContainer;
+  }
+
+  function findKtpAccordion() {
+    // Pass 1: Direct semantic accordion headers (Angular Material <mat-expansion-panel-header>, MUI, Bootstrap, AntD, PrimeNG, <summary>, etc.)
+    const rawDirectHeaders = Array.from(
+      document.querySelectorAll(
+        'mat-expansion-panel-header, .mat-expansion-panel-header, .MuiAccordionSummary-root, .accordion-button, .ant-collapse-header, .p-accordion-header-link, summary, [aria-expanded], button, [role="button"]'
+      )
+    ).filter((el) => {
+      if (el.offsetParent === null || el.disabled || el.getAttribute?.("aria-disabled") === "true") {
+        return false;
+      }
+      const txt = normalizeSpace(el.textContent || "");
+      if (!txt || txt.length > 100 || !KTP_HEADING_RE.test(txt)) return false;
+      if (hasDangerousOrSiblingContent(el)) return false;
+      return true;
+    });
+
+    const directHeaders = rawDirectHeaders.filter(
+      (el) => !rawDirectHeaders.some((other) => other !== el && el.contains?.(other))
+    );
+    if (directHeaders.length) {
+      directHeaders.sort((a, b) => {
+        const ta = normalizeSpace(a.textContent || "");
+        const tb = normalizeSpace(b.textContent || "");
+        const ea = KTP_HEADING_EXACT_RE.test(ta) ? 0 : 1;
+        const eb = KTP_HEADING_EXACT_RE.test(tb) ? 0 : 1;
+        if (ea !== eb) return ea - eb;
+        const ma =
+          a.tagName === "MAT-EXPANSION-PANEL-HEADER" ||
+          a.classList?.contains("mat-expansion-panel-header") ||
+          a.getAttribute?.("aria-expanded") !== null
+            ? 0
+            : 1;
+        const mb =
+          b.tagName === "MAT-EXPANSION-PANEL-HEADER" ||
+          b.classList?.contains("mat-expansion-panel-header") ||
+          b.getAttribute?.("aria-expanded") !== null
+            ? 0
+            : 1;
+        if (ma !== mb) return ma - mb;
+        return ta.length - tb.length;
+      });
+      const trigger = directHeaders[0];
+      return {
+        headingEl: trigger,
+        trigger,
+        headerRoot: trigger,
+        itemContainer: resolveKtpItemContainer(trigger),
+      };
+    }
+
+    // Pass 2: Fallback for custom non-ARIA React/Tailwind/Angular accordions or sibling chevron buttons
+    const rawCandidates = Array.from(
+      document.querySelectorAll(
+        "mat-panel-title, .mat-expansion-panel-header-title, h1, h2, h3, h4, h5, h6, p, span, div, button, summary, label, a, dt"
+      )
+    ).filter((el) => {
+      if (el.offsetParent === null) return false;
+      const txt = normalizeSpace(el.textContent || "");
+      if (!txt || txt.length > 80 || !KTP_HEADING_RE.test(txt)) return false;
+      if (OTHER_ACCORDION_RE.test(txt) || DANGEROUS_EXPAND_TEXT_RE.test(txt)) return false;
+      return true;
+    });
+
+    const candidates = rawCandidates.filter(
+      (el) => !rawCandidates.some((other) => other !== el && el.contains?.(other))
+    );
+    if (!candidates.length) return null;
+
+    candidates.sort((a, b) => {
+      const ta = normalizeSpace(a.textContent || "");
+      const tb = normalizeSpace(b.textContent || "");
+      const ea = KTP_HEADING_EXACT_RE.test(ta) ? 0 : 1;
+      const eb = KTP_HEADING_EXACT_RE.test(tb) ? 0 : 1;
+      if (ea !== eb) return ea - eb;
+      return ta.length - tb.length;
+    });
+    const headingEl = candidates[0];
+
+    let semanticTrigger = null;
+    let iconHeaderRow = null;
+    let pointerHeaderRow = null;
+    let cur = headingEl;
+    for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
+      if (hasDangerousOrSiblingContent(cur)) break;
+      const txt = normalizeSpace(cur.textContent || "");
+      const hasLargeImg = Array.from(cur.querySelectorAll ? cur.querySelectorAll("img") : []).some(
+        (img) => (img.naturalWidth || img.clientWidth || 0) >= 100 || /ktp/i.test(img.alt || "")
+      );
+      const hasBodyContent = hasLargeImg || Boolean(cur.querySelector && cur.querySelector("table"));
+      if (txt.length > 100 || hasBodyContent) break;
+
+      if (!semanticTrigger && isSemanticAccordionTrigger(cur)) {
+        semanticTrigger = cur;
+      }
+      if (!iconHeaderRow) {
+        const hasIcon = Boolean(
+          cur.querySelector && cur.querySelector("svg, i, .mat-expansion-indicator")
+        );
+        if (hasIcon) {
+          iconHeaderRow = cur;
+        }
+      }
+      if (!pointerHeaderRow) {
+        const hasTabIndex = cur.getAttribute?.("tabindex") !== null;
+        const isPointer =
+          typeof window.getComputedStyle === "function" &&
+          window.getComputedStyle(cur)?.cursor === "pointer";
+        const parentIsPointer =
+          isPointer &&
+          cur.parentElement &&
+          cur.parentElement !== document.body &&
+          !hasDangerousOrSiblingContent(cur.parentElement) &&
+          typeof window.getComputedStyle === "function" &&
+          window.getComputedStyle(cur.parentElement)?.cursor === "pointer";
+        if (hasTabIndex || (isPointer && !parentIsPointer)) {
+          pointerHeaderRow = cur;
+        }
+      }
+      if (semanticTrigger) break;
+      cur = cur.parentElement;
+    }
+
+    const headerRow = iconHeaderRow || pointerHeaderRow;
+    const headerRoot = semanticTrigger || headerRow || headingEl;
+    let trigger = semanticTrigger || headerRow || headingEl;
+
+    if (!semanticTrigger && headerRoot && headerRoot.querySelectorAll) {
+      const innerBtns = Array.from(
+        headerRoot.querySelectorAll('button, [role="button"], [aria-expanded]')
+      ).filter((b) => {
+        if (b.disabled || b.offsetParent === null) return false;
+        const t = normalizeSpace(b.textContent || "");
+        if (DANGEROUS_EXPAND_TEXT_RE.test(t) || OTHER_ACCORDION_RE.test(t)) return false;
+        const hasAria = b.getAttribute?.("aria-expanded") !== null;
+        const isIconOnly =
+          !t && Boolean(b.querySelector && b.querySelector("svg, i, .mat-expansion-indicator"));
+        return hasAria || isIconOnly;
+      });
+      if (innerBtns.length === 1) {
+        trigger = innerBtns[0];
+      }
+    }
+
+    if (trigger.disabled || hasDangerousOrSiblingContent(trigger)) return null;
+
+    return {
+      headingEl,
+      trigger,
+      headerRoot,
+      itemContainer: resolveKtpItemContainer(headerRoot),
+    };
+  }
+
+  function getKtpPanelScopes(acc) {
+    const { trigger, headerRoot, itemContainer } = acc;
+    const scopes = [];
+    const controlsId = trigger?.getAttribute?.("aria-controls") || headerRoot?.getAttribute?.("aria-controls");
+    if (controlsId && typeof document.getElementById === "function") {
+      const panel = document.getElementById(controlsId);
+      if (panel) scopes.push(panel);
+    }
+    if (itemContainer && itemContainer !== headerRoot) {
+      for (const ch of itemContainer.children || []) {
+        if (ch !== headerRoot && !ch.contains?.(headerRoot)) {
+          scopes.push(ch);
+        }
+      }
+    } else if (headerRoot?.nextElementSibling && !hasDangerousOrSiblingContent(headerRoot.nextElementSibling)) {
+      scopes.push(headerRoot.nextElementSibling);
+    }
+    return scopes;
+  }
+
+  function isKtpAccordionExpanded(acc) {
+    const { trigger, headerRoot, itemContainer } = acc;
+    for (const el of [trigger, headerRoot]) {
+      const ae = el?.getAttribute?.("aria-expanded");
+      if (ae === "true") return true;
+      if (ae === "false") return false;
+    }
+
+    if (itemContainer?.tagName === "DETAILS") {
+      return Boolean(itemContainer.open || itemContainer.getAttribute?.("open") !== null);
+    }
+
+    for (const el of [trigger, headerRoot, itemContainer]) {
+      const ds = el?.getAttribute?.("data-state");
+      if (ds === "open") return true;
+      if (ds === "closed") return false;
+      const dOpen = el?.getAttribute?.("data-open") ?? el?.getAttribute?.("data-expanded");
+      if (dOpen === "true") return true;
+      if (dOpen === "false") return false;
+    }
+
+    if (
+      trigger?.classList?.contains("mat-expanded") ||
+      headerRoot?.classList?.contains("mat-expanded") ||
+      itemContainer?.classList?.contains("mat-expanded") ||
+      trigger?.classList?.contains("Mui-expanded") ||
+      headerRoot?.classList?.contains("Mui-expanded") ||
+      itemContainer?.classList?.contains("Mui-expanded") ||
+      itemContainer?.classList?.contains("ant-collapse-item-active")
+    ) {
+      return true;
+    }
+    if (trigger?.classList?.contains("collapsed") || headerRoot?.classList?.contains("collapsed")) {
+      return false;
+    }
+
+    const panelScopes = getKtpPanelScopes(acc);
+    for (const panel of panelScopes) {
+      if (panel.classList?.contains("MuiCollapse-hidden")) return false;
+      if (panel.classList?.contains("MuiCollapse-entered")) return true;
+      if (panel.classList?.contains("collapse")) {
+        return panel.classList.contains("show");
+      }
+      if (panel.classList?.contains("ant-collapse-content")) {
+        if (panel.classList.contains("ant-collapse-content-active")) return true;
+        if (
+          panel.classList.contains("ant-collapse-content-inactive") ||
+          panel.classList.contains("ant-collapse-content-hidden")
+        ) {
+          return false;
+        }
+      }
+    }
+
+    for (const panel of panelScopes) {
+      if (!isElementVisiblyExpanded(panel, itemContainer)) continue;
+      const imgs =
+        panel.tagName === "IMG"
+          ? [panel]
+          : Array.from(panel.querySelectorAll ? panel.querySelectorAll("img") : []);
+      if (imgs.some((img) => img.src && isElementVisiblyExpanded(img, itemContainer))) {
+        return true;
+      }
+      const txt = normalizeSpace(panel.innerText || panel.textContent || "");
+      if (txt.length >= 10) return true;
+    }
+    return false;
+  }
+
+  function findKtpImgUrlInScope(acc) {
+    const scopedCandidates = [];
+    const fallbackCandidates = [];
+    if (acc) {
+      for (const panel of getKtpPanelScopes(acc)) {
+        const imgs =
+          panel.tagName === "IMG"
+            ? [panel]
+            : Array.from(panel.querySelectorAll ? panel.querySelectorAll("img") : []);
+        for (const img of imgs) {
+          if (img.src && !scopedCandidates.includes(img)) scopedCandidates.push(img);
+        }
+      }
+    }
+    document.querySelectorAll('img[alt*="KTP" i]').forEach((img) => {
+      if (img.src && !fallbackCandidates.includes(img)) fallbackCandidates.push(img);
+    });
+    const best = pickBestKtpImg(scopedCandidates, fallbackCandidates);
+    return best?.src || "";
+  }
+
+  async function expandKtpSection({ waitForImg = false } = {}) {
+    const url = window.location.href || "";
+    if (!/\/detail(?:[/?#]|$)/i.test(url)) {
+      return { ok: false, reason: "Diblokir: hanya boleh di halaman detail pelamar." };
+    }
+
+    const acc = findKtpAccordion();
+    if (!acc) {
+      return { ok: false, reason: "Bagian KARTU TANDA PENDUDUK (KTP) tidak ditemukan di halaman." };
+    }
+
+    if (isKtpAccordionExpanded(acc)) {
+      let ktpImgUrl = findKtpImgUrlInScope(acc);
+      if (waitForImg && !ktpImgUrl) {
+        await waitForCondition(
+          () => findKtpImgUrlInScope(findKtpAccordion() || acc) || null,
+          4000,
+          30
+        );
+        ktpImgUrl = findKtpImgUrlInScope(findKtpAccordion() || acc);
+      }
+      return {
+        ok: true,
+        expanded: false,
+        alreadyExpanded: true,
+        ktpImgUrl,
+      };
+    }
+
+    acc.trigger.click();
+
+    await waitForCondition(
+      () => {
+        const fresh = findKtpAccordion() || acc;
+        const isOpen = isKtpAccordionExpanded(fresh);
+        if (!isOpen) return null;
+        if (waitForImg && !findKtpImgUrlInScope(fresh)) return null;
+        return true;
+      },
+      waitForImg ? 4000 : 600,
+      30
+    );
+
+    const finalAcc = findKtpAccordion() || acc;
+    const nowExpanded = isKtpAccordionExpanded(finalAcc);
+    return {
+      ok: nowExpanded,
+      expanded: nowExpanded,
+      alreadyExpanded: false,
+      ktpImgUrl: findKtpImgUrlInScope(finalAcc),
+      reason: nowExpanded ? "" : "Bagian KTP belum terbuka setelah diklik.",
+    };
+  }
+
+  function fillTmsTextarea(text) {
+    // Only fills the Keterangan Alasan TMS Umum textarea — NEVER clicks submit/simpan/toggle
+    const ta = document.querySelector("textarea");
+    if (!ta) return { ok: false, error: "Kotak textarea Keterangan Alasan TMS tidak ditemukan di halaman ini." };
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+    if (setter) setter.call(ta, text);
+    else ta.value = text;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.dispatchEvent(new Event("change", { bubbles: true }));
+    ta.scrollIntoView({ block: "center" });
+    return { ok: true };
+  }
+
+  function revokeHighlightBlobUrl(url) {
+    if (!url) return;
+    if (createdHighlightBlobUrls.has(url)) {
+      createdHighlightBlobUrls.delete(url);
+    }
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+
+  function pruneOrphanHighlightBlobUrls() {
+    if (!createdHighlightBlobUrls.size) return;
+    const activeUrls = new Set();
+    const viewers = document.querySelectorAll("iframe[src], embed[src], object[data]");
+    for (let i = 0; i < viewers.length; i++) {
+      const u = viewers[i]?.dataset?.verdokAnnotatedUrl;
+      if (u) activeUrls.add(u);
+    }
+    for (const u of Array.from(createdHighlightBlobUrls)) {
+      if (!activeUrls.has(u)) {
+        revokeHighlightBlobUrl(u);
+      }
+    }
+  }
+
+  function base64ToPdfBlobUrl(b64) {
+    const clean = String(b64 || "").trim();
+    if (!clean) return "";
+    const bin = atob(clean);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const blobUrl = URL.createObjectURL(blob);
+    createdHighlightBlobUrls.add(blobUrl);
+    return blobUrl;
+  }
+
+  function loadViewerWithHash(viewerEl, baseUrl, hash) {
+    if (!viewerEl || !baseUrl) return;
+    const tag = String(viewerEl.tagName || "").toUpperCase();
+    const attr = tag === "OBJECT" ? "data" : "src";
+    const targetUrl = `${baseUrl}${hash || ""}`;
+    if (!viewerEl.dataset) viewerEl.dataset = {};
+    viewerLoadSeqCounter += 1;
+    const seq = String(viewerLoadSeqCounter);
+    viewerEl.dataset.verdokLoadSeq = seq;
+    viewerEl.dataset.verdokCurrentHash = hash || "";
+
+    viewerEl.setAttribute(attr, "about:blank");
+    setTimeout(() => {
+      if (typeof document.contains === "function" && !document.contains(viewerEl)) return;
+      if (viewerEl.dataset?.verdokLoadSeq !== seq) return;
+      viewerEl.setAttribute(attr, targetUrl);
+    }, 30);
+  }
+
+  function removeHighlightBarForViewer(viewerEl) {
+    const parent = viewerEl?.parentElement;
+    if (!parent || typeof parent.querySelectorAll !== "function") return;
+    const vid = viewerEl?.dataset?.verdokViewerId || "";
+    const bars = Array.from(parent.querySelectorAll(".verdok-hl-bar"));
+    for (const bar of bars) {
+      if (bar.classList?.contains("verdok-ktp-hl-bar")) continue;
+      const barVid = bar.dataset?.verdokForViewer || bar.getAttribute?.("data-verdok-for-viewer") || "";
+      if (!vid || !barVid || barVid === vid) {
+        if (typeof bar.remove === "function") bar.remove();
+        else if (bar.parentElement && typeof bar.parentElement.removeChild === "function") {
+          bar.parentElement.removeChild(bar);
+        }
+      }
+    }
+  }
+
+  function cleanupViewerHighlight(viewerEl, restoreOriginal = false) {
+    if (!viewerEl || !viewerEl.dataset) return;
+    const oldAnnot = viewerEl.dataset.verdokAnnotatedUrl || "";
+    const origUrl = viewerEl.dataset.verdokOriginalUrl || "";
+    removeHighlightBarForViewer(viewerEl);
+    if (oldAnnot) {
+      revokeHighlightBlobUrl(oldAnnot);
+      delete viewerEl.dataset.verdokAnnotatedUrl;
+    }
+    delete viewerEl.dataset.verdokHighlightActive;
+    delete viewerEl.dataset.verdokHighlightMode;
+    if (restoreOriginal && origUrl) {
+      const hash = viewerEl.dataset.verdokCurrentHash || "";
+      loadViewerWithHash(viewerEl, origUrl, hash);
+    } else if (!restoreOriginal) {
+      delete viewerEl.dataset.verdokOriginalUrl;
+      delete viewerEl.dataset.verdokPdfApplied;
+    }
+  }
+
+  function findPdfViewerForHighlight({ buttonText = "", sourceUrl = "", docType = "" } = {}) {
+    const targetBase = stripUrlHash(sourceUrl);
+    const allViewers = Array.from(
+      document.querySelectorAll("iframe[src], embed[src], object[data]")
+    ).filter((el) => el.offsetParent !== null);
+
+    let scopedViewers = [];
+    if (buttonText) {
+      const btn = Array.from(document.querySelectorAll("button")).find(
+        (b) => (b.innerText || "").trim().slice(0, 80) === buttonText
+      );
+      if (btn) {
+        const strictScope = findSingleDocCardContainer(btn);
+        if (strictScope && typeof strictScope.querySelectorAll === "function") {
+          scopedViewers = Array.from(
+            strictScope.querySelectorAll("iframe[src], embed[src], object[data]")
+          ).filter((el) => el.offsetParent !== null);
+        }
+      }
+    }
+
+    if (targetBase) {
+      const scopedMatch = scopedViewers.find((el) => getViewerBaseUrl(el) === targetBase);
+      if (scopedMatch) return scopedMatch;
+      const globalMatch = allViewers.find((el) => getViewerBaseUrl(el) === targetBase);
+      if (globalMatch) return globalMatch;
+    }
+
+    if (scopedViewers.length > 0) {
+      return scopedViewers[0];
+    }
+
+    if (docType) {
+      const normType = docType === "transkrip_slta" || docType === "akreditasi" ? "transkrip" : docType;
+      const inferredMatch = allViewers.find((el) => inferViewerDocType(el) === normType);
+      if (inferredMatch) return inferredMatch;
+    }
+    return null;
+  }
+
+  function computeHighlightInitialHash(docType, targetPage) {
+    const t = String(docType || "").trim().toLowerCase();
+    const tp = Number(targetPage) || 0;
+    if (t === "surat_lamaran") {
+      if (tp === 1) return "#navpanes=0&page=1&view=FitH";
+      return "#navpanes=0&page=999&view=FitH,9999";
+    }
+    if (t === "transkrip" || t === "transkrip_slta" || t === "akreditasi") {
+      return "#navpanes=0&page=1&view=Fit";
+    }
+    if (tp >= 1) {
+      return `#navpanes=0&page=${tp}&view=FitH`;
+    }
+    return "#navpanes=0&page=1&view=FitH";
+  }
+
+  function applyPdfHighlights({
+    buttonText = "",
+    sourceUrl = "",
+    docType = "",
+    annotatedBase64 = "",
+    targetPage = 0,
+    alertPages = [],
+    highlightCount = 0,
+    alertCount = 0,
+  } = {}) {
+    if (!/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) {
+      return { ok: false, error: "Diblokir: hanya boleh di halaman detail pelamar." };
+    }
+    if (!annotatedBase64) {
+      return { ok: false, error: "Data PDF terarsir kosong." };
+    }
+    const viewerEl = findPdfViewerForHighlight({ buttonText, sourceUrl, docType });
+    if (!viewerEl) {
+      return { ok: false, error: "PDF viewer tidak ditemukan atau sudah ditutup." };
+    }
+
+    injectStyles();
+    pruneOrphanHighlightBlobUrls();
+    if (!viewerEl.dataset) viewerEl.dataset = {};
+    const origUrl = getViewerBaseUrl(viewerEl) || viewerEl.dataset.verdokOriginalUrl;
+    if (!origUrl || origUrl === "about:blank") {
+      return { ok: false, error: "URL asli PDF viewer tidak ditemukan." };
+    }
+
+    const prevAnnot = viewerEl.dataset.verdokAnnotatedUrl || "";
+    const annotatedUrl = base64ToPdfBlobUrl(annotatedBase64);
+    if (!annotatedUrl) {
+      return { ok: false, error: "Gagal membuat blob PDF terarsir." };
+    }
+    if (prevAnnot && prevAnnot !== annotatedUrl) {
+      revokeHighlightBlobUrl(prevAnnot);
+    }
+
+    if (!viewerEl.dataset.verdokViewerId) {
+      viewerLoadSeqCounter += 1;
+      viewerEl.dataset.verdokViewerId = `v_${viewerLoadSeqCounter}`;
+    }
+
+    const effDocType =
+      docType || inferDocTypeFromLabel(buttonText) || inferViewerDocType(viewerEl) || "";
+    const initialHash = computeHighlightInitialHash(effDocType, targetPage);
+
+    viewerEl.dataset.verdokOriginalUrl = origUrl;
+    viewerEl.dataset.verdokAnnotatedUrl = annotatedUrl;
+    viewerEl.dataset.verdokHighlightActive = "1";
+    viewerEl.dataset.verdokHighlightMode = "annotated";
+    viewerEl.dataset.verdokPdfApplied = `${effDocType}|${origUrl}|hl`;
+
+    expandPdfViewerToFullCard(viewerEl);
+
+    if (effDocType === "transkrip" || effDocType === "transkrip_slta" || effDocType === "akreditasi") {
+      viewerEl.classList?.add("verdok-pdf-transkrip-viewer");
+      let wrap = viewerEl.parentElement;
+      for (let depth = 0; depth < 2 && isTightViewerWrapper(wrap); depth++) {
+        wrap.classList?.add("verdok-pdf-transkrip-wrap");
+        wrap = wrap.parentElement;
+      }
+    }
+
+    // Mount / replace compact highlight toolbar bar right above the viewer (never overlaps SSCASN [X])
+    removeHighlightBarForViewer(viewerEl);
+    const parent = viewerEl.parentElement;
+    if (parent && typeof document.createElement === "function") {
+      const bar = document.createElement("div");
+      bar.className = "verdok-hl-bar";
+      bar.setAttribute("data-verdok-hl-bar", "1");
+      bar.setAttribute("data-verdok-for-viewer", viewerEl.dataset.verdokViewerId);
+
+      const leftGroup = document.createElement("div");
+      leftGroup.className = "verdok-hl-group";
+
+      const hlCountNum = Number(highlightCount) || 0;
+      const alertCountNum = Number(alertCount) || 0;
+      const arsirBtn = document.createElement("button");
+      arsirBtn.setAttribute("type", "button");
+      arsirBtn.className = "verdok-hl-btn is-active";
+      arsirBtn.setAttribute("data-verdok-hl-action", "annotated");
+      arsirBtn.textContent =
+        hlCountNum > 0
+          ? `Arsir: ON (${hlCountNum}${alertCountNum > 0 ? ` · ${alertCountNum} ⚠` : ""})`
+          : "Arsir: ON";
+
+      const asliBtn = document.createElement("button");
+      asliBtn.setAttribute("type", "button");
+      asliBtn.className = "verdok-hl-btn";
+      asliBtn.setAttribute("data-verdok-hl-action", "original");
+      asliBtn.textContent = "Asli";
+
+      const switchMode = (mode) => {
+        if (viewerEl.dataset.verdokHighlightMode === mode) return;
+        viewerEl.dataset.verdokHighlightMode = mode;
+        if (mode === "annotated") {
+          arsirBtn.classList.add("is-active");
+          asliBtn.classList.remove("is-active");
+          loadViewerWithHash(
+            viewerEl,
+            viewerEl.dataset.verdokAnnotatedUrl || annotatedUrl,
+            viewerEl.dataset.verdokCurrentHash || initialHash
+          );
+        } else {
+          asliBtn.classList.add("is-active");
+          arsirBtn.classList.remove("is-active");
+          loadViewerWithHash(
+            viewerEl,
+            viewerEl.dataset.verdokOriginalUrl || origUrl,
+            viewerEl.dataset.verdokCurrentHash || initialHash
+          );
+        }
+      };
+
+      arsirBtn.addEventListener("click", (ev) => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        switchMode("annotated");
+      });
+      asliBtn.addEventListener("click", (ev) => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        switchMode("original");
+      });
+
+      leftGroup.appendChild(arsirBtn);
+      leftGroup.appendChild(asliBtn);
+      bar.appendChild(leftGroup);
+
+      // Quick-jump page buttons (especially for Surat Lamaran Hal 1 <-> Hal 2 and Transkrip Hal 1 <-> Hal 2+ Akreditasi)
+      const alertSet = new Set(
+        (Array.isArray(alertPages) ? alertPages : [])
+          .map((p) => Number(p))
+          .filter((p) => Number.isFinite(p) && p >= 1)
+      );
+      const jumpSpecs = [];
+      const isLamaran = effDocType === "surat_lamaran";
+      const isTranskrip =
+        effDocType === "transkrip" || effDocType === "transkrip_slta" || effDocType === "akreditasi";
+
+      if (isLamaran) {
+        jumpSpecs.push({
+          page: 1,
+          label: alertSet.has(1) ? "⚠ Hal 1" : "Hal 1",
+          hash: "#navpanes=0&page=1&view=FitH",
+          isAlert: alertSet.has(1),
+        });
+        jumpSpecs.push({
+          page: 2,
+          label: alertSet.has(2) ? "⚠ Hal 2" : "Hal 2",
+          hash: "#navpanes=0&page=999&view=FitH,9999",
+          isAlert: alertSet.has(2),
+        });
+        for (const p of Array.from(alertSet).sort((a, b) => a - b)) {
+          if (p >= 3) {
+            jumpSpecs.push({
+              page: p,
+              label: `⚠ Hal ${p}`,
+              hash: `#navpanes=0&page=${p}&view=FitH`,
+              isAlert: true,
+            });
+          }
+        }
+      } else if (alertSet.size > 0) {
+        const sortedPages = Array.from(alertSet).sort((a, b) => a - b);
+        const hasOtherPage = sortedPages.some((p) => p >= 2);
+        if (hasOtherPage) {
+          jumpSpecs.push({
+            page: 1,
+            label: alertSet.has(1) ? "⚠ Hal 1" : "Hal 1",
+            hash: isTranskrip ? "#navpanes=0&page=1&view=Fit" : "#navpanes=0&page=1&view=FitH",
+            isAlert: alertSet.has(1),
+          });
+        }
+        for (const p of sortedPages) {
+          if (p === 1 && hasOtherPage) continue;
+          jumpSpecs.push({
+            page: p,
+            label: `⚠ Hal ${p}`,
+            hash: p === 1 && isTranskrip ? "#navpanes=0&page=1&view=Fit" : `#navpanes=0&page=${p}&view=FitH`,
+            isAlert: true,
+          });
+        }
+      }
+
+      if (jumpSpecs.length > 0) {
+        const rightGroup = document.createElement("div");
+        rightGroup.className = "verdok-hl-group";
+        const jumpButtons = [];
+        for (const spec of jumpSpecs) {
+          const jb = document.createElement("button");
+          jb.setAttribute("type", "button");
+          jb.className = `verdok-hl-btn${spec.isAlert ? " is-alert" : ""}${spec.hash === initialHash ? " is-active" : ""}`;
+          jb.setAttribute("data-verdok-hl-page", String(spec.page));
+          jb.textContent = spec.label;
+          jb.addEventListener("click", (ev) => {
+            ev?.preventDefault?.();
+            ev?.stopPropagation?.();
+            for (const other of jumpButtons) other.classList.remove("is-active");
+            jb.classList.add("is-active");
+            const activeBase =
+              viewerEl.dataset.verdokHighlightMode === "original"
+                ? viewerEl.dataset.verdokOriginalUrl || origUrl
+                : viewerEl.dataset.verdokAnnotatedUrl || annotatedUrl;
+            loadViewerWithHash(viewerEl, activeBase, spec.hash);
+          });
+          jumpButtons.push(jb);
+          rightGroup.appendChild(jb);
+        }
+        bar.appendChild(rightGroup);
+      }
+
+      if (typeof parent.insertBefore === "function") {
+        parent.insertBefore(bar, viewerEl);
+      } else {
+        parent.appendChild(bar);
+      }
+    }
+
+    loadViewerWithHash(viewerEl, annotatedUrl, initialHash);
+    return { ok: true, initialHash, annotatedUrl };
+  }
+
+  function findKtpImgElement(ktpImgUrl = "") {
+    const targetUrl = String(ktpImgUrl || "").trim();
+    const scopedCandidates = [];
+    const fallbackCandidates = [];
+    const pushUnique = (list, img) => {
+      if (img && img.src && !list.includes(img)) list.push(img);
+    };
+
+    const acc = findKtpAccordion();
+    if (acc) {
+      for (const panel of getKtpPanelScopes(acc)) {
+        const imgs =
+          panel.tagName === "IMG"
+            ? [panel]
+            : Array.from(panel.querySelectorAll ? panel.querySelectorAll("img") : []);
+        imgs.forEach((img) => pushUnique(scopedCandidates, img));
+      }
+    }
+    document.querySelectorAll('img[alt*="KTP" i]').forEach((img) => pushUnique(fallbackCandidates, img));
+    const candidates = [...scopedCandidates, ...fallbackCandidates.filter((img) => !scopedCandidates.includes(img))];
+
+    if (targetUrl) {
+      const exact = candidates.find((img) => img.src === targetUrl && img.offsetParent !== null);
+      if (exact) return exact;
+      const anyExact = Array.from(document.querySelectorAll("img")).find(
+        (img) => img.src === targetUrl && img.offsetParent !== null
+      );
+      if (anyExact) return anyExact;
+      const hiddenExact = candidates.find((img) => img.src === targetUrl);
+      if (hiddenExact) return hiddenExact;
+    }
+
+    return pickBestKtpImg(scopedCandidates, fallbackCandidates);
+  }
+
+  function applyKtpHighlights({ highlights = [], ktpImgUrl = "" } = {}) {
+    if (!/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) {
+      return { ok: false, error: "Diblokir: hanya boleh di halaman detail pelamar." };
+    }
+    const img = findKtpImgElement(ktpImgUrl);
+    if (!img || !img.parentElement) {
+      return { ok: false, error: "Gambar e-KTP tidak ditemukan di halaman." };
+    }
+
+    const getItemBbox = (h) => {
+      if (Array.isArray(h?.bbox_norm) && h.bbox_norm.length === 4) return h.bbox_norm;
+      if (Array.isArray(h?.bbox) && h.bbox.length === 4) return h.bbox;
+      return null;
+    };
+    const validItems = (Array.isArray(highlights) ? highlights : []).filter((h) => Boolean(getItemBbox(h)));
+    if (!validItems.length) {
+      return { ok: true, count: 0 };
+    }
+
+    injectStyles();
+    const parent = img.parentElement;
+
+    // Clean previous KTP resize watchers, overlay & toggle bar on this container (never reparent img!)
+    for (const cleanupFn of Array.from(ktpResizeCleanups)) {
+      try {
+        cleanupFn();
+      } catch {
+        // ignore
+      }
+    }
+    ktpResizeCleanups.clear();
+    if (typeof parent.querySelectorAll === "function") {
+      Array.from(parent.querySelectorAll(".verdok-ktp-overlay, .verdok-ktp-hl-bar")).forEach((el) => {
+        if (typeof el.remove === "function") el.remove();
+        else if (el.parentElement) el.parentElement.removeChild(el);
+      });
+    }
+
+    const compPos =
+      typeof window.getComputedStyle === "function" ? window.getComputedStyle(parent)?.position : "";
+    if (!compPos || compPos === "static") {
+      parent.classList?.add("verdok-ktp-host");
+    }
+
+    // Mount toggle pill above img FIRST so subsequent offsetTop measurement includes the bar height
+    const ktpBar = document.createElement("div");
+    ktpBar.className = "verdok-hl-bar verdok-ktp-hl-bar";
+    ktpBar.setAttribute("data-verdok-ktp-bar", "1");
+
+    const grp = document.createElement("div");
+    grp.className = "verdok-hl-group";
+
+    const alertCnt = validItems.filter((h) => {
+      const s = String(h.severity || "").toUpperCase();
+      return s === "TMS" || s === "WARN";
+    }).length;
+
+    const btnOn = document.createElement("button");
+    btnOn.setAttribute("type", "button");
+    btnOn.className = "verdok-hl-btn is-active";
+    btnOn.setAttribute("data-verdok-ktp-action", "on");
+    btnOn.textContent = `Arsir KTP: ON (${validItems.length}${alertCnt > 0 ? ` · ${alertCnt} ⚠` : ""})`;
+
+    const btnAsli = document.createElement("button");
+    btnAsli.setAttribute("type", "button");
+    btnAsli.className = "verdok-hl-btn";
+    btnAsli.setAttribute("data-verdok-ktp-action", "asli");
+    btnAsli.textContent = "Asli";
+
+    grp.appendChild(btnOn);
+    grp.appendChild(btnAsli);
+    ktpBar.appendChild(grp);
+
+    if (typeof parent.insertBefore === "function") {
+      parent.insertBefore(ktpBar, img);
+    } else {
+      parent.appendChild(ktpBar);
+    }
+
+    const overlay = document.createElement("div");
+    overlay.className = "verdok-ktp-overlay";
+    overlay.setAttribute("data-verdok-ktp-overlay", "1");
+
+    const syncOverlayRect = () => {
+      if (img.offsetWidth > 0 && img.offsetHeight > 0) {
+        overlay.style.left = `${img.offsetLeft || 0}px`;
+        overlay.style.top = `${img.offsetTop || 0}px`;
+        overlay.style.width = `${img.offsetWidth}px`;
+        overlay.style.height = `${img.offsetHeight}px`;
+      } else {
+        overlay.style.left = "0";
+        overlay.style.top = "0";
+        overlay.style.width = "100%";
+        overlay.style.height = "100%";
+      }
+    };
+
+    for (const item of validItems) {
+      const boxCoords = getItemBbox(item);
+      const x0 = Math.max(0, Math.min(1, Number(boxCoords[0]) || 0));
+      const y0 = Math.max(0, Math.min(1, Number(boxCoords[1]) || 0));
+      const x1 = Math.max(x0, Math.min(1, Number(boxCoords[2]) || 0));
+      const y1 = Math.max(y0, Math.min(1, Number(boxCoords[3]) || 0));
+      if (x1 - x0 < 0.005 || y1 - y0 < 0.005) continue;
+
+      const sevRaw = String(item.severity || "INFO").toLowerCase();
+      const sevClass = ["ms", "warn", "tms", "info"].includes(sevRaw) ? sevRaw : "info";
+      const cat = String(item.category || item.key || "");
+
+      const box = document.createElement("div");
+      box.className = `verdok-ktp-box verdok-hl-sev-${sevClass}`;
+      box.setAttribute("data-verdok-hl-category", cat);
+      box.setAttribute("data-verdok-hl-sev", sevClass.toUpperCase());
+      box.style.left = `${(x0 * 100).toFixed(2)}%`;
+      box.style.top = `${(y0 * 100).toFixed(2)}%`;
+      box.style.width = `${((x1 - x0) * 100).toFixed(2)}%`;
+      box.style.height = `${((y1 - y0) * 100).toFixed(2)}%`;
+
+      const lblText = String(item.label || cat || "").trim();
+      if (lblText) {
+        const tag = document.createElement("span");
+        tag.className = "verdok-ktp-tag";
+        tag.textContent = lblText;
+        const tipText = item.text || item.value || "";
+        if (tipText) {
+          tag.setAttribute("title", String(tipText));
+        }
+        box.appendChild(tag);
+      }
+      overlay.appendChild(box);
+    }
+
+    parent.appendChild(overlay);
+    syncOverlayRect();
+    if (!img.complete && typeof img.addEventListener === "function") {
+      img.addEventListener("load", syncOverlayRect, { once: true });
+    }
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(syncOverlayRect);
+    }
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(syncOverlayRect);
+      ro.observe(img);
+      ktpResizeCleanups.add(() => ro.disconnect());
+    } else if (typeof window.addEventListener === "function" && typeof window.removeEventListener === "function") {
+      window.addEventListener("resize", syncOverlayRect);
+      ktpResizeCleanups.add(() => window.removeEventListener("resize", syncOverlayRect));
+    }
+
+    btnOn.addEventListener("click", (ev) => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      btnOn.classList.add("is-active");
+      btnAsli.classList.remove("is-active");
+      overlay.classList.remove("verdok-hl-hidden");
+      syncOverlayRect();
+    });
+    btnAsli.addEventListener("click", (ev) => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      btnAsli.classList.add("is-active");
+      btnOn.classList.remove("is-active");
+      overlay.classList.add("verdok-hl-hidden");
+    });
+
+    return { ok: true, count: validItems.length };
+  }
+
+  function clearDocHighlights() {
+    for (const cleanupFn of Array.from(ktpResizeCleanups)) {
+      try {
+        cleanupFn();
+      } catch {
+        // ignore
+      }
+    }
+    ktpResizeCleanups.clear();
+    const viewers = document.querySelectorAll("iframe[src], embed[src], object[data]");
+    for (let i = 0; i < viewers.length; i++) {
+      const el = viewers[i];
+      if (el.dataset?.verdokHighlightActive === "1" || el.dataset?.verdokAnnotatedUrl) {
+        cleanupViewerHighlight(el, true);
+      }
+    }
+    document.querySelectorAll(".verdok-hl-bar, .verdok-ktp-overlay, .verdok-ktp-hl-bar").forEach((el) => {
+      if (typeof el.remove === "function") el.remove();
+      else if (el.parentElement) el.parentElement.removeChild(el);
+    });
+    for (const u of Array.from(createdHighlightBlobUrls)) {
+      revokeHighlightBlobUrl(u);
+    }
+    return { ok: true };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === "EXTRACT_SSCASN_DATA") {
+      try {
+        sendResponse({ ok: true, data: extractPageData() });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "FETCH_DOC_BLOB") {
+      fetchDocumentAsBase64(msg.url)
+        .then((res) => sendResponse({ ok: true, ...res }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+      openDocButtonAndFetchPdf(msg.buttonText, Boolean(msg.autoClose), msg.excludeUrls || [])
+        .then((res) => sendResponse({ ok: true, ...res }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "EXPAND_KTP_SECTION") {
+      expandKtpSection({ waitForImg: Boolean(msg.waitForImg) })
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "FILL_TMS_TEXTAREA") {
+      sendResponse(fillTmsTextarea(msg.text || ""));
+      return true;
+    }
+
+    if (msg?.type === "APPLY_PDF_HIGHLIGHTS") {
+      try {
+        sendResponse(applyPdfHighlights(msg));
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "APPLY_KTP_HIGHLIGHTS") {
+      try {
+        sendResponse(applyKtpHighlights(msg));
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "CLEAR_DOC_HIGHLIGHTS") {
+      try {
+        sendResponse(clearDocHighlights());
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "SET_DOC_VALID") {
+      setDocumentValid(msg.buttonText || "")
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, reason: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "SET_SURAT_LAMARAN_VALID") {
+      setSuratLamaranValid(msg.buttonText || "")
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, reason: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "SELECT_DOC_TMS_REASON") {
+      selectDocumentTmsReason({
+        docKind: msg.docKind || "",
+        buttonText: msg.buttonText || "",
+        optionText: msg.optionText || "",
+      })
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, reason: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "REFRESH_DASHBOARD_BADGES") {
+      if (typeof msg.hideKhusus === "boolean") {
+        hideKhusus = msg.hideKhusus;
+      }
+      badgeDashboardCards(true).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+
+    if (msg?.type === "APPLY_SLTA_UMUM_FILTER") {
+      applySltaUmumFilter()
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "APPLY_S1_UMUM_FILTER") {
+      applyS1UmumFilter(msg.targetJabatan || "ALL_S1")
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "GET_SSCASN_PAGE_STATE") {
+      try {
+        sendResponse({
+          ok: true,
+          state: getSscasnPageState(msg.knownDetailKey || "", {
+            mode: msg.mode || "slta",
+            targetJabatan: msg.targetJabatan || "ALL_S1",
+            excludeNiks: msg.excludeNiks || [],
+            excludeRegs: msg.excludeRegs || [],
+            previousNiks: msg.previousNiks || [],
+            autoClaim: Boolean(msg.autoClaim),
+            armFastClaim: msg.armFastClaim || null,
+          }),
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "ARM_FAST_CLAIM") {
+      try {
+        syncFastClaimConfig({ ...msg, enabled: true });
+        if (isListPageUrl() && fastClaimConfig.enabled) {
+          tryFastClaimOnList("arm");
+        }
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "STOP_FAST_CLAIM") {
+      try {
+        disarmFastClaim();
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "CLEAR_PENDING_DETAIL_CLOSE") {
+      try {
+        disarmFastClaim();
+        clearPendingDetailClose({ notify: false });
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "CLICK_TOP_SLTA_VERIFIKASI") {
+      try {
+        sendResponse(
+          clickTopSltaVerifikasi({
+            excludeNiks: msg.excludeNiks || [],
+            excludeRegs: msg.excludeRegs || [],
+          })
+        );
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "CLICK_TOP_S1_VERIFIKASI") {
+      try {
+        sendResponse(
+          clickTopS1Verifikasi(msg.targetJabatan || "ALL_S1", {
+            excludeNiks: msg.excludeNiks || [],
+            excludeRegs: msg.excludeRegs || [],
+          })
+        );
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "ACK_LIST_ERROR") {
+      try {
+        const toast = findListErrorToast();
+        if (toast) markListErrorHandled(toast, { fromAck: true });
+        sendResponse({ ok: true, acked: Boolean(toast) });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "CLICK_SSCASN_REFRESH_BUTTON") {
+      try {
+        sendResponse(clickSscasnRefreshButton(msg));
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "RELOAD_SSCASN_PAGE") {
+      try {
+        const toast = findListErrorToast();
+        if (toast) markListErrorHandled(toast);
+      } catch {
+        // ignore
+      }
+      sendResponse({ ok: true });
+      setTimeout(() => window.location.reload(), 60);
+      return true;
+    }
+
+    if (msg?.type === "EXIT_DETAIL_TO_LIST") {
+      exitDetailToList(msg)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (msg?.type === "GET_PAGE_AGE_GUARD_STATUS") {
+      try {
+        refreshAgeGuardBanner();
+        sendResponse({
+          ok: true,
+          guard: evaluatePageAgeGuard(),
+          docSummary: getAllDocCardValidSummary(),
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "SET_PAGE_AGE_GUARD_CONTEXT") {
+      try {
+        ageGuardOcrContext = {
+          applicantKey: String(msg.applicantKey || "").trim(),
+          url: String(msg.url || window.location?.href || ""),
+          jenjang: String(msg.jenjang || "").trim(),
+          hasUsiaTms: Boolean(msg.hasUsiaTms),
+          hasOcrUsiaWarn: Boolean(msg.hasOcrUsiaWarn),
+          ocrKtpDob: String(msg.ocrKtpDob || "").trim(),
+          ocrTranskripDob: String(msg.ocrTranskripDob || "").trim(),
+        };
+        refreshAgeGuardBanner();
+        sendResponse({ ok: true, guard: evaluatePageAgeGuard() });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+  });
+
+  async function waitForOptions(timeoutMs = 2000) {
+    const found = await waitForCondition(() => {
+      const opts = Array.from(
+        document.querySelectorAll('[role="listbox"] [role="option"], ul[role="listbox"] li, .MuiMenu-list li')
+      ).filter((el) => el.offsetParent !== null);
+      return opts.length > 0 ? opts : null;
+    }, timeoutMs, 40);
+    return found || [];
+  }
+
+  function findAllSelectTriggers() {
+    const els = Array.from(
+      document.querySelectorAll('select, [role="combobox"], [aria-haspopup="listbox"], .MuiSelect-select')
+    );
+    return els.filter((el) => el.offsetParent !== null);
+  }
+
+  function getTriggerContextText(el) {
+    const parts = [
+      el.textContent || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+    ];
+    const labelledBy = el.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      labelledBy.split(/\s+/).forEach((id) => {
+        const ref = document.getElementById(id);
+        if (ref) parts.push(ref.textContent || "");
+      });
+    }
+    const fc = el.closest(".MuiFormControl-root, .MuiInputBase-root, .form-group") || el.parentElement?.parentElement;
+    if (fc) {
+      fc.querySelectorAll("label, legend").forEach((l) => parts.push(l.textContent || ""));
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+  }
+
+  async function selectFilterDropdown(fieldName, contextRegex, optionRegex) {
+    const triggers = findAllSelectTriggers();
+    const trigger = triggers.find((el) => contextRegex.test(getTriggerContextText(el)));
+
+    if (!trigger) {
+      const seen = triggers.map((t) => getTriggerContextText(t).slice(0, 35)).join("; ");
+      return { ok: false, reason: `Dropdown ${fieldName} tidak ditemukan (terlihat: ${seen || "0 dropdown"})` };
+    }
+
+    // Native <select>
+    if (trigger.tagName === "SELECT") {
+      const opt = Array.from(trigger.options).find((o) => optionRegex.test((o.text || "").trim()));
+      if (!opt) return { ok: false, reason: `Opsi ${fieldName} tidak ada di dropdown` };
+      trigger.value = opt.value;
+      trigger.dispatchEvent(new Event("input", { bubbles: true }));
+      trigger.dispatchEvent(new Event("change", { bubbles: true }));
+      return { ok: true, selected: opt.text.trim() };
+    }
+
+    // MUI Select opens on mousedown
+    trigger.scrollIntoView({ block: "center" });
+    trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+    trigger.click();
+
+    const options = await waitForOptions(2000);
+    if (!options.length) {
+      return { ok: false, reason: `Menu opsi tidak muncul untuk ${fieldName}` };
+    }
+
+    const target = options.find((el) => optionRegex.test((el.textContent || "").trim()));
+    if (!target) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return { ok: false, reason: `Opsi target tidak ditemukan di ${fieldName} (${options.length} opsi)` };
+    }
+
+    const chosenText = (target.textContent || "").trim();
+    target.click();
+    // Wait until MUI menu closes instead of blind 350ms sleep
+    await waitForCondition(
+      () => !document.querySelector('[role="listbox"] [role="option"], .MuiMenu-list li'),
+      300,
+      30
+    );
+    return { ok: true, selected: chosenText };
+  }
+
+  async function applySltaUmumFilter() {
+    // Step 1: Open Filter Pencarian panel if Jabatan/Jenis Formasi dropdowns are not visible yet
+    let triggers = findAllSelectTriggers();
+    const hasFilterFields = () =>
+      findAllSelectTriggers().some((el) => /Jabatan|Jenis\s+Formasi/i.test(getTriggerContextText(el)));
+    if (!hasFilterFields()) {
+      const filterBar = Array.from(document.querySelectorAll("div, button, input, span")).find((el) =>
+        /Klik\s+di\s+sini\s+untuk\s+memfilter\s+data\s+pelamar/i.test(el.textContent || el.placeholder || "")
+      );
+      if (filterBar) {
+        filterBar.click();
+        await waitForCondition(hasFilterFields, 1000, 40);
+      }
+    }
+
+    // Step 2: Select Jabatan = PENGADMINISTRASI PERKANTORAN
+    const jabRes = await selectFilterDropdown(
+      "Jabatan",
+      /\bJabatan\b|Semua\s+Jabatan/i,
+      /PENGADMINISTRASI\s+PERKANTORAN/i
+    );
+
+    // Step 3: Select Jenis Formasi = UMUM
+    const jfRes = await selectFilterDropdown(
+      "Jenis Formasi",
+      /Jenis\s+Formasi|Semua\s+Jenis\s+Formasi/i,
+      /^UMUM$/i
+    );
+
+    // Step 4: If there is an Apply / Terapkan / Cari button inside the filter sidebar, click it
+    const applyBtn = Array.from(document.querySelectorAll("button")).find(
+      (b) => b.offsetParent !== null && /^\s*(Terapkan|Cari|Terapkan\s+Filter)\s*$/i.test(b.textContent || "")
+    );
+    if (applyBtn) {
+      applyBtn.click();
+    }
+
+    scheduleBadgeScan();
+
+    const parts = [
+      `Jabatan: ${jabRes.ok ? jabRes.selected + " ✓" : jabRes.reason}`,
+      `Formasi: ${jfRes.ok ? jfRes.selected + " ✓" : jfRes.reason}`,
+    ];
+    return {
+      ok: jabRes.ok || jfRes.ok,
+      message: parts.join(" | "),
+      jabatan: jabRes,
+      jenisFormasi: jfRes,
+    };
+  }
+
+  function isSltaUmumFilterActive() {
+    const txt = document.body ? document.body.innerText || "" : "";
+    return (
+      /Jabatan\s*:\s*PENGADMINISTRASI\s+PERKANTORAN/i.test(txt) &&
+      /Jenis\s+Formasi\s*:\s*UMUM\b/i.test(txt)
+    );
+  }
+
+  function getCachedPelamarRecord(nik, noRegister) {
+    if (!pelamarCacheLoaded) return null;
+    return (nik && pelamarCache.get(nik)) || (noRegister && pelamarCache.get(noRegister)) || null;
+  }
+
+  function findVisibleSltaUmumCards() {
+    const cards = findApplicantCards();
+    return cards.filter((c) => {
+      if (!c.el || c.el.offsetParent === null) return false;
+      if (c.el.classList.contains("verdok-card-hidden")) return false;
+      if (c.el.classList.contains("verdok-card-khusus")) return false;
+      if (c.el.dataset?.verdokIsUmum === "0") return false;
+      const cached = c.el.dataset?.verdokIsUmum ? null : getCachedPelamarRecord(c.nik, c.noRegister);
+      if (cached && cached.is_umum === false) return false;
+      const txt = c.el.innerText || "";
+      if (!/PENGADMINISTRASI\s+PERKANTORAN/i.test(txt)) return false;
+      if (/⛔\s*KHUSUS/i.test(txt)) return false;
+      const btn = Array.from(c.el.querySelectorAll("button, a")).find(
+        (b) => /^\s*VERIFIKASI\s*$/i.test(b.innerText || "") && b.offsetParent !== null && !b.disabled
+      );
+      return Boolean(btn);
+    });
+  }
+
+  const NON_S1_JABATAN_RE =
+    /PENGADMINISTRASI\s+PERKANTORAN|PENGOLAH\s+DATA\s+DAN\s+INFORMASI|WIDYAISWARA|DOSEN\s+ASISTEN\s+AHLI/i;
+  const S1_JABATAN_ANY_RE =
+    /Analis\s+Hukum\s+Ahli\s+Pertama|Perancang\s+Peraturan\s+Perundang[\-\s]*undangan\s+Ahli\s+Pertama|Penyuluh\s+Hukum\s+Ahli\s+Pertama|Pemeriksa\s+Merek\s+Ahli\s+Pertama|Analis\s+Kekayaan\s+Intelektual\s+Ahli\s+Pertama|Pemeriksa\s+Paten\s+Ahli\s+Pertama|Pemeriksa\s+Desain\s+Industri\s+Ahli\s+Pertama|Penerjemah\s+Ahli\s+Pertama|Pranata\s+Komputer\s+Ahli\s+Pertama|Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik\s*\(\s*SPBE\s*\))\s+Ahli\s+Pertama|Penelaah\s+Teknis\s+Kebijakan/i;
+  const NON_S1_JENJANG_RE = /\b(?:D-?IV|D4|DIPLOMA\s*IV|D-?III|D3|DIPLOMA\s*III|S-?2|SLTA|SMA|SMK|STM|PAKET\s*C)\b/i;
+
+  function buildJabatanOptionRegex(targetJabatan) {
+    const raw = String(targetJabatan || "").trim();
+    if (!raw || raw === "ALL_S1") return S1_JABATAN_ANY_RE;
+    if (/Penata\s+Kelola\s+Informatika.*SPBE/i.test(raw)) {
+      return /Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik\s*\(\s*SPBE\s*\))\s+Ahli\s+Pertama/i;
+    }
+    const escaped = raw
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\s+/g, "\\s+");
+    return new RegExp(escaped, "i");
+  }
+
+  async function ensureFilterPanelOpen() {
+    const hasFilterFields = () =>
+      findAllSelectTriggers().some((el) => /Jabatan|Jenis\s+Formasi/i.test(getTriggerContextText(el)));
+    if (!hasFilterFields()) {
+      const filterBar = Array.from(document.querySelectorAll("div, button, input, span")).find((el) =>
+        /Klik\s+di\s+sini\s+untuk\s+memfilter\s+data\s+pelamar/i.test(el.textContent || el.placeholder || "")
+      );
+      if (filterBar) {
+        filterBar.click();
+        await waitForCondition(hasFilterFields, 1000, 40);
+      }
+    }
+  }
+
+  async function applyS1UmumFilter(targetJabatan = "ALL_S1") {
+    await ensureFilterPanelOpen();
+
+    const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");
+    let jabRes;
+    if (isSpecific) {
+      jabRes = await selectFilterDropdown(
+        "Jabatan",
+        /\bJabatan\b|Semua\s+Jabatan/i,
+        buildJabatanOptionRegex(targetJabatan)
+      );
+    } else {
+      // Clear any non-S1 Jabatan filter (e.g. leftover PENGADMINISTRASI PERKANTORAN) by selecting Semua Jabatan
+      const bodyTxt = document.body ? document.body.innerText || "" : "";
+      if (/Jabatan\s*:/i.test(bodyTxt) && NON_S1_JABATAN_RE.test(bodyTxt)) {
+        jabRes = await selectFilterDropdown(
+          "Jabatan",
+          /\bJabatan\b|Semua\s+Jabatan/i,
+          /^(?:Semua(?:\s+Jabatan)?|Pilih\s+Jabatan|-)$/i
+        );
+      } else {
+        jabRes = { ok: true, selected: "Semua Jabatan S-1" };
+      }
+    }
+
+    const jfRes = await selectFilterDropdown(
+      "Jenis Formasi",
+      /Jenis\s+Formasi|Semua\s+Jenis\s+Formasi/i,
+      /^UMUM$/i
+    );
+
+    const applyBtn = Array.from(document.querySelectorAll("button")).find(
+      (b) => b.offsetParent !== null && /^\s*(Terapkan|Cari|Terapkan\s+Filter)\s*$/i.test(b.textContent || "")
+    );
+    if (applyBtn) {
+      applyBtn.click();
+    }
+
+    scheduleBadgeScan();
+
+    const parts = [
+      `Jabatan: ${jabRes.ok ? jabRes.selected + " ✓" : jabRes.reason}`,
+      `Formasi: ${jfRes.ok ? jfRes.selected + " ✓" : jfRes.reason}`,
+    ];
+    return {
+      ok: isSpecific ? (jabRes.ok && jfRes.ok) : jfRes.ok,
+      message: parts.join(" | "),
+      jabatan: jabRes,
+      jenisFormasi: jfRes,
+    };
+  }
+
+  function normalizeJabatanChipText(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/[-\s]+/g, " ")
+      .trim();
+  }
+
+  function jabatanChipMatchesTarget(chipText, targetJabatan) {
+    const rawChip = String(chipText || "")
+      .replace(/\bJenis\s+Formasi\s*:.*$/i, "")
+      .trim();
+    if (!rawChip) return false;
+
+    const jabRe = buildJabatanOptionRegex(targetJabatan);
+    if (jabRe.test(rawChip)) return true;
+
+    // SSCASN truncates long Jabatan filter chips with "..." / "…" (e.g. "Pemeriksa Desain Industri Ahl...")
+    const truncMatch = rawChip.match(/^(.+?)(?:\.{2,}|…)/);
+    if (!truncMatch) return false;
+
+    const normPrefix = normalizeJabatanChipText(truncMatch[1]);
+    if (normPrefix.length < 12) return false;
+
+    const rawTarget = String(targetJabatan || "").trim();
+    const candidates = [rawTarget];
+    if (/Penata\s+Kelola\s+Informatika.*SPBE/i.test(rawTarget)) {
+      candidates.push(
+        "Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama",
+        "Penata Kelola Informatika SPBE Ahli Pertama"
+      );
+    }
+    return candidates.some((cand) => normalizeJabatanChipText(cand).startsWith(normPrefix));
+  }
+
+  function isS1UmumFilterActive(targetJabatan = "ALL_S1") {
+    const txt = document.body ? document.body.innerText || "" : "";
+    if (!/Jenis\s+Formasi\s*:\s*UMUM\b/i.test(txt)) return false;
+
+    const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");
+    if (isSpecific) {
+      const chipMatch = txt.match(/Jabatan\s*:\s*([^\n\r]+)/i);
+      if (!chipMatch) return false;
+      return jabatanChipMatchesTarget(chipMatch[1], targetJabatan);
+    }
+
+    // ALL_S1 mode: UMUM must be active, and Jabatan must NOT be locked to SLTA/D-III/S-2
+    const chipMatch = txt.match(/Jabatan\s*:\s*([^\n\r]+)/i);
+    if (chipMatch && NON_S1_JABATAN_RE.test(chipMatch[1])) {
+      return false;
+    }
+    return true;
+  }
+
+  function findVisibleS1UmumCards(targetJabatan = "ALL_S1") {
+    const cards = findApplicantCards();
+    const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");
+    const targetRe = isSpecific ? buildJabatanOptionRegex(targetJabatan) : S1_JABATAN_ANY_RE;
+
+    return cards.filter((c) => {
+      if (!c.el || c.el.offsetParent === null) return false;
+      if (c.el.classList.contains("verdok-card-hidden")) return false;
+      if (c.el.classList.contains("verdok-card-khusus")) return false;
+      if (c.el.dataset?.verdokIsUmum === "0") return false;
+      const cached = c.el.dataset?.verdokIsUmum ? null : getCachedPelamarRecord(c.nik, c.noRegister);
+      if (cached && cached.is_umum === false) return false;
+
+      const txt = c.el.innerText || "";
+      if (/⛔\s*KHUSUS/i.test(txt)) return false;
+
+      const jabSource = `${c.el.dataset?.verdokJabatan || cached?.jabatan || ""} ${txt}`;
+      if (NON_S1_JABATAN_RE.test(c.el.dataset?.verdokJabatan || cached?.jabatan || "")) return false;
+      if (!targetRe.test(jabSource)) return false;
+      if (!isSpecific && NON_S1_JABATAN_RE.test(txt) && !S1_JABATAN_ANY_RE.test(txt)) return false;
+
+      // Strict S-1 guard: on mixed S-1/D-IV jabatan, skip D-IV / D-III / S-2 / SLTA cards!
+      const pend = c.el.dataset?.verdokPendidikan || cached?.pendidikan || "";
+      if (pend) {
+        if (NON_S1_JENJANG_RE.test(pend) && !/\bS-?1\b/i.test(pend)) return false;
+      } else if (NON_S1_JENJANG_RE.test(txt) && !/\bS-?1\b/i.test(txt)) {
+        return false;
+      }
+
+      const btn = Array.from(c.el.querySelectorAll("button, a")).find(
+        (b) => /^\s*VERIFIKASI\s*$/i.test(b.innerText || "") && b.offsetParent !== null && !b.disabled
+      );
+      return Boolean(btn);
+    });
+  }
+
+  const LIST_TOAST_SELECTORS =
+    '[role="alert"], [role="alertdialog"], .toast-error, .ngx-toastr, .p-toast-message, .p-toast-message-error, .MuiAlert-root, .MuiSnackbar-root, .mat-snack-bar-container, .mat-mdc-snack-bar-container, .alert-danger, .alert-error, .swal2-popup, [class*="toast" i], [class*="snack" i], [class*="alert" i]';
+  const LIST_ERROR_TEXT_RE =
+    /\bERROR\b|sedang\s+diverifikasi\s+oleh\s+verifikator\s+lain|pendaftar\s+ini\s+sedang\s+diverifikasi|verifikator\s+lain|sudah\s+diverifikasi|terjadi\s+kesalahan|gagal\s+memuat|gagal\s+membuka|tidak\s+dapat\s+diakses/i;
+  const LIST_ERROR_CLASS_RE =
+    /toast-error|p-toast-message-error|alert-danger|alert-error|MuiAlert-(?:standard|filled|outlined)Error/i;
+
+  function isToastElementVisible(el) {
+    if (!el || el.hidden || el.hasAttribute?.("hidden") || el.getAttribute?.("aria-hidden") === "true") {
+      return false;
+    }
+    const cls = String(el.className || "");
+    const id = String(el.id || "");
+    if (cls.includes("verdok-") || id.startsWith("verdok") || el.closest?.('[class*="verdok-"]')) {
+      return false;
+    }
+    if (el.style?.display === "none" || el.style?.visibility === "hidden" || el.style?.opacity === "0") {
+      return false;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) {
+          return false;
+        }
+        if (el.offsetParent === null && cs?.position !== "fixed" && cs?.position !== "sticky") {
+          return false;
+        }
+      } catch {
+        // ignore getComputedStyle issues on detached nodes
+      }
+    } else if (el.offsetParent === null && el.style?.position !== "fixed") {
+      return false;
+    }
+    return true;
+  }
+
+  function normalizeErrorSig(txt) {
+    return String(txt || "").toLowerCase().replace(/\s+/g, " ").trim();
+  }
+
+  function markListErrorHandled(toast, opts = {}) {
+    if (!toast) return;
+    if (toast.el) {
+      handledListErrorEls.set(toast.el, toast.sig || "1");
+      if (toast.el.dataset) toast.el.dataset.verdokErrorHandled = toast.sig || "1";
+    } else if (opts.fromAck && toast.sig) {
+      bodyFallbackSuppressedSig = toast.sig;
+      bodyFallbackSuppressedUntil = Date.now() + 3500;
+    }
+    if (toast.sig) {
+      lastHandledListErrorSig = toast.sig;
+      lastHandledListErrorAt = Date.now();
+    }
+  }
+
+  function resetHandledListErrorState() {
+    lastHandledListErrorSig = "";
+    lastHandledListErrorAt = 0;
+    bodyFallbackSuppressedSig = "";
+    bodyFallbackSuppressedUntil = 0;
+  }
+
+  function normalizeExcludeNiks(excludeNiks) {
+    if (!Array.isArray(excludeNiks) || !excludeNiks.length) return null;
+    const set = new Set(excludeNiks.map((n) => String(n || "").trim()).filter(Boolean));
+    return set.size ? set : null;
+  }
+
+  function findListErrorToast() {
+    let candidates = [];
+    try {
+      candidates = Array.from(document.querySelectorAll(LIST_TOAST_SELECTORS));
+    } catch {
+      try {
+        candidates = Array.from(document.querySelectorAll('[role="alert"], .toast-error, .ngx-toastr, .alert-danger'));
+      } catch {
+        candidates = [];
+      }
+    }
+
+    // Prefer innermost/shortest toast elements first so outer containers don't shadow inner error cards
+    candidates.sort((a, b) => {
+      const la = (a.innerText || a.textContent || "").length;
+      const lb = (b.innerText || b.textContent || "").length;
+      return la - lb;
+    });
+
+    const withinCooldown = (sig) =>
+      Boolean(sig && sig === lastHandledListErrorSig && Date.now() - lastHandledListErrorAt < 8000);
+    const suppressedSigs = new Set();
+
+    for (const el of candidates) {
+      if (el.closest?.(".verdok-card-umum, .verdok-card-khusus")) continue;
+      if (!isToastElementVisible(el)) continue;
+
+      const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!txt || txt.length > 500) continue;
+      if (/Nomor\s+Registrasi/i.test(txt) && /\bVERIFIKASI\b/.test(txt)) continue;
+
+      const sig = normalizeErrorSig(txt);
+      if (
+        (handledListErrorEls.get(el) && handledListErrorEls.get(el) === sig) ||
+        (el.dataset?.verdokErrorHandled && el.dataset.verdokErrorHandled === sig)
+      ) {
+        if (sig) suppressedSigs.add(sig);
+        continue;
+      }
+
+      const cls = String(el.className || "");
+      const isExplicitErrorClass = LIST_ERROR_CLASS_RE.test(cls);
+      if (!isExplicitErrorClass && !LIST_ERROR_TEXT_RE.test(txt)) continue;
+
+      if (withinCooldown(sig)) continue;
+      return { el, text: txt, sig };
+    }
+
+    // Fallback for custom toast components lacking standard ARIA/toast classes
+    const bodyText = document.body ? document.body.innerText || "" : "";
+    const bodyMatch =
+      bodyText.match(/(?:^|\n)\s*ERROR\s*[\r\n]+\s*([^\n]{5,240})/i) ||
+      bodyText.match(/(Pendaftar\s+ini\s+sedang\s+diverifikasi\s+oleh\s+verifikator\s+lain[^\n]{0,160})/i);
+    if (bodyMatch) {
+      const rawText = (bodyMatch[1] || bodyMatch[0]).replace(/\s+/g, " ").trim();
+      const txt = /^ERROR\b/i.test(rawText) ? rawText : `ERROR: ${rawText}`;
+      const sig = normalizeErrorSig(txt);
+      const bodyAcked =
+        Boolean(sig && sig === bodyFallbackSuppressedSig && Date.now() < bodyFallbackSuppressedUntil);
+      if (!suppressedSigs.has(sig) && !bodyAcked && !withinCooldown(sig)) {
+        return { el: null, text: txt, sig };
+      }
+    }
+
+    return null;
+  }
+
+  function isButtonDisabledOrLoading(btn) {
+    if (!btn) return false;
+    return Boolean(
+      btn.disabled ||
+        btn.hasAttribute?.("disabled") ||
+        btn.getAttribute?.("aria-disabled") === "true" ||
+        btn.classList?.contains?.("mat-button-disabled") ||
+        btn.classList?.contains?.("mat-mdc-button-disabled") ||
+        btn.classList?.contains?.("Mui-disabled")
+    );
+  }
+
+  function hasVisibleListLoadingIndicator() {
+    let nodes = [];
+    try {
+      nodes = Array.from(
+        document.querySelectorAll(
+          '[role="progressbar"], .MuiCircularProgress-root, .MuiLinearProgress-root, .mat-progress-spinner, .mat-mdc-progress-spinner, .spinner-border'
+        )
+      );
+    } catch {
+      return false;
+    }
+    return nodes.some((el) => {
+      const cls = String(el.className || "");
+      const id = String(el.id || "");
+      if (cls.includes("verdok-") || id.startsWith("verdok") || el.closest?.('[class*="verdok-"]')) {
+        return false;
+      }
+      return isToastElementVisible(el);
+    });
+  }
+
+  function findSscasnRefreshButton() {
+    const buttons = Array.from(document.querySelectorAll('button, a[role="button"], [role="button"]'));
+    let firstDisabled = null;
+    for (const btn of buttons) {
+      const cls = String(btn.className || "");
+      const id = String(btn.id || "");
+      if (cls.includes("verdok-") || id.startsWith("verdok") || btn.closest?.('[class*="verdok-"]')) {
+        continue;
+      }
+      if (btn.offsetParent === null) continue;
+      const rawLabel = (btn.innerText || btn.textContent || "").replace(/\s+/g, " ").trim();
+      const visibleLabel = (typeof getActionButtonVisibleText === "function" ? getActionButtonVisibleText(btn) : "")
+        .replace(/\s+/g, " ")
+        .trim();
+      const label = visibleLabel || rawLabel;
+      const aria = (btn.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim();
+      if (/SUBMIT|SIMPAN|TUTUP|KUNCI|VERIFIKASI/i.test(label)) continue;
+      const matchesLabel =
+        /^(?:(?:refresh|sync|autorenew|cached|loop)\s+)?(?:Refresh(?:\s+Data)?|Muat\s+Ulang)$/i.test(label) ||
+        /^(?:(?:refresh|sync|autorenew|cached|loop)\s+)?(?:Refresh(?:\s+Data)?|Muat\s+Ulang)$/i.test(rawLabel) ||
+        /^(?:Refresh(?:\s+Data)?|Muat\s+Ulang)$/i.test(aria);
+      if (!matchesLabel) continue;
+      if (!isButtonDisabledOrLoading(btn)) {
+        return { btn, disabled: false };
+      }
+      if (!firstDisabled) firstDisabled = btn;
+    }
+    return { btn: firstDisabled, disabled: Boolean(firstDisabled) };
+  }
+
+  function updateRefreshTrackState(sawDomMutation = false) {
+    if (!refreshTrack || refreshTrack.settled) return;
+    const btnInfo = findSscasnRefreshButton();
+    const loadingNow = Boolean(btnInfo.disabled || hasVisibleListLoadingIndicator());
+    if (loadingNow) {
+      refreshTrack.sawLoading = true;
+      return;
+    }
+    if (refreshTrack.sawLoading) {
+      refreshTrack.settled = true;
+      refreshTrack.settledAt = Date.now();
+      return;
+    }
+    if (sawDomMutation && Date.now() - refreshTrack.clickedAt >= 80) {
+      refreshTrack.settled = true;
+      refreshTrack.settledAt = Date.now();
+    }
+  }
+
+  function getRefreshTrackSnapshot() {
+    updateRefreshTrackState(false);
+    if (!refreshTrack) {
+      return { refreshPending: false, refreshSettled: false, refreshSeq: 0 };
+    }
+    const elapsed = Date.now() - refreshTrack.clickedAt;
+    const pending = !refreshTrack.settled && elapsed < REFRESH_PENDING_MAX_MS;
+    return {
+      refreshPending: pending,
+      refreshSettled: Boolean(refreshTrack.settled),
+      refreshSeq: refreshTrack.seq,
+    };
+  }
+
+  function disarmFastClaim() {
+    fastClaimConfig.enabled = false;
+  }
+
+  function syncFastClaimConfig(cfg) {
+    if (!cfg || cfg.enabled === false) {
+      disarmFastClaim();
+      return;
+    }
+    fastClaimConfig = {
+      enabled: true,
+      mode: cfg.mode === "s1" ? "s1" : "slta",
+      targetJabatan: cfg.targetJabatan || "ALL_S1",
+      excludeNiks: Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [],
+      excludeRegs: Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [],
+      previousNiks: Array.isArray(cfg.previousNiks) ? cfg.previousNiks.slice() : [],
+      emptyState: Boolean(cfg.emptyState),
+      armedAt: Date.now(),
+    };
+  }
+
+  function consumePendingAutoClaim() {
+    const res = pendingAutoClaimResult;
+    pendingAutoClaimResult = null;
+    return res;
+  }
+
+  function tryFastClaimOnList(via = "observer", overrideOpts = null) {
+    const cfg = overrideOpts || fastClaimConfig;
+    if (!overrideOpts && !fastClaimConfig.enabled) return null;
+    if (!isListPageUrl()) {
+      disarmFastClaim();
+      return null;
+    }
+    if (Date.now() < fastClaimClickGuardUntil) return null;
+    if (findListErrorToast()) return null;
+
+    const mode = cfg.mode === "s1" ? "s1" : "slta";
+    const targetJabatan = cfg.targetJabatan || "ALL_S1";
+    const filterActive = mode === "s1" ? isS1UmumFilterActive(targetJabatan) : isSltaUmumFilterActive();
+    if (!filterActive) return null;
+
+    const excludeNiks = Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [];
+    const excludeRegs = Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [];
+    const activePendingClose = getActivePendingDetailClose();
+    if (activePendingClose?.nik) excludeNiks.push(activePendingClose.nik);
+    if (activePendingClose?.noRegister) excludeRegs.push(activePendingClose.noRegister);
+
+    const midRefreshPrevNiks =
+      Array.isArray(cfg.previousNiks) && cfg.previousNiks.length > 0
+        ? cfg.previousNiks
+        : fastClaimConfig.previousNiks;
+    if (
+      refreshTrack &&
+      !refreshTrack.settled &&
+      Date.now() - refreshTrack.clickedAt < REFRESH_PENDING_MAX_MS &&
+      Array.isArray(midRefreshPrevNiks) &&
+      midRefreshPrevNiks.length > 0
+    ) {
+      for (const n of midRefreshPrevNiks) {
+        if (n) excludeNiks.push(n);
+      }
+    }
+
+    const allCards = mode === "s1" ? findVisibleS1UmumCards(targetJabatan) : findVisibleSltaUmumCards();
+    const cards = filterCardsByExclusions(allCards, { excludeNiks, excludeRegs });
+    if (!cards.length) return null;
+
+    const clickRes = clickTopApplicantCard(cards, "Tombol VERIFIKASI tidak ditemukan.");
+    if (!clickRes?.ok) return null;
+
+    fastClaimClickGuardUntil = Date.now() + FAST_CLAIM_CLICK_GUARD_MS;
+    disarmFastClaim();
+    const claimInfo = {
+      ok: true,
+      nik: clickRes.nik || "",
+      noRegister: clickRes.noRegister || "",
+      clickedAt: Date.now(),
+      via,
+    };
+    if (!overrideOpts) {
+      pendingAutoClaimResult = claimInfo;
+      try {
+        Promise.resolve(
+          chrome?.runtime?.sendMessage?.({
+            type: "SSCASN_FAST_CLAIMED",
+            ...claimInfo,
+          })
+        ).catch(() => {});
+      } catch {
+        // ignore messaging issues in isolated harnesses
+      }
+    }
+    return claimInfo;
+  }
+
+  function clickSscasnRefreshButton(opts = {}) {
+    const url = window.location.href || "";
+    if (/\/detail(?:[/?#]|$)/i.test(url)) {
+      return { ok: false, reason: "detail", error: "Diblokir: sedang di halaman detail, bukan list pelamar." };
+    }
+
+    const activeToast = findListErrorToast();
+    if (activeToast) {
+      markListErrorHandled(activeToast);
+    }
+
+    const { btn: refreshBtn, disabled } = findSscasnRefreshButton();
+    if (!refreshBtn) {
+      return { ok: false, reason: "missing", error: "Tombol Refresh tidak ditemukan." };
+    }
+    if (disabled) {
+      if (refreshTrack && !refreshTrack.settled) refreshTrack.sawLoading = true;
+      disarmFastClaim();
+      return { ok: false, reason: "disabled", error: "Tombol Refresh sedang memuat data." };
+    }
+
+    refreshSeqCounter += 1;
+    refreshTrack = {
+      seq: refreshSeqCounter,
+      clickedAt: Date.now(),
+      sawLoading: false,
+      settled: false,
+      settledAt: 0,
+    };
+
+    refreshBtn.click();
+    if (isButtonDisabledOrLoading(refreshBtn) || hasVisibleListLoadingIndicator()) {
+      refreshTrack.sawLoading = true;
+    }
+    if (opts?.armFastClaim) {
+      syncFastClaimConfig(opts.armFastClaim);
+    }
+    if (typeof scheduleBadgeScan === "function") {
+      setTimeout(scheduleBadgeScan, 350);
+    }
+    return { ok: true, method: "button", seq: refreshTrack.seq };
+  }
+
+  function filterCardsByExclusions(cards, opts = {}) {
+    const excludeNikSet = normalizeExcludeNiks(opts?.excludeNiks);
+    const excludeRegSet = normalizeExcludeNiks(opts?.excludeRegs);
+    if (!excludeNikSet && !excludeRegSet) return cards;
+    return cards.filter((c) => {
+      if (excludeNikSet && c.nik && excludeNikSet.has(c.nik)) return false;
+      if (excludeRegSet && c.noRegister && excludeRegSet.has(c.noRegister)) return false;
+      return true;
+    });
+  }
+
+  function getActivePendingDetailClose() {
+    if (!pendingDetailClose) return null;
+    if (
+      !pendingDetailClose.confirmedExit &&
+      Date.now() - (pendingDetailClose.clickedAt || 0) > DETAIL_CLOSE_PENDING_TTL_MS
+    ) {
+      pendingDetailClose = null;
+      persistPendingDetailClose(null);
+      return null;
+    }
+    return { ...pendingDetailClose };
+  }
+
+  function getSscasnPageState(knownDetailKey = "", opts = {}) {
+    const mode = opts?.mode === "s1" ? "s1" : "slta";
+    const targetJabatan = opts?.targetJabatan || "ALL_S1";
+    const url = window.location.href || "";
+    const isDetail = /\/portal\/verification\/verifikator\/[^/?#]+\/detail(?:[/?#]|$)/i.test(url);
+    const isList = !isDetail && /\/portal\/verification\/verifikator\/[^/?#]+\/?(?:[?#].*)?$/i.test(url);
+
+    if (isList) {
+      checkDetailCloseNavigation();
+      const activePendingClose = getActivePendingDetailClose();
+      const listToast = findListErrorToast();
+      const listError = listToast ? listToast.text : "";
+      const bodyText = document.body ? document.body.innerText || "" : "";
+      const hasEmptyBanner =
+        /Data\s+Tidak\s+Ditemukan|Pencarian\s+dengan\s+filter\s+aktif\s+tidak\s+menemukan\s+kecocokan\s+pelamar|Tidak\s+ada\s+data\s+pelamar/i.test(
+          bodyText
+        );
+      const refreshSnap = getRefreshTrackSnapshot();
+      let autoClaimed = consumePendingAutoClaim();
+      if (mode === "s1") {
+        const filterActive = isS1UmumFilterActive(targetJabatan);
+        const allS1Cards = findVisibleS1UmumCards(targetJabatan);
+        const s1Cards = filterCardsByExclusions(allS1Cards, opts);
+        if (!autoClaimed && opts?.autoClaim && !listError && !activePendingClose && filterActive && s1Cards.length > 0) {
+          autoClaimed = tryFastClaimOnList("state_sync", {
+            mode: "s1",
+            targetJabatan,
+            excludeNiks: opts.excludeNiks || [],
+            excludeRegs: opts.excludeRegs || [],
+            previousNiks: opts.previousNiks || [],
+          });
+        } else if (!autoClaimed && opts?.armFastClaim) {
+          if (listError || activePendingClose || opts.armFastClaim.enabled === false) {
+            disarmFastClaim();
+          } else {
+            syncFastClaimConfig(opts.armFastClaim);
+          }
+        }
+        return {
+          url,
+          pageType: "list",
+          filterActive,
+          sltaCardCount: 0,
+          totalSltaCardCount: 0,
+          s1CardCount: s1Cards.length,
+          totalS1CardCount: allS1Cards.length,
+          topApplicantNik: s1Cards[0]?.nik || "",
+          visibleNiks: s1Cards.map((c) => c.nik).filter(Boolean),
+          allVisibleNiks: allS1Cards.map((c) => c.nik).filter(Boolean),
+          listError,
+          listEmptyState: allS1Cards.length === 0 && hasEmptyBanner,
+          pendingDetailClose: activePendingClose,
+          autoClaimed,
+          ...refreshSnap,
+          detailReady: false,
+          applicantKey: "",
+          isSltaDetail: false,
+          isS1Detail: false,
+        };
+      }
+      const filterActive = isSltaUmumFilterActive();
+      const allSltaCards = findVisibleSltaUmumCards();
+      const sltaCards = filterCardsByExclusions(allSltaCards, opts);
+      if (!autoClaimed && opts?.autoClaim && !listError && !activePendingClose && filterActive && sltaCards.length > 0) {
+        autoClaimed = tryFastClaimOnList("state_sync", {
+          mode: "slta",
+          excludeNiks: opts.excludeNiks || [],
+          excludeRegs: opts.excludeRegs || [],
+          previousNiks: opts.previousNiks || [],
+        });
+      } else if (!autoClaimed && opts?.armFastClaim) {
+        if (listError || activePendingClose || opts.armFastClaim.enabled === false) {
+          disarmFastClaim();
+        } else {
+          syncFastClaimConfig(opts.armFastClaim);
+        }
+      }
+      return {
+        url,
+        pageType: "list",
+        filterActive,
+        sltaCardCount: sltaCards.length,
+        totalSltaCardCount: allSltaCards.length,
+        s1CardCount: 0,
+        totalS1CardCount: 0,
+        topApplicantNik: sltaCards[0]?.nik || "",
+        visibleNiks: sltaCards.map((c) => c.nik).filter(Boolean),
+        allVisibleNiks: allSltaCards.map((c) => c.nik).filter(Boolean),
+        listError,
+        listEmptyState: allSltaCards.length === 0 && hasEmptyBanner,
+        pendingDetailClose: activePendingClose,
+        autoClaimed,
+        ...refreshSnap,
+        detailReady: false,
+        applicantKey: "",
+        isSltaDetail: false,
+        isS1Detail: false,
+      };
+    }
+
+    if (isDetail) {
+      disarmFastClaim();
+      pendingAutoClaimResult = null;
+      fastClaimClickGuardUntil = 0;
+      refreshTrack = null;
+      // Fast-path when already idle on an already-handled applicant (skips full DOM scan!)
+      if (knownDetailKey && knownDetailKey !== "handled") {
+        const bodyText = document.body ? document.body.innerText || "" : "";
+        if (bodyText.includes(knownDetailKey)) {
+          return {
+            url,
+            pageType: "detail",
+            filterActive: false,
+            sltaCardCount: 0,
+            s1CardCount: 0,
+            detailReady: true,
+            applicantKey: knownDetailKey,
+            isSltaDetail: mode === "slta",
+            isS1Detail: mode === "s1",
+            pageData: null,
+          };
+        }
+      }
+
+      const d = extractPageData();
+      const applicantKey = d.nik || d.no_register || "";
+      const detailReady = Boolean(applicantKey && (d.docs || []).length > 0);
+      const isNonSlta = Boolean(d.jabatan && !/pengadministrasi\s+perkantoran/i.test(d.jabatan));
+      const isKhusus = Boolean(d.formasi && d.formasi !== "Umum");
+      const jabIsNonS1 = Boolean(d.jabatan && (NON_S1_JABATAN_RE.test(d.jabatan) || !S1_JABATAN_ANY_RE.test(d.jabatan)));
+      const prodiIsNonS1 = Boolean(d.prodi && NON_S1_JENJANG_RE.test(d.prodi) && !/\bS-?1\b/i.test(d.prodi));
+      return {
+        url,
+        pageType: "detail",
+        filterActive: false,
+        sltaCardCount: 0,
+        s1CardCount: 0,
+        detailReady,
+        applicantKey,
+        isSltaDetail: !isNonSlta && !isKhusus,
+        isS1Detail: !isKhusus && !jabIsNonS1 && !prodiIsNonS1,
+        pageData: detailReady ? d : null,
+      };
+    }
+
+    return {
+      url,
+      pageType: "other",
+      filterActive: false,
+      sltaCardCount: 0,
+      s1CardCount: 0,
+      detailReady: false,
+      applicantKey: "",
+      isSltaDetail: false,
+      isS1Detail: false,
+    };
+  }
+
+  function clickTopApplicantCard(cards, missingBtnError) {
+    const topCard = cards[0];
+    const btn = Array.from(topCard.el.querySelectorAll("button, a")).find(
+      (b) => /^\s*VERIFIKASI\s*$/i.test(b.innerText || "") && b.offsetParent !== null && !b.disabled
+    );
+    if (!btn) {
+      return { ok: false, error: missingBtnError };
+    }
+    const label = (btn.innerText || "").trim();
+    if (/SUBMIT|SIMPAN|TUTUP|KUNCI/i.test(label)) {
+      return { ok: false, error: "Aksi diblokir oleh pengaman anti-submit." };
+    }
+    resetHandledListErrorState();
+    disarmFastClaim();
+    fastClaimClickGuardUntil = Date.now() + FAST_CLAIM_CLICK_GUARD_MS;
+    btn.click();
+    return { ok: true, nik: topCard.nik, noRegister: topCard.noRegister };
+  }
+
+  function clickTopSltaVerifikasi(opts = {}) {
+    // STRICT SAFETY GUARD: only ever click VERIFIKASI on the list page, NEVER on /detail
+    const url = window.location.href || "";
+    if (/\/detail(?:[/?#]|$)/i.test(url)) {
+      return { ok: false, error: "Diblokir: sedang di halaman detail, bukan list pelamar." };
+    }
+    if (!isSltaUmumFilterActive()) {
+      return { ok: false, error: "Filter SLTA (Pengadministrasi Perkantoran + Umum) belum aktif." };
+    }
+    const allCards = findVisibleSltaUmumCards();
+    const cards = filterCardsByExclusions(allCards, opts);
+    if (!cards.length) {
+      return {
+        ok: false,
+        error: allCards.length
+          ? "Semua kartu SLTA Umum di halaman ini sudah dicoba/dilewati."
+          : "Tidak ada kartu pelamar SLTA Umum yang terlihat.",
+      };
+    }
+    return clickTopApplicantCard(cards, "Tombol VERIFIKASI pada kartu teratas tidak ditemukan.");
+  }
+
+  function clickTopS1Verifikasi(targetJabatan = "ALL_S1", opts = {}) {
+    // STRICT SAFETY GUARD: only ever click VERIFIKASI on the list page, NEVER on /detail
+    const url = window.location.href || "";
+    if (/\/detail(?:[/?#]|$)/i.test(url)) {
+      return { ok: false, error: "Diblokir: sedang di halaman detail, bukan list pelamar." };
+    }
+    if (!isS1UmumFilterActive(targetJabatan)) {
+      const label = targetJabatan && targetJabatan !== "ALL_S1" ? `${targetJabatan} + Umum` : "S-1 Umum";
+      return { ok: false, error: `Filter ${label} belum aktif.` };
+    }
+    const allCards = findVisibleS1UmumCards(targetJabatan);
+    const cards = filterCardsByExclusions(allCards, opts);
+    if (!cards.length) {
+      return {
+        ok: false,
+        error: allCards.length
+          ? "Semua kartu S-1 Umum di halaman ini sudah dicoba/dilewati."
+          : "Tidak ada kartu pelamar S-1 Umum yang terlihat di halaman ini.",
+      };
+    }
+    return clickTopApplicantCard(cards, "Tombol VERIFIKASI pada kartu S-1 teratas tidak ditemukan.");
+  }
+})();

@@ -1,0 +1,1507 @@
+"""Unit & end-to-end tests for S-1 Formasi Umum Transkrip + Akreditasi validation."""
+
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+import cv2
+import numpy as np
+import pymupdf
+
+from inspector import analyze_bytes
+from s1_transkrip import (
+    analyze_accreditation,
+    classify_transkrip_pages,
+    detect_ptln_indication,
+    extract_graduation_date_from_transkrip,
+    extract_ipk_enhanced,
+    extract_prodi_from_transkrip,
+    prodi_matches,
+    pt_matches,
+)
+
+
+def _make_digital_pdf(pages_spec: list[dict]) -> bytes:
+    """Create a multi-page digital PDF with embedded text and optional visual features."""
+    doc = pymupdf.open()
+    for spec in pages_spec:
+        page = doc.new_page(width=595, height=842)
+        y = 70
+        for line in spec.get("lines", []):
+            page.insert_text((50, y), line, fontsize=11)
+            y += 18
+        if spec.get("color_stamp"):
+            # Purple circular stamp in lower half
+            page.draw_circle((430, 680), 42, color=(0.55, 0.15, 0.65), width=2.5)
+            page.draw_circle((430, 680), 30, color=(0.55, 0.15, 0.65), width=1.5)
+            page.insert_text((408, 684), "DEKAN", fontsize=9, color=(0.55, 0.15, 0.65))
+        if spec.get("color_header_only"):
+            # Colored logo ONLY in top header (no bottom stamp!)
+            page.draw_rect(pymupdf.Rect(50, 35, 115, 85), color=(0.1, 0.3, 0.8), fill=(0.2, 0.4, 0.85))
+        if spec.get("color_banner"):
+            # Colored logo/banner on accreditation page
+            page.draw_rect(pymupdf.Rect(60, 60, 140, 120), color=(0.1, 0.3, 0.8), fill=(0.2, 0.4, 0.85))
+            page.draw_circle((300, 680), 36, color=(0.85, 0.65, 0.1), width=2.5)
+        if spec.get("qr_text"):
+            # Draw a crisp synthetic QR-like or real QR image on the page
+            qr_img = _make_qr_png(spec["qr_text"])
+            page.insert_image(pymupdf.Rect(420, 650, 520, 750), stream=qr_img)
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+def _make_qr_png(payload: str) -> bytes:
+    """Generate a real decodable QR code PNG using OpenCV QRCodeEncoder if available, else crisp fallback."""
+    if hasattr(cv2, "QRCodeEncoder_create"):
+        enc = cv2.QRCodeEncoder_create()
+        mat = enc.encode(payload)
+        mat = cv2.resize(mat, (220, 220), interpolation=cv2.INTER_NEAREST)
+        bgr = cv2.cvtColor(mat, cv2.COLOR_GRAY2BGR)
+        ok, buf = cv2.imencode(".png", bgr)
+        assert ok
+        return buf.tobytes()
+    # Fallback plain square (only used if OpenCV build lacks QRCodeEncoder)
+    bgr = np.full((220, 220, 3), 255, dtype=np.uint8)
+    cv2.rectangle(bgr, (20, 20), (200, 200), (0, 0, 0), 8)
+    ok, buf = cv2.imencode(".png", bgr)
+    assert ok
+    return buf.tobytes()
+
+
+def _make_scanned_pdf(pages_spec: list[dict]) -> bytes:
+    """Create a multi-page scanned (raster image) PDF."""
+    doc = pymupdf.open()
+    for spec in pages_spec:
+        h, w = 2339, 1654
+        img = np.full((h, w, 3), 248, dtype=np.uint8)
+        for x, y, txt, scale, thick in spec.get("lines", []):
+            cv2.putText(img, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (30, 30, 30), thick, cv2.LINE_AA)
+        if spec.get("color_stamp"):
+            cv2.circle(img, (1180, 1980), 88, (150, 55, 115), 4)
+            cv2.circle(img, (1180, 1980), 62, (150, 55, 115), 2)
+            cv2.putText(img, "FAKULTAS", (1120, 1985), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (150, 55, 115), 2)
+        if spec.get("color_banner"):
+            cv2.rectangle(img, (120, 120), (340, 280), (190, 90, 35), -1)
+            cv2.circle(img, (830, 1950), 90, (185, 80, 40), 4)
+            cv2.circle(img, (830, 1950), 65, (185, 80, 40), 2)
+            cv2.putText(img, "BAN-PT", (785, 1955), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (185, 80, 40), 2)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+        assert ok
+        page = doc.new_page(width=595, height=842)
+        page.insert_image(page.rect, stream=buf.tobytes())
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+class TestS1TranskripHelpers(unittest.TestCase):
+    def test_extract_ipk_enhanced_variants(self):
+        self.assertEqual(extract_ipk_enhanced("Indeks Prestasi Kumulatif (IPK) : 3,52 / 4,00"), 3.52)
+        self.assertEqual(extract_ipk_enhanced("IPK\n: 3.78"), 3.78)
+        self.assertEqual(extract_ipk_enhanced("Cumulative Grade Point Average (GPA): 3.41"), 3.41)
+        self.assertEqual(extract_ipk_enhanced("IP Kumulatif = 2,68"), 2.68)
+        self.assertEqual(extract_ipk_enhanced("Indeks Prestasi Kumulatif (IPK) : 3.5"), 3.5)
+        self.assertEqual(extract_ipk_enhanced("IPK (Skala 4.00) : 3.45"), 3.45)
+        self.assertEqual(extract_ipk_enhanced("IPK / GPA (4.00) : 3.21"), 3.21)
+        self.assertEqual(extract_ipk_enhanced("Indeks Prestasi Kumulatif (Skala 4,00) : 3,67"), 3.67)
+        self.assertEqual(extract_ipk_enhanced("Indeks Prestasi : 3.42"), 3.42)
+        self.assertEqual(
+            extract_ipk_enhanced("Indeks Prestasi Semester : 3.85\nIndeks Prestasi Kumulatif : 3.40"),
+            3.40,
+        )
+        # Bilingual sub-label / two-column OCR split & minor label typos
+        self.assertEqual(
+            extract_ipk_enhanced("IP Kumulatif\nnulbve GRA\n: 3.49  Tanggal Lulus : 11 Agustus 2023"),
+            3.49,
+        )
+        self.assertEqual(
+            extract_ipk_enhanced("IP Kumulatif\nnulbve GRA\n3.49  Tanggal Lulus : 11 Agustus 2023"),
+            3.49,
+        )
+        self.assertEqual(
+            extract_ipk_enhanced(": 3.49  Tanggal Lulus : 11 Agustus 2023\nIP Kumulatif\nnulbve GRA"),
+            3.49,
+        )
+        self.assertEqual(
+            extract_ipk_enhanced("3.49  Tanggal Lulus : 11 Agustus 2023\nIP Kumulatif\nnulbve GRA"),
+            3.49,
+        )
+        self.assertEqual(
+            extract_ipk_enhanced("IP Kumulatif  Predikat : Sangat Memuaskan\n: 3.49  Tanggal Lulus : 11 Agustus 2023"),
+            3.49,
+        )
+        self.assertEqual(extract_ipk_enhanced("IP. Kumulatif : 3.49"), 3.49)
+        self.assertEqual(extract_ipk_enhanced("IP Kumulatf : 3.49"), 3.49)
+        self.assertEqual(extract_ipk_enhanced("1P Kumulatif : 3.49"), 3.49)
+        self.assertEqual(extract_ipk_enhanced("IP Kumulatif : 3 . 49"), 3.49)
+        self.assertIsNone(extract_ipk_enhanced("Total SKS : 144\nSkala 4.00"))
+        self.assertIsNone(
+            extract_ipk_enhanced("32. PK43G406 Sejarah Pendidikan 2 A 4.00 8.00\nIP Kumulatif\nJumlah Mata Kuliah : 60")
+        )
+
+    def test_extract_prodi_and_matching(self):
+        t1 = """
+        TRANSKRIP AKADEMIK
+        Nama : BUDI SANTOSO
+        Program Studi : Ilmu Hukum  Fakultas : Hukum
+        Jenjang : Sarjana (S-1)
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t1), "Ilmu Hukum")
+        self.assertTrue(prodi_matches("Ilmu Hukum", "S-1 Ilmu Hukum"))
+        self.assertFalse(prodi_matches("Hukum Ekonomi Syariah", "S-1 Hukum"))
+
+        t2 = """
+        TRANSKRIP NILAI
+        Program Studi / Study Program : Teknik Informatika / Informatics Engineering
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t2), "Teknik Informatika")
+        self.assertTrue(prodi_matches("Teknik Informatika", "S-1 Teknik Informatika"))
+
+        t3 = """
+        TRANSKRIP NILAI
+        Program Studi
+        :
+        Sistem Informasi
+        NIM : 20210001
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t3), "Sistem Informasi")
+
+    def test_extract_graduation_date_from_transkrip(self):
+        text = """
+        TRANSKRIP AKADEMIK
+        Nama : BUDI SANTOSO
+        Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999
+        Tanggal Lulus : 24 Juli 2024
+        """
+        self.assertEqual(extract_graduation_date_from_transkrip(text), "2024-07-24")
+
+        text_yud = "Yudisium : 15-08-2023\nIPK : 3.40"
+        self.assertEqual(extract_graduation_date_from_transkrip(text_yud), "2023-08-15")
+
+    def test_classify_transkrip_vs_akreditasi_pages(self):
+        p0 = "TRANSKRIP AKADEMIK\nTerakreditasi B\nNama: BUDI\nMata Kuliah SKS Nilai\nIPK : 3.55"
+        p1 = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI\n"
+            "Berdasarkan Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021\n"
+            "Akreditasi Unggul\n"
+            "berlaku sejak tanggal 21 - Desember - 2021 sampai dengan 25 - Desember - 2026"
+        )
+        p2 = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI\n"
+            "Keputusan BAN-PT No. 2345/SK/BAN-PT/Akred/S/VI/2020\n"
+            "Program Studi Ilmu Hukum pada Program Sarjana\n"
+            "berlaku sejak tanggal 15 Juni 2020 sampai dengan 15 Juni 2025"
+        )
+        cls = classify_transkrip_pages([p0, p1, p2])
+        self.assertEqual(cls["transkrip_pages"], [0])
+        self.assertEqual(cls["akreditasi_pages"], [1, 2])
+
+    def test_analyze_accreditation_pt_and_prodi_valid(self):
+        p_pt = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI\n"
+            "Berdasarkan Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021 menyatakan bahwa\n"
+            "Universitas Nusantara memenuhi syarat peringkat Akreditasi Baik Sekali\n"
+            "Sertifikat akreditasi perguruan tinggi ini berlaku sejak tanggal 21 - Desember - 2021 sampai dengan 25 - Desember - 2026"
+        )
+        p_prodi = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI\n"
+            "Berdasarkan Keputusan BAN-PT No. 2345/SK/BAN-PT/Akred/S/VI/2020 menyatakan bahwa\n"
+            "Program Studi Ilmu Hukum pada Program Sarjana Universitas Nusantara\n"
+            "memenuhi syarat peringkat Akreditasi B\n"
+            "berlaku sejak tanggal 15 Juni 2020 sampai dengan 15 Juni 2025"
+        )
+        res = analyze_accreditation([p_pt, p_prodi], f"{p_pt}\n{p_prodi}", 3, tgl_lulus="2024-07-24", tahun_lulus="2024")
+        self.assertTrue(res["has_akred_doc"])
+        self.assertTrue(res["has_pt"])
+        self.assertTrue(res["has_prodi"])
+        self.assertTrue(res["source_ok"])
+        self.assertEqual(res["validity_status"], "valid")
+
+    def test_analyze_accreditation_jeda_akreditasi_tolerance(self):
+        # Old SK ended 2022-05-01, new SK started 2022-11-15, applicant graduated 2022-08-20 (inside jeda!)
+        bianglala = (
+            "BAN-PT BIANGLALA service.banpt.or.id/bianglala/bianglala.php\n"
+            "Akreditasi Perguruan Tinggi: 100/SK/BAN-PT/Akred/PT/V/2017 berlaku 01-05-2017 sampai dengan 01-05-2022\n"
+            "Akreditasi Perguruan Tinggi: 900/SK/BAN-PT/Ak.Ppj/PT/XI/2022 berlaku 15-11-2022 sampai dengan 15-11-2027\n"
+            "Program Studi Ilmu Hukum: 200/SK/BAN-PT/Akred/S/I/2020 berlaku 10-01-2020 sampai dengan 10-01-2025\n"
+        )
+        res = analyze_accreditation([bianglala], bianglala, 2, tgl_lulus="2022-08-20", tahun_lulus="2022")
+        self.assertTrue(res["has_pt"])
+        self.assertTrue(res["has_prodi"])
+        self.assertEqual(res["validity_status"], "jeda")
+
+    def test_analyze_accreditation_lam_prodi_only_flags_missing_pt(self):
+        lam = (
+            "LEMBAGA AKREDITASI MANDIRI INFORMATIKA DAN KOMPUTER (LAM INFOKOM)\n"
+            "SERTIFIKAT AKREDITASI\n"
+            "Program Studi Teknik Informatika pada Program Sarjana\n"
+            "Berlaku sejak tanggal 10 Agustus 2022 sampai dengan 10 Agustus 2027"
+        )
+        res = analyze_accreditation([lam], lam, 2, tgl_lulus="2024-07-01", tahun_lulus="2024")
+        self.assertTrue(res["has_akred_doc"])
+        self.assertFalse(res["has_pt"])
+        self.assertTrue(res["has_prodi"])
+        self.assertTrue(res["source_ok"])
+
+    def test_analyze_accreditation_expired_warns_not_valid(self):
+        p_pt = (
+            "BAN-PT SERTIFIKAT AKREDITASI\n"
+            "1050/SK/BAN-PT/Akred/PT/I/2015 berlaku sejak tanggal 10 Januari 2015 sampai dengan 10 Januari 2020"
+        )
+        p_prodi = (
+            "BAN-PT SERTIFIKAT AKREDITASI\n"
+            "2345/SK/BAN-PT/Akred/S/I/2015 Program Studi Ilmu Hukum berlaku sejak tanggal 10 Januari 2015 sampai dengan 10 Januari 2020"
+        )
+        res = analyze_accreditation([p_pt, p_prodi], f"{p_pt}\n{p_prodi}", 3, tgl_lulus="2024-07-24", tahun_lulus="2024")
+        self.assertEqual(res["validity_status"], "expired_or_mismatch")
+
+    def test_analyze_accreditation_bianglala_tabular_sk_year(self):
+        bianglala_table = (
+            "BAN-PT BIANGLALA service.banpt.or.id/bianglala/bianglala.php\n"
+            "Perguruan Tinggi | Program Studi | Strata | No. SK | Tahun SK | Peringkat | Tanggal Kedaluwarsa\n"
+            "Universitas Nusantara | Ilmu Hukum | S1 | 456/SK/BAN-PT/Akred/S/VIII/2020 | 2020 | A | 2025-08-18\n"
+        )
+        res = analyze_accreditation([bianglala_table], bianglala_table, 2, tgl_lulus="2020-06-15", tahun_lulus="2020")
+        self.assertTrue(res["has_akred_doc"])
+        self.assertTrue(res["has_prodi"])
+        self.assertTrue(res["source_ok"])
+        self.assertEqual(res["validity_status"], "valid")
+
+    def test_detect_ptln_indication(self):
+        foreign_only = (
+            "OFFICIAL ACADEMIC TRANSCRIPT\n"
+            "University of Melbourne\n"
+            "Degree: Bachelor of Laws\n"
+            "Cumulative Grade Point Average: 3.65\n"
+        )
+        r1 = detect_ptln_indication(foreign_only)
+        self.assertTrue(r1["is_ptln"])
+        self.assertFalse(r1["has_penyetaraan"])
+
+        indo_bilingual = (
+            "UNIVERSITAS INDONESIA\n"
+            "TRANSKRIP AKADEMIK / ACADEMIC TRANSCRIPT\n"
+            "Fakultas Hukum / Faculty of Law\n"
+            "Program Studi : Ilmu Hukum\n"
+            "Indeks Prestasi Kumulatif : 3.65\n"
+        )
+        r2 = detect_ptln_indication(indo_bilingual)
+        self.assertFalse(r2["is_ptln"])
+
+
+class TestS1TranskripEndToEnd(unittest.TestCase):
+    def setUp(self):
+        self.ref = {
+            "nik": "3273011910990001",
+            "nama": "BUDI SANTOSO",
+            "tempat_lahir": "BANDUNG",
+            "tgl_lahir": "1999-10-19",
+            "ipk": "3.52",
+            "prodi": "S-1 Ilmu Hukum",
+            "tgl_lulus": "2024-07-24",
+            "tahun_lulus": "2024",
+        }
+
+    def test_clean_3page_digital_s1_transkrip_and_akreditasi_all_ms_and_fast(self):
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA BANDUNG",
+                    "FAKULTAS HUKUM",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Tanggal Lulus : 24 Juli 2024",
+                    "No Kode Mata Kuliah SKS Nilai Mutu",
+                    "1 HK101 Pengantar Ilmu Hukum 4 A 16",
+                    "2 HK102 Hukum Tata Negara 4 A 16",
+                    "Total SKS : 144",
+                    "Indeks Prestasi Kumulatif (IPK) : 3,52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Berdasarkan Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021 menyatakan bahwa",
+                    "Universitas Nusantara Bandung memenuhi syarat peringkat Akreditasi Baik Sekali",
+                    "Sertifikat akreditasi perguruan tinggi ini berlaku",
+                    "sejak tanggal 21 - Desember - 2021 sampai dengan 25 - Desember - 2026.",
+                ],
+                "color_banner": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Berdasarkan Keputusan BAN-PT No. 2345/SK/BAN-PT/Akred/S/VI/2020 menyatakan bahwa",
+                    "Program Studi Ilmu Hukum pada Program Sarjana Universitas Nusantara Bandung",
+                    "memenuhi syarat peringkat Akreditasi B",
+                    "berlaku sejak tanggal 15 Juni 2020 sampai dengan 15 Juni 2025.",
+                ],
+                "color_banner": True,
+            },
+        ])
+        t0 = time.perf_counter()
+        res = analyze_bytes(pdf_bytes, "s1_clean.pdf", "transkrip", "Umum", 8, self.ref)
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["ocr_tier"], "embedded")
+        self.assertLess(elapsed_ms, 800.0)
+        self.assertEqual(res["ipk_found"], 3.52)
+        self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in res["findings"]), res["findings"])
+        checks = res["checks"]
+        self.assertTrue(checks["title_ok"])
+        self.assertTrue(checks["bottom_stamp"])
+        self.assertTrue(checks["transkrip_color"])
+        self.assertTrue(checks["ipk_matches_ref"])
+        self.assertTrue(checks["prodi_matches_ref"])
+        self.assertTrue(checks["akred_present"])
+        self.assertTrue(checks["akred_pt_ok"])
+        self.assertTrue(checks["akred_prodi_ok"])
+        self.assertTrue(checks["akred_source_ok"])
+        self.assertEqual(checks["akred_validity"], "valid")
+        self.assertFalse(checks["is_ptln"])
+
+    def test_bw_transkrip_with_colored_banpt_cert_still_flagged_tms_3d_and_no_transkrip_stamp(self):
+        # CRITICAL RULE TEST: Page 1 is a B&W photocopy Transkrip (no color, no stamp),
+        # while Page 2 is a colorful digital BAN-PT certificate with colored logo/circle at bottom.
+        # Must STILL flag TMS 3d (Transkrip B&W) and bottom_stamp=False on Transkrip!
+        pdf_bytes = _make_scanned_pdf([
+            {
+                "lines": [
+                    (460, 140, "TRANSKRIP AKADEMIK", 1.2, 3),
+                    (120, 320, "Nama : BUDI SANTOSO", 0.8, 2),
+                    (120, 380, "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999", 0.8, 2),
+                    (120, 440, "Program Studi : Ilmu Hukum", 0.8, 2),
+                    (120, 520, "Mata Kuliah : Hukum Pidana SKS 4 Nilai A", 0.72, 2),
+                    (120, 620, "Indeks Prestasi Kumulatif : 3.52", 0.8, 2),
+                    (1020, 1960, "Dekan Fakultas Hukum", 0.75, 2),
+                ],
+                "color_stamp": False,
+                "color_banner": False,
+            },
+            {
+                "lines": [
+                    (220, 160, "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI", 0.9, 2),
+                    (420, 260, "SERTIFIKAT AKREDITASI", 1.1, 3),
+                    (120, 420, "Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021", 0.72, 2),
+                    (120, 500, "Universitas Nusantara Akreditasi Unggul", 0.75, 2),
+                    (120, 580, "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026", 0.65, 2),
+                ],
+                "color_banner": True,
+            },
+        ])
+        res = analyze_bytes(pdf_bytes, "bw_transkrip_color_akred.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["checks"]["transkrip_color"])
+        self.assertFalse(res["checks"]["bottom_stamp"])
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3d" for f in res["findings"]), res["findings"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3g" for f in res["findings"]), res["findings"])
+
+    def test_single_page_transkrip_without_accreditation_flags_tms_4a(self):
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Perdata SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            }
+        ])
+        res = analyze_bytes(pdf_bytes, "no_akred.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["checks"]["akred_present"])
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+
+    def test_ipk_mismatch_and_prodi_mismatch_flag_warns_3k_and_3l(self):
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Hukum Ekonomi Syariah",
+                    "Mata Kuliah : Fiqh Muamalah SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.15",
+                    "Dekan Fakultas Syariah",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021",
+                    "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026",
+                ],
+                "color_banner": True,
+            },
+        ])
+        res = analyze_bytes(pdf_bytes, "mismatch.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertEqual(res["ipk_found"], 3.15)
+        self.assertFalse(res["checks"]["ipk_matches_ref"])
+        self.assertFalse(res["checks"]["prodi_matches_ref"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3k" for f in res["findings"]), res["findings"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3l" for f in res["findings"]), res["findings"])
+
+    def test_transkrip_with_tte_qr_passes_pengesahan_without_colored_stamp(self):
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NEGERI JAKARTA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Ditandatangani secara elektronik oleh Dekan Fakultas Hukum (BSrE)",
+                ],
+                "color_stamp": False,
+                "color_header_only": True,  # colored header logo ONLY so bottom_stamp is genuinely False
+                "qr_text": "https://verifikasi.unj.ac.id/transkrip/123456",
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021",
+                    "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026",
+                ],
+                "color_banner": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Keputusan BAN-PT No. 2345/SK/BAN-PT/Akred/S/VI/2020",
+                    "Program Studi Ilmu Hukum pada Program Sarjana",
+                    "berlaku sejak tanggal 15 Juni 2020 sampai dengan 15 Juni 2025",
+                ],
+                "color_banner": True,
+            },
+        ])
+        res = analyze_bytes(pdf_bytes, "tte_transkrip.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["checks"]["bottom_stamp"])
+        self.assertTrue(res["checks"]["transkrip_tte"])
+        self.assertFalse(any(f["tms_id"] == "3g" for f in res["findings"]), res["findings"])
+
+    def test_cache_key_isolates_s1_reference_changes(self):
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021",
+                    "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026",
+                ],
+                "color_banner": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Keputusan BAN-PT No. 2345/SK/BAN-PT/Akred/S/VI/2020",
+                    "Program Studi Ilmu Hukum pada Program Sarjana",
+                    "berlaku sejak tanggal 15 Juni 2020 sampai dengan 15 Juni 2025",
+                ],
+                "color_banner": True,
+            },
+        ])
+        r1 = analyze_bytes(pdf_bytes, "cache_s1.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(r1["checks"]["ipk_matches_ref"])
+        self.assertEqual(r1["checks"]["akred_validity"], "valid")
+
+        # Same PDF, different reference IPK & graduation year -> MUST NOT return stale cached MS!
+        diff_ref = {**self.ref, "ipk": "3.90", "tgl_lulus": "2018-07-01", "tahun_lulus": "2018"}
+        r2 = analyze_bytes(pdf_bytes, "cache_s1.pdf", "transkrip", "Umum", 8, diff_ref)
+        self.assertFalse(r2["checks"]["ipk_matches_ref"])
+        self.assertEqual(r2["checks"]["akred_validity"], "expired_or_mismatch")
+        self.assertTrue(any(f["tms_id"] == "3k" for f in r2["findings"]))
+        self.assertTrue(any(f["tms_id"] == "4b" for f in r2["findings"]))
+
+    def test_juknis_update_single_accreditation_pt_or_prodi_only_is_ms_for_umum(self):
+        # Juknis Bab IV No. 4: Toleransi hanya melampirkan salah satu Akreditasi PT / Prodi (Formasi Umum)
+        pdf_prodi_only = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Tanggal Lulus : 24 Juli 2024",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "LEMBAGA AKREDITASI MANDIRI HUKUM (LAM-HUKUM)",
+                    "SERTIFIKAT AKREDITASI",
+                    "Program Studi Ilmu Hukum pada Program Sarjana Universitas Nusantara",
+                    "memenuhi syarat peringkat Akreditasi Unggul",
+                    "berlaku sejak tanggal 15 Juni 2020 sampai dengan 15 Juni 2025.",
+                ],
+                "color_banner": True,
+            },
+        ])
+        res = analyze_bytes(pdf_prodi_only, "prodi_only.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["checks"]["akred_pt_ok"])
+        self.assertTrue(res["checks"]["akred_prodi_ok"])
+        self.assertTrue(res["checks"]["akred_source_ok"])
+        self.assertEqual(res["checks"]["akred_validity"], "valid")
+        self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in res["findings"]), res["findings"])
+
+    def test_juknis_update_same_year_accreditation_tolerance_and_pddikti_source(self):
+        # Juknis Bab IV No. 4: Toleransi akreditasi masih pada tahun yang sama + sumber PDDIKTI
+        pddikti_before_start = (
+            "PANGKALAN DATA PENDIDIKAN TINGGI (PDDIKTI)\n"
+            "pddikti.kemdiktisaintek.go.id\n"
+            "Perguruan Tinggi : Universitas Nusantara\n"
+            "Program Studi : Ilmu Hukum (S1)\n"
+            "Peringkat Akreditasi : Baik Sekali\n"
+            "Berlaku sejak tanggal 15 Agustus 2024 sampai dengan 15 Agustus 2029"
+        )
+        r1 = analyze_accreditation([pddikti_before_start], pddikti_before_start, 2, tgl_lulus="2024-05-20", tahun_lulus="2024")
+        self.assertTrue(r1["source_ok"])
+        self.assertTrue(r1["has_prodi"])
+        self.assertEqual(r1["validity_status"], "same_year")
+
+        # Also expired earlier in the same graduation year (2024-02-15 vs grad 2024-07-20) -> same_year!
+        pddikti_min = (
+            "PDDIKTI - Profil Perguruan Tinggi\n"
+            "Universitas Nusantara\n"
+            "Akreditasi Institusi: Baik Sekali\n"
+            "Berlaku 15 Februari 2019 sampai dengan 15 Februari 2024"
+        )
+        cls_min = classify_transkrip_pages(["TRANSKRIP AKADEMIK\nNama: BUDI\nIPK: 3.50", pddikti_min])
+        self.assertEqual(cls_min["akreditasi_pages"], [1])
+        r2 = analyze_accreditation([pddikti_min], pddikti_min, 2, tgl_lulus="2024-07-20", tahun_lulus="2024")
+        self.assertTrue(r2["source_ok"])
+        self.assertEqual(r2["validity_status"], "same_year")
+
+        # Per Juknis 9 Dec 2026: 'Akreditasi masih pada tahun yang sama' removed from Toleransi ->
+        # same_year MUST emit WARN (tms_id 4b) rather than MS so verifier checks visually!
+        pdf_same_year = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama Mahasiswa : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.50",
+                    "Tanggal Lulus : 20 Mei 2024",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": pddikti_before_start.splitlines(),
+                "color_banner": True,
+            },
+        ])
+        r_same = analyze_bytes(
+            pdf_same_year,
+            "same_year.pdf",
+            "transkrip",
+            "Umum",
+            8,
+            {
+                "nama": "BUDI SANTOSO",
+                "tgl_lahir": "1999-10-19",
+                "prodi": "S-1 Ilmu Hukum",
+                "perguruan_tinggi": "Universitas Nusantara",
+                "ipk": "3.50",
+                "tgl_lulus": "2024-05-20",
+            },
+        )
+        self.assertEqual(r_same["checks"]["akred_validity"], "same_year")
+        self.assertTrue(
+            any(f["severity"] == "WARN" and f["tms_id"] == "4b" and "Sama Tahun" in f["title"] for f in r_same["findings"]),
+            r_same["findings"],
+        )
+
+    def test_two_page_transkrip_preserves_page_two_for_stamp_ipk_and_grad_date(self):
+        # Regression: Page 2 of a 2-page S-1 Transkrip holds IPK, Tgl Lulus, and Dekan stamp
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA BANDUNG",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "No Kode Mata Kuliah SKS Nilai",
+                    "1 HK101 Pengantar Ilmu Hukum 4 A",
+                    "2 HK102 Hukum Tata Negara 4 A",
+                ],
+                "color_stamp": False,
+            },
+            {
+                "lines": [
+                    "45 HK405 Hukum Acara Pidana 3 A",
+                    "46 HK406 Skripsi 6 A",
+                    "SKS Lulus : 144",
+                    "IPK : 3,52",
+                    "Tanggal Lulus : 24 Juli 2024",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "1050/SK/BAN-PT/Akred/PT/XII/2021",
+                    "Universitas Nusantara Akreditasi Unggul",
+                    "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026",
+                ],
+                "color_banner": True,
+            },
+        ])
+        res = analyze_bytes(pdf_bytes, "two_page_tr.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["checks"]["transkrip_pages"], [0, 1])
+        self.assertEqual(res["checks"]["akreditasi_pages"], [2])
+        self.assertTrue(res["checks"]["transkrip_color"])
+        self.assertTrue(res["checks"]["bottom_stamp"])
+        self.assertEqual(res["checks"]["grad_date_found"], "2024-07-24")
+        self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in res["findings"]), res["findings"])
+
+    def test_pdf_sig_field_detects_transkrip_tte_without_qr(self):
+        # Regression: inspect_pdf_signatures returns sig_field_count/has_tte_sig (NOT has_sig_field)
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Ditandatangani secara elektronik oleh Dekan Fakultas Hukum (BSrE)",
+                ],
+                "color_stamp": False,
+                "color_header_only": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "1050/SK/BAN-PT/Akred/PT/XII/2021",
+                    "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026",
+                ],
+                "color_banner": True,
+            },
+        ]) + b"\n% /FT /Sig /ByteRange [0 1 2 3] BSrE\n"
+        res = analyze_bytes(pdf_bytes, "pdf_sig_tte.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["checks"]["bottom_stamp"])
+        self.assertTrue(res["checks"]["transkrip_tte"])
+        self.assertFalse(any(f["tms_id"] == "3g" for f in res["findings"]), res["findings"])
+
+    def test_no_cross_entity_false_jeda_and_strict_prodi_matches(self):
+        p_unclassified = (
+            "SERTIFIKAT AKREDITASI BAN-PT\nUniversitas ABC\n"
+            "berlaku sejak tanggal 10 Januari 2015 sampai dengan 10 Januari 2020"
+        )
+        p_prodi_new = (
+            "SERTIFIKAT AKREDITASI BAN-PT\n"
+            "2345/SK/BAN-PT/Akred/S/I/2023 Program Studi Ilmu Hukum\n"
+            "berlaku sejak tanggal 10 Januari 2023 sampai dengan 10 Januari 2028"
+        )
+        res = analyze_accreditation(
+            [p_unclassified, p_prodi_new],
+            f"{p_unclassified}\n{p_prodi_new}",
+            3,
+            tgl_lulus="2021-06-01",
+            tahun_lulus="2021",
+        )
+        self.assertEqual(res["validity_status"], "expired_or_mismatch")
+
+        # Kompulir prodi with extra word "Ilmu" must NOT match base prodi!
+        self.assertFalse(prodi_matches("Ilmu Administrasi Publik", "S-1 ADMINISTRASI PUBLIK"))
+        self.assertFalse(prodi_matches("Ilmu Hubungan Internasional", "S-1 HUBUNGAN INTERNASIONAL"))
+        self.assertTrue(prodi_matches("Teknik Informatika", "S-1 TEKNIK INFORMATIKA"))
+        self.assertTrue(prodi_matches("TeknikInformatika", "S-1 TEKNIK INFORMATIKA"))
+
+    def test_akreditasi_first_page_does_not_corrupt_applicant_nama(self):
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Nama Perguruan Tinggi : Universitas Nusantara",
+                    "1050/SK/BAN-PT/Akred/PT/XII/2021",
+                    "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026",
+                ],
+                "color_banner": True,
+            },
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama Mahasiswa : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+        ])
+        res = analyze_bytes(pdf_bytes, "akred_first.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["identity"]["nama"], "BUDI SANTOSO")
+        self.assertFalse(res["cross_check"]["has_mismatch"])
+
+    def test_akreditasi_prodi_mismatch_warns_while_multirow_bianglala_and_hukum_synonym_pass(self):
+        # 1. Single-prodi cert for wrong prodi (Teknik Sipil vs applicant S-1 Ilmu Hukum) -> WARN 4d & akred_prodi_matches_ref=False
+        pdf_wrong = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama Mahasiswa : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Tanggal Lulus : 15 Agustus 2023",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI PROGRAM STUDI",
+                    "2345/SK/BAN-PT/Akred/S/I/2021",
+                    "Program Studi : Teknik Sipil",
+                    "Peringkat : Unggul",
+                    "berlaku sejak tanggal 10 Januari 2021 sampai dengan 10 Januari 2026",
+                ],
+                "color_banner": True,
+            },
+        ])
+        r_wrong = analyze_bytes(pdf_wrong, "akred_wrong_prodi.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertIs(r_wrong["checks"].get("akred_prodi_matches_ref"), False, r_wrong["checks"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4d" and "Prodi" in f["title"] for f in r_wrong["findings"]), r_wrong["findings"])
+
+        # 2. Official synonym Hukum <-> Ilmu Hukum -> matches cleanly!
+        pdf_syn = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama Mahasiswa : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Tanggal Lulus : 15 Agustus 2023",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI PROGRAM STUDI",
+                    "2345/SK/BAN-PT/Akred/S/I/2021",
+                    "Program Studi : Hukum",
+                    "Peringkat : Unggul",
+                    "berlaku sejak tanggal 10 Januari 2021 sampai dengan 10 Januari 2026",
+                ],
+                "color_banner": True,
+            },
+        ])
+        r_syn = analyze_bytes(pdf_syn, "akred_hukum_syn.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertIs(r_syn["checks"].get("akred_prodi_matches_ref"), True, r_syn["checks"])
+        self.assertFalse(any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in r_syn["findings"]), r_syn["findings"])
+
+        # 3. Multi-row Bianglala table containing Teknik Sipil AND Ilmu Hukum -> must NOT false-warn!
+        pdf_multi = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama Mahasiswa : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Tanggal Lulus : 15 Agustus 2023",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "service.banpt.or.id/bianglala/bianglala.php",
+                    "Direktori Hasil Akreditasi Program Studi",
+                    "Universitas Nusantara | Teknik Sipil | S1 | 111/SK/BAN-PT/Akred/S/2021 | Baik Sekali | 2026-01-10",
+                    "Universitas Nusantara | Ilmu Hukum | S1 | 222/SK/BAN-PT/Akred/S/2021 | Unggul | 2026-05-10",
+                    "Universitas Nusantara | Akuntansi | S1 | 333/SK/BAN-PT/Akred/S/2021 | Baik | 2026-08-10",
+                ],
+                "color_banner": True,
+            },
+        ])
+        r_multi = analyze_bytes(pdf_multi, "akred_bianglala_multi.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertIsNot(r_multi["checks"].get("akred_prodi_matches_ref"), False, r_multi["checks"])
+        self.assertFalse(any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in r_multi["findings"]), r_multi["findings"])
+
+    def test_bw_s1_transkrip_exposes_grayscale_bottom_stamp_distinction(self):
+        # 1. Unstamped B&W S-1 transkrip -> grayscale_bottom_stamp=False
+        pdf_unstamped = _make_scanned_pdf([
+            {
+                "lines": [
+                    (460, 140, "TRANSKRIP AKADEMIK", 1.2, 3),
+                    (120, 320, "Nama : BUDI SANTOSO", 0.8, 2),
+                    (120, 380, "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999", 0.8, 2),
+                    (120, 440, "Program Studi : Ilmu Hukum", 0.8, 2),
+                    (120, 520, "Mata Kuliah : Hukum Pidana SKS 4 Nilai A", 0.72, 2),
+                    (120, 620, "Indeks Prestasi Kumulatif : 3.52", 0.8, 2),
+                    (1020, 1960, "Dekan Fakultas Hukum", 0.75, 2),
+                ],
+                "color_stamp": False,
+                "color_banner": False,
+            },
+            {
+                "lines": [
+                    (220, 160, "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI", 0.9, 2),
+                    (420, 260, "SERTIFIKAT AKREDITASI", 1.1, 3),
+                    (120, 420, "Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021", 0.72, 2),
+                    (120, 500, "Universitas Nusantara Akreditasi Unggul", 0.75, 2),
+                    (120, 580, "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026", 0.65, 2),
+                ],
+                "color_banner": True,
+            },
+        ])
+        r_un = analyze_bytes(pdf_unstamped, "s1_bw_unstamped.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(r_un["ok"])
+        self.assertFalse(r_un["checks"]["bottom_stamp"])
+        self.assertIs(r_un["checks"].get("grayscale_bottom_stamp"), False, r_un["checks"])
+
+        # 2. B&W photocopy S-1 transkrip WITH circular gray stamp -> grayscale_bottom_stamp=True
+        h, w = 2339, 1654
+        img = np.full((h, w, 3), 248, dtype=np.uint8)
+        for x, y, txt, scale, thick in [
+            (460, 140, "TRANSKRIP AKADEMIK", 1.2, 3),
+            (120, 320, "Nama : BUDI SANTOSO", 0.8, 2),
+            (120, 380, "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999", 0.8, 2),
+            (120, 440, "Program Studi : Ilmu Hukum", 0.8, 2),
+            (120, 520, "Mata Kuliah : Hukum Pidana SKS 4 Nilai A", 0.72, 2),
+            (120, 620, "Indeks Prestasi Kumulatif : 3.52", 0.8, 2),
+            (1020, 1960, "Dekan Fakultas Hukum", 0.75, 2),
+        ]:
+            cv2.putText(img, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (30, 30, 30), thick, cv2.LINE_AA)
+        cv2.circle(img, (1120, 2020), 108, (65, 65, 65), 5, cv2.LINE_AA)
+        cv2.circle(img, (1120, 2020), 76, (75, 75, 75), 3, cv2.LINE_AA)
+        cv2.putText(img, "FAKULTAS", (1060, 2025), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (70, 70, 70), 2)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+        assert ok
+        doc = pymupdf.open()
+        p1 = doc.new_page(width=595, height=842)
+        p1.insert_image(p1.rect, stream=buf.tobytes())
+        p2 = doc.new_page(width=595, height=842)
+        p2.insert_text((50, 70), "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI", fontsize=11)
+        p2.insert_text((50, 95), "SERTIFIKAT AKREDITASI 1050/SK/BAN-PT/Akred/PT/XII/2021", fontsize=11)
+        p2.insert_text((50, 120), "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026", fontsize=11)
+        p2.draw_rect(pymupdf.Rect(60, 160, 140, 220), color=(0.1, 0.3, 0.8), fill=(0.2, 0.4, 0.85))
+        pdf_stamped = doc.tobytes()
+        doc.close()
+
+        r_st = analyze_bytes(pdf_stamped, "s1_bw_stamped.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(r_st["ok"])
+        self.assertFalse(r_st["checks"]["bottom_stamp"])
+        self.assertIs(r_st["checks"].get("grayscale_bottom_stamp"), True, r_st["checks"])
+
+    def test_pt_only_accreditation_nav_and_footer_do_not_trigger_false_prodi_mismatch(self):
+        # I6a: Bianglala PT-only screenshot containing site nav "Beranda / Institusi / Program Studi" -> must NOT emit false prodi mismatch!
+        bianglala_pt = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Beranda / Institusi / Program Studi\n"
+            "Pencarian Data Akreditasi Institusi Perguruan Tinggi\n"
+            "Universitas Nusantara\n"
+            "1050/SK/BAN-PT/Akred/PT/XII/2021\n"
+            "Peringkat : Unggul\n"
+            "Kedaluwarsa : 2026-12-25"
+        )
+        r_b = analyze_accreditation([bianglala_pt], bianglala_pt, 2, tgl_lulus="2024-07-24", tahun_lulus="2024", ref_prodi="S-1 Ilmu Hukum")
+        self.assertTrue(r_b["has_pt"])
+        self.assertIsNot(r_b["akred_prodi_matches_ref"], False, r_b)
+
+        # I6b: BAN-PT PT-only cert with footer "Daftar Program Studi dapat dilihat pada laman pddikti..." -> must NOT emit false prodi mismatch!
+        banpt_pt_footer = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PERGURUAN TINGGI\n"
+            "Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021\n"
+            "Universitas Nusantara terakreditasi dengan peringkat Unggul\n"
+            "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026.\n"
+            "Catatan: Daftar Program Studi dapat dilihat pada laman pddikti.kemdikbud.go.id"
+        )
+        r_f = analyze_accreditation([banpt_pt_footer], banpt_pt_footer, 2, tgl_lulus="2024-07-24", tahun_lulus="2024", ref_prodi="S-1 Ilmu Hukum")
+        self.assertTrue(r_f["has_pt"])
+        self.assertFalse(r_f["has_prodi"])
+        self.assertIsNot(r_f["akred_prodi_matches_ref"], False, r_f)
+
+    def test_pt_matches_variants_and_strict_prefix_rejection(self):
+        # Region suffixes & common Indonesian PT abbreviations match
+        self.assertTrue(pt_matches("Institut Teknologi Sumatera, Kabupaten Lampung Selatan", "Institut Teknologi Sumatera"))
+        self.assertTrue(pt_matches("Universitas Diponegoro, Kota Semarang", "Universitas Diponegoro"))
+        self.assertTrue(pt_matches("Universitas Negeri Semarang, Kota Semarang", "Universitas Negeri Semarang"))
+        self.assertTrue(pt_matches("UIN Sunan Kalijaga Yogyakarta", "Universitas Islam Negeri Sunan Kalijaga Yogyakarta"))
+        self.assertTrue(pt_matches("Universitas Islam Negeri Syarif Hidayatullah, Kota Tangerang Selatan", "UIN Syarif Hidayatullah Jakarta"))
+        self.assertTrue(pt_matches("STIE YKPN Yogyakarta", "Sekolah Tinggi Ilmu Ekonomi YKPN Yogyakarta"))
+
+        # Distinct campuses sharing prefixes or institutional types must NEVER match
+        self.assertFalse(pt_matches("Institut Teknologi Sumatera, Kabupaten Lampung Selatan", "Universitas Lampung"))
+        self.assertFalse(pt_matches("Institut Teknologi Sumatera", "Institut Teknologi Bandung"))
+        self.assertFalse(pt_matches("Universitas Muhammadiyah Yogyakarta", "Universitas Muhammadiyah Surakarta"))
+        self.assertFalse(pt_matches("Universitas Negeri Semarang", "Universitas Negeri Surabaya"))
+        self.assertFalse(pt_matches("Universitas Indonesia", "Universitas Islam Indonesia"))
+        self.assertFalse(pt_matches("Universitas 17 Agustus 1945 Surabaya", "Universitas 17 Agustus 1945 Semarang"))
+        self.assertFalse(pt_matches("Universitas Teknologi Bandung", "Institut Teknologi Bandung"))
+
+    def test_accreditation_campus_match_mismatch_and_cache_isolation(self):
+        # Exact BAN-PT PT cert layout from real SSCASN screenshot
+        pdf_itera = _make_digital_pdf([
+            {
+                "lines": [
+                    "INSTITUT TEKNOLOGI SUMATERA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama Mahasiswa : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Teknik Informatika",
+                    "Tanggal Lulus : 24 Juli 2024",
+                    "Mata Kuliah : Algoritma SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Teknologi Industri",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BAN-PT",
+                    "SERTIFIKAT AKREDITASI",
+                    "Badan Akreditasi Nasional Perguruan Tinggi",
+                    "berdasarkan Keputusan BAN-PT No. 108/SK/BAN-PT/Akred/PT/II/2021, menyatakan bahwa",
+                    "Institut Teknologi Sumatera, Kabupaten Lampung Selatan",
+                    "memenuhi syarat peringkat",
+                    "Akreditasi Baik",
+                    "Sertifikat akreditasi perguruan tinggi ini berlaku",
+                    "sejak tanggal 23 - Februari - 2021 sampai dengan 23 - Februari - 2026",
+                ],
+                "color_banner": True,
+            },
+        ])
+        ref_ok = {
+            **self.ref,
+            "prodi": "S-1 Teknik Informatika",
+            "perguruan_tinggi": "Institut Teknologi Sumatera",
+        }
+        r_ok = analyze_bytes(pdf_itera, "itera_akred.pdf", "transkrip", "Umum", 8, ref_ok)
+        self.assertTrue(r_ok["ok"])
+        self.assertTrue(r_ok["checks"]["akred_pt_ok"])
+        self.assertFalse(r_ok["checks"]["akred_prodi_ok"])
+        self.assertTrue(r_ok["checks"]["akred_pt_checked"])
+        self.assertIs(r_ok["checks"]["akred_pt_matches_ref"], True, r_ok["checks"])
+        self.assertEqual(r_ok["checks"]["akred_validity"], "valid")
+        self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in r_ok["findings"]), r_ok["findings"])
+
+        # Same PDF, different applicant campus (Universitas Lampung) -> MUST NOT hit stale cache & MUST WARN 4a!
+        ref_wrong_pt = {
+            **ref_ok,
+            "perguruan_tinggi": "Universitas Lampung",
+        }
+        r_bad = analyze_bytes(pdf_itera, "itera_akred.pdf", "transkrip", "Umum", 8, ref_wrong_pt)
+        self.assertTrue(r_bad["checks"]["akred_pt_checked"])
+        self.assertIs(r_bad["checks"]["akred_pt_matches_ref"], False, r_bad["checks"])
+        self.assertTrue(
+            any(f["severity"] == "WARN" and f["tms_id"] == "4a" and "Kampus" in f["title"] for f in r_bad["findings"]),
+            r_bad["findings"],
+        )
+
+    def test_prodi_cert_with_matching_prodi_but_wrong_campus_flags_warn_4a(self):
+        # Prodi matches (Ilmu Hukum) but cert belongs to Universitas Indonesia instead of Universitas Padjadjaran!
+        pdf_wrong_campus_prodi = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS PADJADJARAN",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama Mahasiswa : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Tanggal Lulus : 24 Juli 2024",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI PROGRAM STUDI",
+                    "Berdasarkan Keputusan BAN-PT No. 2345/SK/BAN-PT/Akred/S/VI/2020 menyatakan bahwa",
+                    "Program Studi Ilmu Hukum pada Program Sarjana Universitas Indonesia, Kota Depok",
+                    "memenuhi syarat peringkat Akreditasi Unggul",
+                    "berlaku sejak tanggal 15 Juni 2020 sampai dengan 15 Juni 2025.",
+                ],
+                "color_banner": True,
+            },
+        ])
+        ref_unpad = {**self.ref, "perguruan_tinggi": "Universitas Padjadjaran"}
+        res = analyze_bytes(pdf_wrong_campus_prodi, "wrong_campus_prodi.pdf", "transkrip", "Umum", 8, ref_unpad)
+        self.assertIs(res["checks"]["akred_prodi_matches_ref"], True)
+        self.assertIs(res["checks"]["akred_pt_matches_ref"], False, res["checks"])
+        self.assertTrue(
+            any(f["severity"] == "WARN" and f["tms_id"] == "4a" and "Kampus" in f["title"] for f in res["findings"]),
+            res["findings"],
+        )
+
+    def test_both_pt_and_prodi_attached_requires_both_validities_readable(self):
+        # PT cert has valid range 2021-2026, Prodi cert has NO readable validity dates -> overall validity MUST be 'unverified'!
+        p_pt = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI\n"
+            "Berdasarkan Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021 menyatakan bahwa\n"
+            "Universitas Nusantara Bandung memenuhi syarat peringkat Akreditasi Baik Sekali\n"
+            "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026"
+        )
+        p_prodi_no_date = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PROGRAM STUDI\n"
+            "Berdasarkan Keputusan BAN-PT No. 2345/SK/BAN-PT/Akred/S/VI/2020 menyatakan bahwa\n"
+            "Program Studi Ilmu Hukum pada Program Sarjana Universitas Nusantara Bandung\n"
+            "memenuhi syarat peringkat Akreditasi Unggul"
+        )
+        res = analyze_accreditation(
+            [p_pt, p_prodi_no_date],
+            f"{p_pt}\n{p_prodi_no_date}",
+            3,
+            tgl_lulus="2024-07-24",
+            tahun_lulus="2024",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara Bandung",
+        )
+        self.assertTrue(res["has_pt"])
+        self.assertTrue(res["has_prodi"])
+        self.assertEqual(res["pt_validity"], "valid")
+        self.assertEqual(res["prodi_validity"], "unverified")
+        self.assertEqual(res["validity_status"], "unverified")
+
+    def test_unreadable_campus_name_on_akred_fails_closed_when_ref_pt_given(self):
+        p_pt_no_campus = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PERGURUAN TINGGI\n"
+            "1050/SK/BAN-PT/Akred/PT/XII/2021\n"
+            "Peringkat Akreditasi Baik\n"
+            "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026"
+        )
+        res = analyze_accreditation(
+            [p_pt_no_campus],
+            p_pt_no_campus,
+            2,
+            tgl_lulus="2024-07-24",
+            tahun_lulus="2024",
+            ref_pt="Institut Teknologi Sumatera",
+        )
+        self.assertTrue(res["akred_pt_checked"])
+        self.assertIsNone(res["akred_pt_matches_ref"])
+
+    def test_cap_basah_exempt_6_universities_and_lookalike_guards(self):
+        from s1_transkrip import detect_cap_basah_exempt_pt, evaluate_s1_transkrip_document
+        from inspector import detect_transkrip_title, _SLTA_SKL_RE, _LEGALISIR_RE
+
+        # All 6 Juknis Bab V Poin 8 universities must match via ref_pt
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Trisakti"), "Universitas Trisakti")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Simalungun"), "Universitas Simalungun")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Kristen Indonesia"), "Universitas Kristen Indonesia (UKI)")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Padjadjaran"), "Universitas Padjadjaran")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Pelita Harapan"), "Universitas Pelita Harapan (UPH)")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Telkom"), "Universitas Telkom")
+        self.assertEqual(detect_cap_basah_exempt_pt("Telkom University"), "Universitas Telkom")
+
+        # Fallback to Transkrip OCR text when ref_pt is empty
+        self.assertEqual(
+            detect_cap_basah_exempt_pt("", "TRANSKRIP AKADEMIK\nUNIVERSITAS PADJADJARAN\nBANDUNG"),
+            "Universitas Padjadjaran",
+        )
+
+        # Lookalike / non-exempt universities MUST NOT match
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Kristen Indonesia Maluku"), "")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Kristen Indonesia Paulus"), "")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Kristen Indonesia Tomohon"), "")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Kristen Indonesia Toraja"), "")
+        self.assertEqual(detect_cap_basah_exempt_pt("STIE Trisakti"), "")
+        self.assertEqual(detect_cap_basah_exempt_pt("Universitas Indonesia", "Universitas Trisakti"), "")
+
+        # End-to-end: Unpad transcript without wet stamp & without TTE -> MS (no 3g WARN)
+        tr_page = (
+            "UNIVERSITAS PADJADJARAN\n"
+            "TRANSKRIP AKADEMIK\n"
+            "Program Studi : Ilmu Hukum\n"
+            "Tanggal Lulus : 15 Juli 2024\n"
+            "Indeks Prestasi Kumulatif : 3.65\n"
+        )
+        ak_page = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PERGURUAN TINGGI\n"
+            "Universitas Padjadjaran\n"
+            "Peringkat Akreditasi Unggul\n"
+            "Berlaku sejak 20 Desember 2021 sampai dengan 20 Desember 2026\n"
+        )
+        q_no_stamp = {
+            "is_color": True, "color_ratio": 0.05, "is_blurry": False, "blur_score": 200.0,
+            "bottom_stamp": False, "grayscale_bottom_stamp": False,
+        }
+        q_summary = {
+            "any_color": True, "max_color_ratio": 0.05, "all_blurry": False, "min_blur_score": 200.0,
+            "any_bottom_stamp": False, "any_grayscale_bottom_stamp": False,
+        }
+        findings_ex, checks_ex, _ = evaluate_s1_transkrip_document(
+            full_text=f"{tr_page}\n{ak_page}",
+            page_texts=[tr_page, ak_page],
+            pages_info=[{"quality": q_no_stamp}, {"quality": q_no_stamp}],
+            page_count=2,
+            quality_summary=q_summary,
+            formasi="Umum",
+            reference={
+                "perguruan_tinggi": "Universitas Padjadjaran",
+                "prodi": "S-1 Ilmu Hukum",
+                "ipk": "3.65",
+                "tgl_lulus": "2024-07-15",
+            },
+            pdf_sig_info={},
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+        )
+        self.assertEqual(checks_ex["cap_basah_exempt_pt"], "Universitas Padjadjaran")
+        self.assertTrue(any(f["severity"] == "MS" and "Toleransi Tanpa Cap Basah" in f["title"] for f in findings_ex))
+        self.assertFalse(any(f.get("tms_id") == "3g" for f in findings_ex))
+
+        # SKL on S-1 transcript now maps to TMS 3f (8 Dec 2026 Excel swap)
+        findings_skl, _, _ = evaluate_s1_transkrip_document(
+            full_text="TRANSKRIP NILAI SEMENTARA\nUniversitas Indonesia\nIPK: 3.50",
+            page_texts=["TRANSKRIP NILAI SEMENTARA\nUniversitas Indonesia\nIPK: 3.50"],
+            pages_info=[{"quality": q_no_stamp}],
+            page_count=1,
+            quality_summary=q_summary,
+            formasi="Umum",
+            reference={"perguruan_tinggi": "Universitas Indonesia"},
+            pdf_sig_info={},
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+        )
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3f" for f in findings_skl))
+
+    def test_single_page_transkrip_with_inline_banpt_status_still_flags_tms_4a(self):
+        # Exact regression from real UPN "Veteran" Yogyakarta 1-page Transkrip Akademik:
+        # Transcript header mentions BAN-PT SK status, but NO separate screenshot/certificate is attached.
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    'UNIVERSITAS PEMBANGUNAN NASIONAL "VETERAN" YOGYAKARTA',
+                    "FAKULTAS TEKNOLOGI MINERAL",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Nomor Pokok Mahasiswa : 113170036",
+                    "Jenjang : Sarjana",
+                    "Program Studi : TEKNIK PERMINYAKAN",
+                    "Status : TERAKREDITASI Berdasarkan Keputusan BAN-PT No. 2533/SK/BAN-PT/Akred/S/VII/2019",
+                    "Tanggal 23 Juli 2019",
+                    "NO MATAKULIAH SKS NILAI",
+                    "1 Fisika Dasar 3 C",
+                    "2 Geologi Dasar 3 C+",
+                    "3 Pengantar Teknik Perminyakan 3 B+",
+                ],
+                "color_stamp": True,
+            }
+        ])
+        ref = {
+            **self.ref,
+            "prodi": "S-1 TEKNIK PERMINYAKAN",
+            "perguruan_tinggi": 'UNIVERSITAS PEMBANGUNAN NASIONAL "VETERAN" YOGYAKARTA',
+            "tgl_lulus": "2023-03-01",
+            "tahun_lulus": "2023",
+        }
+        res = analyze_bytes(pdf_bytes, "upn_1page_inline_banpt.pdf", "transkrip", "Umum", 8, ref)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["checks"]["transkrip_pages"], [0])
+        self.assertEqual(res["checks"]["akreditasi_pages"], [])
+        self.assertFalse(res["checks"]["akred_present"])
+        self.assertFalse(res["checks"]["akred_prodi_ok"])
+        self.assertFalse(res["checks"]["akred_source_ok"])
+        self.assertTrue(
+            any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]),
+            res["findings"],
+        )
+        self.assertFalse(
+            any(f["tms_id"] == "4b" for f in res["findings"]),
+            res["findings"],
+        )
+        self.assertFalse(
+            any(f["severity"] == "MS" and "Akreditasi" in f["title"] for f in res["findings"]),
+            res["findings"],
+        )
+        hl_cats = {h["category"] for h in res.get("highlights") or []}
+        self.assertFalse(hl_cats & {"akred_source", "akred_pt", "akred_scope", "akred_validity"}, res.get("highlights"))
+        self.assertTrue(
+            any(h["category"] == "page_banner" and h["severity"] == "TMS" and "4a" in h["label"].lower() for h in res.get("highlights") or []),
+            res.get("highlights"),
+        )
+
+    def test_classify_transkrip_pages_ignores_inline_accreditation_notes_and_keeps_valid_proofs(self):
+        # 1. Inline BAN-PT note on transcript whose title was missed by OCR (only MATAKULIAH SKS NILAI table)
+        p_tr_notitle = (
+            "UNIVERSITAS PEMBANGUNAN NASIONAL VETERAN YOGYAKARTA\n"
+            "Program Studi : TEKNIK PERMINYAKAN\n"
+            "Status : TERAKREDITASI Berdasarkan Keputusan BAN-PT No. 2533/SK/BAN-PT/Akred/S/VII/2019\n"
+            "NO MATAKULIAH SKS NILAI\n"
+            "1 Fisika Dasar 3 C"
+        )
+        self.assertEqual(classify_transkrip_pages([p_tr_notitle]), {"transkrip_pages": [0], "akreditasi_pages": []})
+
+        # 2. Inline transcript notes with full BAN-PT name, validity dates, LAM-PTKes, PDDIKTI, or prose Sertifikat Akreditasi
+        for inline_note in (
+            "Terakreditasi A oleh Badan Akreditasi Nasional Perguruan Tinggi (BAN-PT), berlaku sejak tanggal 10 Mei 2019 sampai dengan 10 Mei 2024",
+            "Status Akreditasi : Baik Sekali berdasarkan SK LAM-PTKes No. 0123/LAM-PTKes/Akr/Sar/III/2022",
+            "Terdaftar pada Pangkalan Data Pendidikan Tinggi (PDDIKTI) | Status Akreditasi : Unggul",
+            "Terakreditasi B berdasarkan Sertifikat Akreditasi BAN-PT No. 1234/SK/BAN-PT/Akred/S/V/2020",
+        ):
+            p_tr = f"TRANSKRIP AKADEMIK\nNama : BUDI\n{inline_note}\nMata Kuliah SKS Nilai\nIPK : 3.55"
+            self.assertEqual(
+                classify_transkrip_pages([p_tr]),
+                {"transkrip_pages": [0], "akreditasi_pages": []},
+                f"Should not classify inline transcript note as accreditation page: {inline_note}",
+            )
+
+        # 3. 2-page Transcript ONLY (Page 1 has inline BAN-PT SK note, Page 2 is grade continuation) -> NO akreditasi_pages!
+        p_tr_p2 = "45 Skripsi 6 A\nTotal SKS : 144\nIPK : 3.52\nDekan Fakultas"
+        self.assertEqual(
+            classify_transkrip_pages([p_tr_notitle, p_tr_p2]),
+            {"transkrip_pages": [0, 1], "akreditasi_pages": []},
+        )
+
+        # 4. Page 1 Transcript (with inline Prodi SK BAN-PT without dates) + Page 2 valid PT-only BAN-PT cert:
+        # Page 1 must NOT leak into akreditasi_pages and poison Prodi validity!
+        pdf_tr_plus_pt = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA BANDUNG",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Status : TERAKREDITASI Berdasarkan Keputusan BAN-PT No. 2533/SK/BAN-PT/Akred/S/VII/2019",
+                    "Tanggal Lulus : 24 Juli 2024",
+                    "NO MATAKULIAH SKS NILAI",
+                    "1 Pengantar Ilmu Hukum 4 A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Berdasarkan Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021 menyatakan bahwa",
+                    "Universitas Nusantara Bandung memenuhi syarat peringkat Akreditasi Baik Sekali",
+                    "Sertifikat akreditasi perguruan tinggi ini berlaku",
+                    "sejak tanggal 21 - Desember - 2021 sampai dengan 25 - Desember - 2026.",
+                ],
+                "color_banner": True,
+            },
+        ])
+        ref_ok = {**self.ref, "perguruan_tinggi": "Universitas Nusantara Bandung"}
+        r_ok = analyze_bytes(pdf_tr_plus_pt, "tr_inline_plus_pt_cert.pdf", "transkrip", "Umum", 8, ref_ok)
+        self.assertEqual(r_ok["checks"]["transkrip_pages"], [0])
+        self.assertEqual(r_ok["checks"]["akreditasi_pages"], [1])
+        self.assertTrue(r_ok["checks"]["akred_pt_ok"])
+        self.assertFalse(r_ok["checks"]["akred_prodi_ok"])
+        self.assertEqual(r_ok["checks"]["akred_validity"], "valid")
+        self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in r_ok["findings"]), r_ok["findings"])
+
+        # 5. Separate page Surat Keterangan Akreditasi mentioning student's Tanggal Lulus -> stays strictly in akreditasi_pages!
+        p_suket_akred = (
+            "SURAT KETERANGAN AKREDITASI\n"
+            "Nama : BUDI SANTOSO\n"
+            "Program Studi : Ilmu Hukum\n"
+            "Tanggal Lulus : 24 Juli 2024\n"
+            "Terakreditasi B berdasarkan Keputusan BAN-PT No. 2345/SK/BAN-PT/Akred/S/VI/2020\n"
+            "berlaku sejak tanggal 15 Juni 2020 sampai dengan 15 Juni 2025."
+        )
+        self.assertEqual(
+            classify_transkrip_pages(["TRANSKRIP AKADEMIK\nNama : BUDI\nIPK : 3.52", p_suket_akred]),
+            {"transkrip_pages": [0], "akreditasi_pages": [1]},
+        )
+
+        # 6. Genuine 1-page collage with pasted Bianglala BAN-PT screenshot -> recognized in BOTH lists
+        p_collage = (
+            "TRANSKRIP AKADEMIK\nNama : BUDI\nMata Kuliah SKS Nilai\nIPK : 3.52\n"
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Direktori Hasil Akreditasi Program Studi | Tanggal Kedaluwarsa : 2026-05-10"
+        )
+        self.assertEqual(
+            classify_transkrip_pages([p_collage]),
+            {"transkrip_pages": [0], "akreditasi_pages": [0]},
+        )
+
+    def test_accreditation_only_pdf_without_transkrip_triggers_tms_2m(self):
+        # Exact reproduction of 1-page PDDIKTI Universitas Telkom PDF with no Transkrip Nilai
+        pdf_pddikti_only = _make_digital_pdf([
+            {
+                "lines": [
+                    "Pangkalan Data Pendidikan Tinggi",
+                    "Tentang PDDikti | Kebijakan Privasi",
+                    "Universitas Telkom",
+                    "Kota Bandung Prov. Jawa Barat",
+                    "Kode : 041057",
+                    "No SK Pendirian : 309/E/O/2013",
+                    "Tanggal SK Pendirian : 14 Agustus 2013",
+                    "Akreditasi : Unggul",
+                    "Biaya Kuliah : Rp0 - 25.000.000",
+                    "Tanggal Berdiri : 16 Januari 2007",
+                    "Program Studi : S-1 Seni Rupa",
+                ],
+                "color_banner": True,
+            }
+        ])
+        ref_telkom = {
+            "nama": "IHZA AHMAD ABROR AMRULLAH",
+            "tgl_lahir": "2002-04-15",
+            "ipk": "3.65",
+            "prodi": "S-1 SENI RUPA",
+            "perguruan_tinggi": "Universitas Telkom",
+            "tgl_lulus": "2025-07-28",
+            "tahun_lulus": "2025",
+        }
+        res = analyze_bytes(pdf_pddikti_only, "pddikti_only.pdf", "transkrip", "Umum", 8, ref_telkom)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["checks"]["transkrip_missing"])
+        self.assertEqual(res["checks"]["transkrip_pages"], [])
+        self.assertEqual(res["checks"]["akreditasi_pages"], [0])
+        # Primary finding MUST be TMS 2m ("Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)")
+        self.assertEqual(res["findings"][0]["severity"], "TMS")
+        self.assertEqual(res["findings"][0]["tms_id"], "2m")
+        # Must NOT emit secondary TMS codes (4b/3d/3g) or bogus Transkrip-page findings / DOB mismatch
+        tms_ids = [f["tms_id"] for f in res["findings"] if f.get("tms_id")]
+        self.assertEqual(tms_ids, ["2m"], res["findings"])
+        self.assertFalse(res["cross_check"]["has_mismatch"], res["cross_check"])
+        self.assertEqual(res["identity"]["tgl_lahir"], "")
+        for forbidden in (
+            "IPK Tidak Terbaca",
+            "Judul 'Transkrip Nilai",
+            "Scan Berwarna Terdeteksi pada Transkrip",
+            "Toleransi Tanpa Cap Basah",
+            "Beda Tanggal Lahir",
+        ):
+            self.assertFalse(
+                any(forbidden in f["title"] for f in res["findings"]),
+                f"Unexpected finding containing {forbidden!r}: {res['findings']}",
+            )
+        # Visual highlights MUST include prominent red 2m banner on page 0
+        self.assertTrue(
+            any(
+                h["category"] == "page_banner" and h["severity"] == "TMS" and "2m" in h["label"].lower()
+                for h in (res.get("highlights") or [])
+            ),
+            res.get("highlights"),
+        )
+
+        # Multi-page Akreditasi-only PDF (PT cert + Prodi cert, no Transkrip) -> also TMS 2m
+        pdf_2p_akred_only = _make_digital_pdf([
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Berdasarkan Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021 menyatakan bahwa",
+                    "Universitas Telkom memenuhi syarat peringkat Akreditasi Unggul",
+                    "berlaku sejak tanggal 21 Desember 2021 sampai dengan 21 Desember 2026.",
+                ],
+                "color_banner": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI PROGRAM STUDI",
+                    "Berdasarkan Keputusan BAN-PT No. 2050/SK/BAN-PT/Akred/S/V/2022 menyatakan bahwa",
+                    "Program Studi Seni Rupa pada Program Sarjana Universitas Telkom terakreditasi Baik Sekali",
+                    "berlaku sejak tanggal 10 Mei 2022 sampai dengan 10 Mei 2027.",
+                ],
+                "color_banner": True,
+            },
+        ])
+        res2 = analyze_bytes(pdf_2p_akred_only, "akred_only_2p.pdf", "transkrip", "Umum", 8, ref_telkom)
+        self.assertTrue(res2["checks"]["transkrip_missing"])
+        self.assertEqual(res2["checks"]["transkrip_pages"], [])
+        self.assertEqual(res2["checks"]["akreditasi_pages"], [0, 1])
+        self.assertEqual(res2["findings"][0]["severity"], "TMS")
+        self.assertEqual(res2["findings"][0]["tms_id"], "2m")
+
+        # Safety guard: blurry 1-page transcript mentioning BAN-PT + residual "TRANSKRIP" / "SKS" MUST NOT trigger 2m!
+        pdf_blurry_tr = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP",
+                    "Terakreditasi B berdasarkan Keputusan BAN-PT No. 123/SK/BAN-PT/Akred/S/V/2020",
+                    "Total Kredit 144 SKS",
+                ],
+                "color_stamp": True,
+            }
+        ])
+        res3 = analyze_bytes(pdf_blurry_tr, "blurry_tr.pdf", "transkrip", "Umum", 8, ref_telkom)
+        self.assertFalse(res3["checks"]["transkrip_missing"])
+        self.assertFalse(any(f.get("tms_id") == "2m" for f in res3["findings"]), res3["findings"])
+
+
+if __name__ == "__main__":
+    unittest.main()

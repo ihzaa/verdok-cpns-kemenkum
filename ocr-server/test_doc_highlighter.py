@@ -1,0 +1,586 @@
+"""TDD tests for doc_highlighter.py, RAM-only annotated PDF cache, and /annotated-pdf endpoints."""
+
+from __future__ import annotations
+
+import time
+import unittest
+
+import cv2
+import numpy as np
+import pymupdf
+from fastapi.testclient import TestClient
+
+import inspector
+from doc_highlighter import build_document_highlights, render_annotated_pdf
+from main import app
+
+
+def _make_pdf(pages_spec: list[dict], rotation: int = 0) -> bytes:
+    """Create a clean multi-page digital PDF for fast, deterministic tests."""
+    doc = pymupdf.open()
+    for spec in pages_spec:
+        page = doc.new_page(width=595, height=842)
+        if spec.get("color_banner"):
+            page.draw_rect(pymupdf.Rect(30, 18, 565, 34), color=(0.1, 0.35, 0.75), fill=(0.1, 0.35, 0.75))
+        y = 60
+        for line in spec.get("lines", []):
+            page.insert_text((50, y), line, fontsize=10.5, color=(0.08, 0.08, 0.08))
+            y += 19
+        if spec.get("color_stamp"):
+            page.draw_circle(pymupdf.Point(450, 720), 42, color=(0.55, 0.12, 0.62), width=3)
+            page.draw_circle(pymupdf.Point(450, 720), 28, color=(0.55, 0.12, 0.62), width=1.5)
+            page.insert_text((425, 724), "STEMPEL", fontsize=9, color=(0.55, 0.12, 0.62))
+        if spec.get("meterai_and_sig"):
+            # Pink/magenta e-meterai rectangle + black strokes to the right
+            page.draw_rect(pymupdf.Rect(330, 650, 410, 730), color=(0.82, 0.15, 0.55), fill=(0.95, 0.65, 0.82), width=2)
+            page.insert_text((336, 685), "e-METERAI", fontsize=8, color=(0.35, 0.05, 0.25))
+            page.insert_text((342, 702), "10000", fontsize=9, color=(0.35, 0.05, 0.25))
+            # Signature strokes
+            pts = [pymupdf.Point(418, 690), pymupdf.Point(440, 665), pymupdf.Point(460, 712), pymupdf.Point(495, 675), pymupdf.Point(520, 700)]
+            for a, b in zip(pts, pts[1:]):
+                page.draw_line(a, b, color=(0.05, 0.05, 0.05), width=2.2)
+        if rotation:
+            page.set_rotation(rotation)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _render_page_rgb(pdf_bytes: bytes, page_idx: int = 0, dpi: int = 100) -> np.ndarray:
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pix = doc[page_idx].get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
+        return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3).copy()
+    finally:
+        doc.close()
+
+
+class TestDocHighlighterAndAudit(unittest.TestCase):
+    def test_surat_lamaran_bps_screenshot_case_highlights_all_issues_and_targets_page_1(self):
+        p1 = [
+            "SURAT LAMARAN",
+            "Batam, 7 Desember 2026",
+            "Yth. Kepala",
+            "Badan Pusat Statistik T.A. 2026",
+            "c.q. Ketua Panitia Seleksi Pengadaan ASN",
+            "di Jakarta",
+            "Saya yang bertanda tangan di bawah ini :",
+            "Nama : MARTA R SIANTURI",
+            "NIK : 1216045302960002",
+            "Tempat, tanggal lahir : BATUGAJA, 13 Februari 1996",
+            "Pendidikan : S-1 TEKNIK INDUSTRI",
+            "Perguruan Tinggi : Universitas Putera Batam",
+            "Jenis kebutuhan : Umum",
+            "Jabatan yang dilamar : Statistisi Ahli Pertama",
+            "Penempatan : Provinsi Kepulauan Riau",
+            "dengan ini menyampaikan surat lamaran untuk dapat menjadi Calon Pegawai Negeri Sipil",
+            "di lingkungan Badan Pusat Statistik Tahun Anggaran 2026.",
+            "1. Scan Transkrip Nilai Asli.",
+            "2. Surat pernyataan dan surat lamaran sesuai ketentuan.",
+        ]
+        p2 = [
+            "SURAT PERNYATAAN",
+            "Dengan ini saya menyatakan dengan sesungguhnya bahwa saya:",
+            "1. Warga Negara Indonesia yang bertakwa kepada Tuhan Yang Maha Esa;",
+            "2. Tidak pernah dipidana dengan pidana penjara;",
+            "3. Tidak pernah diberhentikan dengan hormat tidak atas permintaan sendiri;",
+            "4. Tidak berkedudukan sebagai calon PNS;",
+            "5. Tidak menjadi pengurus partai politik;",
+            "6. Bersedia ditempatkan di seluruh wilayah NKRI;",
+            "7. Tidak terlibat organisasi terlarang;",
+            "8. Tidak memiliki ketergantungan narkotika;",
+            "9. Tidak akan mengajukan pindah;",
+            "10. Memenuhi seluruh persyaratan;",
+            "11. Semua keterangan dan dokumen benar.",
+            "Demikian pernyataan ini saya buat.",
+            "Hormat saya,",
+            "(MARTA R SIANTURI)",
+        ]
+        pdf_bytes = _make_pdf([
+            {"lines": p1, "color_banner": True},
+            {"lines": p2, "color_banner": True, "meterai_and_sig": True},
+        ])
+        ref = {
+            "nik": "3273011910990001",
+            "nama": "BUDI SANTOSO",
+            "tempat_lahir": "BANDUNG",
+            "tgl_lahir": "1999-10-19",
+            "pendidikan": "SLTA/SMA SEDERAJAT",
+            "perguruan_tinggi": "SMAN 1 BANDUNG",
+            "jenis_kebutuhan": "Umum",
+            "jabatan": "Pengadministrasi Perkantoran",
+            "penempatan": "Kementerian Hukum - Kantor Wilayah Jawa Barat",
+        }
+        res = inspector.analyze_bytes(pdf_bytes, "bps_wrong.pdf", "surat_lamaran", "Umum", 8, ref)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res.get("annotated_pdf_id"))
+        self.assertEqual(res.get("highlight_target_page"), 1)
+        self.assertIn(1, res.get("highlight_alert_pages") or [])
+
+        hls = res.get("highlights") or []
+        by_cat = {}
+        for h in hls:
+            by_cat.setdefault(h["category"], []).append(h)
+
+        # Tujuan & body agency MUST be TMS on page 0
+        self.assertIn("tujuan_surat", by_cat, hls)
+        self.assertEqual(by_cat["tujuan_surat"][0]["severity"], "TMS")
+        self.assertEqual(by_cat["tujuan_surat"][0]["page"], 0)
+        self.assertIn("body_instansi", by_cat, hls)
+        self.assertEqual(by_cat["body_instansi"][0]["severity"], "TMS")
+
+        # All mismatched 5 lamaran fields highlighted WARN on page 0
+        self.assertIn("lamaran_jabatan", by_cat, hls)
+        self.assertEqual(by_cat["lamaran_jabatan"][0]["severity"], "WARN")
+        self.assertIn("lamaran_pendidikan", by_cat, hls)
+        self.assertEqual(by_cat["lamaran_pendidikan"][0]["severity"], "WARN")
+
+        # All 11 Pernyataan points highlighted on page 1 (NOT Page 0 lampiran 1..2!)
+        pts = by_cat.get("pernyataan_point") or []
+        self.assertEqual(len(pts), 11, pts)
+        self.assertTrue(all(p["page"] == 1 for p in pts), pts)
+        labels = [p["label"] for p in pts]
+        for n in range(1, 12):
+            self.assertTrue(any(f"#{n}" in lbl for lbl in labels), f"Missing #{n} in {labels}")
+
+    def test_valid_surat_lamaran_highlights_ms_and_keeps_page_2_framing(self):
+        p1 = [
+            "SURAT LAMARAN",
+            "Jakarta, 5 Desember 2026",
+            "Yth. Menteri Hukum Republik Indonesia",
+            "c.q. Ketua Panitia Seleksi Pengadaan ASN",
+            "di Jakarta",
+            "Saya yang bertanda tangan di bawah ini :",
+            "Nama : BUDI SANTOSO",
+            "NIK : 3273011910990001",
+            "Tempat, tanggal lahir : BANDUNG, 19 Oktober 1999",
+            "Pendidikan : SLTA/SMA SEDERAJAT",
+            "Perguruan Tinggi : SMAN 1 BANDUNG",
+            "Jenis kebutuhan : Umum",
+            "Jabatan yang dilamar : Pengadministrasi Perkantoran",
+            "Penempatan : Kementerian Hukum - Kantor Wilayah Jawa Barat",
+            "menjadi CPNS di lingkungan Kementerian Hukum Tahun Anggaran 2026.",
+        ]
+        p2 = [
+            "SURAT PERNYATAAN",
+            "Dengan ini saya menyatakan bahwa saya:",
+            "1. Warga Negara Indonesia yang bertakwa kepada Tuhan Yang Maha Esa;",
+            "2. Tidak pernah dipidana dengan pidana penjara;",
+            "3. Tidak pernah diberhentikan dengan hormat tidak atas permintaan sendiri;",
+            "4. Tidak berkedudukan sebagai calon PNS;",
+            "5. Tidak menjadi pengurus partai politik;",
+            "6. Bersedia ditempatkan di seluruh wilayah NKRI;",
+            "7. Tidak terlibat organisasi terlarang;",
+            "8. Tidak memiliki ketergantungan narkotika;",
+            "9. Tidak akan mengajukan pindah;",
+            "10. Memenuhi seluruh persyaratan;",
+            "11. Semua keterangan dan dokumen benar.",
+            "Demikian pernyataan ini saya buat.",
+            "Hormat saya,",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "(BUDI SANTOSO)",
+        ]
+        pdf_bytes = _make_pdf([
+            {"lines": p1, "color_banner": True},
+            {"lines": p2, "color_banner": True, "meterai_and_sig": True},
+        ])
+        ref = {
+            "nik": "3273011910990001",
+            "nama": "BUDI SANTOSO",
+            "tempat_lahir": "BANDUNG",
+            "tgl_lahir": "1999-10-19",
+            "pendidikan": "SLTA/SMA SEDERAJAT",
+            "perguruan_tinggi": "SMAN 1 BANDUNG",
+            "jenis_kebutuhan": "Umum",
+            "jabatan": "Pengadministrasi Perkantoran",
+            "penempatan": "Kementerian Hukum - Kantor Wilayah Jawa Barat",
+        }
+        res = inspector.analyze_bytes(pdf_bytes, "valid_sl.pdf", "surat_lamaran", "Umum", 8, ref)
+        self.assertTrue(res["ok"])
+        # Page 1 is completely clean -> target page MUST be 0 (so extension keeps Page 2 bottom framing!)
+        self.assertEqual(res.get("highlight_target_page"), 0, res.get("highlights"))
+        self.assertNotIn(1, res.get("highlight_alert_pages") or [])
+
+        hls = res.get("highlights") or []
+        cats = {h["category"] for h in hls}
+        for req_cat in ("tujuan_surat", "nik", "nama", "ttl", "lamaran_pendidikan", "lamaran_jabatan", "lamaran_penempatan", "pernyataan_point"):
+            self.assertIn(req_cat, cats, f"Missing {req_cat} in {cats}")
+
+    def test_extra_point_12_in_surat_pernyataan_highlighted_warn(self):
+        p1 = ["SURAT LAMARAN", "Yth. Menteri Hukum RI", "di Jakarta", "Nama : BUDI SANTOSO", "NIK : 3273011910990001"]
+        p2 = [
+            "SURAT PERNYATAAN",
+            *[f"{i}. Poin pernyataan {i} tidak pernah dipidana." for i in range(1, 12)],
+            "12. Poin tambahan yang dilarang.",
+        ]
+        pdf_bytes = _make_pdf([{"lines": p1, "color_banner": True}, {"lines": p2, "color_banner": True}])
+        res = inspector.analyze_bytes(pdf_bytes, "sl_extra12.pdf", "surat_lamaran", "Umum", 8)
+        pts = [h for h in (res.get("highlights") or []) if h["category"] == "pernyataan_point"]
+        p12 = [p for p in pts if "#12" in p["label"]]
+        self.assertTrue(p12, pts)
+        self.assertEqual(p12[0]["severity"], "WARN")
+        self.assertIn(2, res.get("highlight_alert_pages") or [])
+
+    def test_s1_transkrip_and_akreditasi_highlights_both_pages_and_keeps_page1_target(self):
+        p1 = [
+            "UNIVERSITAS NUSANTARA",
+            "TRANSKRIP AKADEMIK",
+            "Nama Mahasiswa : BUDI SANTOSO",
+            "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+            "Program Studi : Ilmu Hukum",
+            "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+            "Indeks Prestasi Kumulatif (IPK) : 3.52",
+            "Tanggal Lulus : 15 Agustus 2023",
+            "Dekan Fakultas Hukum",
+        ]
+        p2 = [
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+            "SERTIFIKAT AKREDITASI PROGRAM STUDI",
+            "2345/SK/BAN-PT/Akred/S/I/2015",
+            "Program Studi : Teknik Sipil",
+            "Peringkat : Baik Sekali",
+            "berlaku sejak tanggal 10 Januari 2015 sampai dengan 10 Januari 2020",
+        ]
+        pdf_bytes = _make_pdf([
+            {"lines": p1, "color_stamp": True},
+            {"lines": p2, "color_banner": True},
+        ])
+        ref = {
+            "nama": "BUDI SANTOSO",
+            "tempat_lahir": "BANDUNG",
+            "tgl_lahir": "1999-10-19",
+            "ipk": "3.52",
+            "prodi": "S-1 Ilmu Hukum",
+            "tgl_lulus": "2023-08-15",
+            "tahun_lulus": "2023",
+        }
+        res = inspector.analyze_bytes(pdf_bytes, "s1_hl.pdf", "transkrip", "Umum", 8, ref)
+        self.assertTrue(res["ok"])
+        # Transkrip always stays on Page 1 (target_page=0), with Page 2 listed in highlight_alert_pages!
+        self.assertEqual(res.get("highlight_target_page"), 0)
+        self.assertIn(2, res.get("highlight_alert_pages") or [])
+        cats = {h["category"] for h in (res.get("highlights") or [])}
+        for req_cat in ("judul", "nama", "ttl", "prodi", "ipk", "tgl_lulus", "cap_stempel", "akred_source", "akred_validity"):
+            self.assertIn(req_cat, cats, f"Missing {req_cat} in {cats}")
+
+    def test_ktp_image_returns_normalized_highlights_without_pdf_token(self):
+        img = np.full((420, 680, 3), 245, dtype=np.uint8)
+        lines = [
+            (40, 50, "PROVINSI JAWA BARAT"),
+            (40, 110, "NIK : 3273011910990001"),
+            (40, 165, "Nama : BUDI SANTOSO"),
+            (40, 220, "Tempat/Tgl Lahir : BANDUNG, 19-10-1999"),
+            (40, 275, "Kewarganegaraan : WNI"),
+        ]
+        for x, y, txt in lines:
+            cv2.putText(img, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 20, 20), 2)
+        ok, buf = cv2.imencode(".png", img)
+        self.assertTrue(ok)
+        res = inspector.analyze_bytes(
+            buf.tobytes(), "ktp.png", "ktp", "Umum", 8,
+            {"nik": "3273011910990001", "nama": "BUDI SANTOSO", "tempat_lahir": "BANDUNG", "tgl_lahir": "1999-10-19"},
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res.get("annotated_pdf_id"), "")
+        cats = {h["category"] for h in (res.get("highlights") or [])}
+        self.assertTrue({"nik", "nama", "ttl"}.issubset(cats), res.get("highlights"))
+
+    def test_disabilitas_and_oap_highlights(self):
+        dis_pdf = _make_pdf([{
+            "lines": [
+                "RSUD DR SOETOMO SURABAYA",
+                "SURAT KETERANGAN DOKTER",
+                "Nama : ANDI WIJAYA",
+                "Menerangkan pelamar merupakan penyandang disabilitas fisik sesuai UU No. 8 Tahun 2016",
+                "dan mampu bekerja secara mandiri tanpa alat bantu dan tanpa bantuan orang lain.",
+            ],
+            "color_banner": True,
+        }])
+        r_dis = inspector.analyze_bytes(dis_pdf, "disab.pdf", "disabilitas", "Disabilitas", 8)
+        dis_cats = {h["category"] for h in (r_dis.get("highlights") or [])}
+        self.assertTrue({"disab_issuer", "disab_type", "disab_mandiri"}.issubset(dis_cats), dis_cats)
+
+        oap_pdf = _make_pdf([
+            {
+                "lines": [
+                    "SURAT KETERANGAN ORANG ASLI PAPUA",
+                    "Kepala Kampung Jayapura menerangkan:",
+                    "Nama : YOHANES WENDA",
+                    "Nama Ayah : YAKOBUS WENDA",
+                    "memiliki garis keturunan ayah dan ibu suku asli Papua.",
+                ],
+                "color_banner": True,
+            },
+            {
+                "lines": [
+                    "DINAS KEPENDUDUKAN DAN PENCATATAN SIPIL",
+                    "KUTIPAN AKTA KELAHIRAN",
+                    "Nama : YOHANES WENDA",
+                    "Nama Ayah : YAKOBUS WENDA",
+                ],
+                "color_banner": True,
+            },
+        ])
+        r_oap = inspector.analyze_bytes(oap_pdf, "oap.pdf", "oap", "OAP", 8)
+        oap_cats = {h["category"] for h in (r_oap.get("highlights") or [])}
+        self.assertTrue({"oap_pejabat", "oap_lineage", "oap_akta"}.issubset(oap_cats), oap_cats)
+
+    def test_render_annotated_pdf_visual_accuracy_rotation_overrides_and_speed(self):
+        # Test normal (0°) and rotated (90°, 180°, 270°) PDFs: highlight pixels MUST land in expected visual rect!
+        for rot in (0, 90, 180, 270):
+            pdf = _make_pdf([{"lines": ["SURAT LAMARAN", "Yth. Kepala Badan Pusat Statistik", "Nama : TEST"]}], rotation=rot)
+            target_box = [0.10, 0.12, 0.70, 0.20]
+            hl = [{
+                "page": 0,
+                "bbox_norm": target_box,
+                "severity": "TMS",
+                "category": "tujuan_surat",
+                "label": "SALAH: BPS (2g)",
+                "text": "Yth. Kepala Badan Pusat Statistik",
+            }]
+            t0 = time.perf_counter()
+            out_bytes = render_annotated_pdf(pdf, hl)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertLess(elapsed_ms, 150.0, f"Render too slow for rot={rot}: {elapsed_ms:.1f}ms")
+
+            before = _render_page_rgb(pdf, 0)
+            after = _render_page_rgb(out_bytes, 0)
+            self.assertEqual(before.shape, after.shape)
+            h_px, w_px = after.shape[:2]
+            x0, y0, x1, y1 = int(target_box[0] * w_px), int(target_box[1] * h_px), int(target_box[2] * w_px), int(target_box[3] * h_px)
+            roi_after = after[y0:y1, x0:x1]
+            roi_before = before[y0:y1, x0:x1]
+            # Red highlight tint: R channel stays high while G/B channels drop relative to white background
+            diff = np.abs(roi_after.astype(np.int16) - roi_before.astype(np.int16)).mean()
+            self.assertGreater(diff, 8.0, f"Highlight did not land in target visual rect for rotation={rot} (diff={diff:.2f})")
+            red_bias = float((roi_after[:, :, 0].astype(np.int16) - roi_after[:, :, 2].astype(np.int16)).mean())
+            self.assertGreater(red_bias, 12.0, f"Expected red TMS tint for rotation={rot}, got red_bias={red_bias:.2f}")
+
+        # Verify override changes green -> red cleanly
+        pdf0 = _make_pdf([{"lines": ["TRANSKRIP NILAI", "Tanggal Lahir : 10 Januari 1990"]}])
+        hl_ms = [{"page": 0, "bbox_norm": [0.10, 0.12, 0.65, 0.20], "severity": "MS", "category": "ttl", "label": "OK TTL", "text": "1990-01-10"}]
+        out_ovr = render_annotated_pdf(pdf0, hl_ms, overrides=[{"category": "ttl", "severity": "TMS", "label": "USIA TMS (3n)"}])
+        rgb_ovr = _render_page_rgb(out_ovr, 0)
+        h_px, w_px = rgb_ovr.shape[:2]
+        roi = rgb_ovr[int(0.12 * h_px) : int(0.20 * h_px), int(0.10 * w_px) : int(0.65 * w_px)]
+        self.assertGreater(float((roi[:, :, 0].astype(np.int16) - roi[:, :, 1].astype(np.int16)).mean()), 12.0)
+
+    def test_fastapi_annotated_pdf_get_post_and_404(self):
+        pdf = _make_pdf([{"lines": ["SURAT LAMARAN", "Yth. Kepala Badan Pusat Statistik", "di Jakarta"], "color_banner": True}])
+        res = inspector.analyze_bytes(pdf, "api_hl.pdf", "surat_lamaran", "Umum", 8)
+        token = res.get("annotated_pdf_id")
+        self.assertTrue(token)
+
+        client = TestClient(app)
+        r_get = client.get(f"/annotated-pdf/{token}")
+        self.assertEqual(r_get.status_code, 200)
+        self.assertEqual(r_get.headers.get("content-type"), "application/pdf")
+        self.assertEqual(r_get.headers.get("cache-control"), "no-store")
+        self.assertTrue(r_get.content.startswith(b"%PDF-"))
+
+        r_post = client.post(f"/annotated-pdf/{token}", json={"overrides": [{"category": "tujuan_surat", "severity": "TMS", "label": "SALAH 2g"}]})
+        self.assertEqual(r_post.status_code, 200)
+        self.assertTrue(r_post.content.startswith(b"%PDF-"))
+
+        r_404 = client.get("/annotated-pdf/nonexistent_token_xyz")
+        self.assertEqual(r_404.status_code, 404)
+
+    def test_rotated_cropbox_pdf_word_extraction_and_render_alignment(self):
+        # C4: Verify BOTH _extract_pymupdf_word_entries AND render_annotated_pdf stay pixel-aligned
+        # on rotated PDFs WITH non-zero CropBox origin across 0/90/180/270!
+        for rot in (0, 90, 180, 270):
+            doc = pymupdf.open()
+            p = doc.new_page(width=600, height=850)
+            p.insert_text((200, 280), "Yth. Kepala Badan Pusat Statistik", fontsize=12, color=(0, 0, 0))
+            p.insert_text((200, 320), "Nama : BUDI SANTOSO", fontsize=11, color=(0, 0, 0))
+            p.set_cropbox(pymupdf.Rect(100, 150, 520, 750))
+            if rot:
+                p.set_rotation(rot)
+            # Check _extract_pymupdf_word_entries matches rendered visual pixels
+            dpi = 100
+            entries = inspector._extract_pymupdf_word_entries(p, dpi)
+            pix = p.get_pixmap(dpi=dpi)
+            word_entry = next(e for e in entries if "Badan" in e[1])
+            xs = [pt[0] / pix.width for pt in word_entry[0]]
+            ys = [pt[1] / pix.height for pt in word_entry[0]]
+            box_norm = [min(xs), min(ys), max(xs), max(ys)]
+            pdf_bytes = doc.tobytes()
+            doc.close()
+
+            hl = [{
+                "page": 0,
+                "bbox_norm": box_norm,
+                "severity": "TMS",
+                "category": "tujuan_surat",
+                "label": "SALAH 2g",
+                "text": "Badan",
+            }]
+            out_bytes = render_annotated_pdf(pdf_bytes, hl)
+            before = _render_page_rgb(pdf_bytes, 0, dpi=dpi)
+            after = _render_page_rgb(out_bytes, 0, dpi=dpi)
+            h_px, w_px = after.shape[:2]
+            x0, y0 = max(0, int(box_norm[0] * w_px)), max(0, int(box_norm[1] * h_px))
+            x1, y1 = min(w_px, int(box_norm[2] * w_px)), min(h_px, int(box_norm[3] * h_px))
+            roi_after = after[y0:y1, x0:x1]
+            roi_before = before[y0:y1, x0:x1]
+            # Must cover actual dark text pixels of "Badan" AND show red highlight tint!
+            self.assertLess(roi_before.min(), 120, f"Word bbox missed text pixels for crop+rot={rot}: {box_norm}")
+            red_bias = float((roi_after[:, :, 0].astype(np.int16) - roi_after[:, :, 2].astype(np.int16)).mean())
+            self.assertGreater(red_bias, 12.0, f"Render rect missed visual bbox for crop+rot={rot}: red_bias={red_bias:.2f}")
+
+    def test_meterai_cap_stempel_and_ttd_highlights_render_outline_only_without_fill(self):
+        pdf = _make_pdf([{"lines": ["Hormat saya,", "(BUDI SANTOSO)"]}])
+        box = [0.25, 0.40, 0.75, 0.65]
+        for category, warn_label, ms_label, tms_label in (
+            ("meterai", "CEK Meterai (2j)", "OK Meterai", "CEK Meterai (2j)"),
+            ("cap_stempel", "CEK Stempel (3g)", "OK Cap Stempel", "CEK Stempel (3g)"),
+            ("tanda_tangan", "CEK TTD Non-Hitam (2i)", "OK TTD Hitam", "CEK TTD (2h)"),
+        ):
+            for sev, label, expected_rgb_check in (
+                ("WARN", warn_label, lambda px: int(px[0]) > int(px[2]) + 40),   # orange/amber border
+                ("MS", ms_label, lambda px: int(px[1]) > int(px[0]) + 40),       # green border
+                ("TMS", tms_label, lambda px: int(px[0]) > int(px[1]) + 40 and int(px[0]) > int(px[2]) + 40),  # red border
+            ):
+                hl = [{
+                    "page": 0,
+                    "bbox_norm": box,
+                    "severity": sev,
+                    "category": category,
+                    "label": label,
+                    "text": category,
+                }]
+                out_bytes = render_annotated_pdf(pdf, hl)
+                before = _render_page_rgb(pdf, 0, dpi=100)
+                after = _render_page_rgb(out_bytes, 0, dpi=100)
+                h_px, w_px = after.shape[:2]
+                x0, y0 = int(box[0] * w_px), int(box[1] * h_px)
+                x1, y1 = int(box[2] * w_px), int(box[3] * h_px)
+
+                # Interior (shrunk well away from border stroke) MUST remain identical (no fill!)
+                margin = 14
+                interior_before = before[y0 + margin : y1 - margin, x0 + margin : x1 - margin]
+                interior_after = after[y0 + margin : y1 - margin, x0 + margin : x1 - margin]
+                interior_diff = float(np.abs(interior_after.astype(np.int16) - interior_before.astype(np.int16)).max())
+                self.assertEqual(interior_diff, 0.0, f"{category} ({sev}) should have NO fill inside box, max diff={interior_diff}")
+
+                # Border strip (bottom edge, away from top pill) MUST have colored stroke pixels
+                bottom_band = after[max(0, y1 - 8) : min(h_px, y1 + 8), x0 + margin : x1 - margin]
+                colored_px = [px for row in bottom_band for px in row if expected_rgb_check(px)]
+                self.assertGreater(len(colored_px), 20, f"{category} ({sev}) border stroke not rendered in expected color")
+
+    def test_banpt_pt_cert_highlights_actual_campus_line_and_date_line_not_agency_header(self):
+        p1 = [
+            "INSTITUT TEKNOLOGI SUMATERA",
+            "TRANSKRIP AKADEMIK",
+            "Nama Mahasiswa : BUDI SANTOSO",
+            "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+            "Program Studi : Teknik Informatika",
+            "Mata Kuliah : Algoritma SKS 4 Nilai A",
+            "Indeks Prestasi Kumulatif (IPK) : 3.52",
+            "Tanggal Lulus : 24 Juli 2024",
+            "Dekan Fakultas Teknologi Industri",
+        ]
+        p2 = [
+            "BAN-PT",
+            "SERTIFIKAT AKREDITASI",
+            "Badan Akreditasi Nasional Perguruan Tinggi",
+            "berdasarkan Keputusan BAN-PT No. 108/SK/BAN-PT/Akred/PT/II/2021, menyatakan bahwa",
+            "Institut Teknologi Sumatera, Kabupaten Lampung Selatan",
+            "memenuhi syarat peringkat",
+            "Akreditasi Baik",
+            "Sertifikat akreditasi perguruan tinggi ini berlaku",
+            "sejak tanggal 23 - Februari - 2021 sampai dengan 23 - Februari - 2026",
+        ]
+        pdf_bytes = _make_pdf([
+            {"lines": p1, "color_stamp": True},
+            {"lines": p2, "color_banner": True},
+        ])
+        ref = {
+            "nama": "BUDI SANTOSO",
+            "tempat_lahir": "BANDUNG",
+            "tgl_lahir": "1999-10-19",
+            "ipk": "3.52",
+            "prodi": "S-1 Teknik Informatika",
+            "perguruan_tinggi": "Institut Teknologi Sumatera",
+            "tgl_lulus": "2024-07-24",
+            "tahun_lulus": "2024",
+        }
+        res = inspector.analyze_bytes(pdf_bytes, "itera_hl.pdf", "transkrip", "Umum", 8, ref)
+        self.assertTrue(res["ok"])
+        p2_hls = [h for h in (res.get("highlights") or []) if h["page"] == 1]
+        pt_hl = next((h for h in p2_hls if h["category"] == "akred_pt"), None)
+        self.assertIsNotNone(pt_hl, p2_hls)
+        self.assertEqual(pt_hl["severity"], "MS")
+        self.assertIn("Institut Teknologi Sumatera", pt_hl["text"])
+        self.assertNotIn("Badan Akreditasi", pt_hl["text"])
+
+        dt_hl = next((h for h in p2_hls if h["category"] == "akred_validity"), None)
+        self.assertIsNotNone(dt_hl, p2_hls)
+        self.assertEqual(dt_hl["severity"], "MS")
+        self.assertIn("2021", dt_hl["text"])
+        self.assertIn("2026", dt_hl["text"])
+
+        # Mismatched campus highlights the actual campus line as WARN BEDA Kampus Akred (4a)
+        res_bad = inspector.analyze_bytes(
+            pdf_bytes, "itera_hl.pdf", "transkrip", "Umum", 8, {**ref, "perguruan_tinggi": "Universitas Lampung"}
+        )
+        p2_bad_pt = next((h for h in (res_bad.get("highlights") or []) if h["page"] == 1 and h["category"] == "akred_pt"), None)
+        self.assertIsNotNone(p2_bad_pt, res_bad.get("highlights"))
+        self.assertEqual(p2_bad_pt["severity"], "WARN")
+        self.assertIn("BEDA Kampus", p2_bad_pt["label"])
+        self.assertIn(2, res_bad.get("highlight_alert_pages") or [])
+
+    def test_ip_kumulatif_bilingual_split_highlights_ipk_ms(self):
+        from doc_highlighter import build_document_highlights
+
+        pages_info = [
+            {
+                "index": 0,
+                "bgr": np.full((600, 500, 3), 245, dtype=np.uint8),
+                "quality": {"bottom_stamp": True, "bottom_stamp_bbox": [0.6, 0.82, 0.85, 0.94]},
+                "ocr_entries": [
+                    ([[45, 260], [160, 260], [160, 280], [45, 280]], "IP Kumulatif", 0.99),
+                    ([[50, 286], [150, 286], [150, 302], [50, 302]], "nulbve GRA", 0.72),
+                    ([[210, 290], [260, 290], [260, 312], [210, 312]], ": 3.49", 1.00),
+                    ([[300, 290], [470, 290], [470, 312], [300, 312]], "Tanggal Lulus : 11 Agustus 2023", 0.98),
+                ],
+            }
+        ]
+        tr_text = "IP Kumulatif\nnulbve GRA\n: 3.49 Tanggal Lulus : 11 Agustus 2023"
+        from s1_transkrip import extract_ipk_enhanced
+
+        ipk_v = extract_ipk_enhanced(tr_text)
+        self.assertEqual(ipk_v, 3.49)
+        hls, _, _ = build_document_highlights(
+            doc_type="transkrip",
+            pages_info=pages_info,
+            page_texts=[tr_text],
+            findings=[],
+            identity={},
+            cross_check={"fields": {}},
+            checks={
+                "transkrip_pages": [0],
+                "akreditasi_pages": [],
+                "ipk_found": ipk_v,
+                "ipk_matches_ref": True,
+                "grad_date_found": "2023-08-11",
+                "bottom_stamp": True,
+            },
+        )
+        ipk_hl = next((h for h in hls if h["category"] == "ipk"), None)
+        self.assertIsNotNone(ipk_hl, hls)
+        self.assertEqual(ipk_hl["severity"], "MS")
+        self.assertEqual(ipk_hl["label"], "OK IPK 3.49")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1305 @@
+/**
+ * Pure JS deterministic rule engine for CPNS Kemenkum 2026.
+ * Mirrors Juknis Bab II (Batas Usia), Bab IV (Kriteria MS/TMS), Bab VI (Jabatan),
+ * and Template Penolakan TMS + KOMPULIR KUALDIK.
+ */
+
+window.VerdokRulesEngine = (function () {
+  const CUTOFF_DATE = { year: 2026, month: 11, day: 27 }; // 27 November 2026
+
+  function parseIsoDate(str) {
+    if (!str) return null;
+    const m = str.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+  }
+
+  function calcExactAgeOnCutoff(dobIso) {
+    const dob = parseIsoDate(dobIso);
+    if (!dob) return null;
+    let years = CUTOFF_DATE.year - dob.year;
+    let months = CUTOFF_DATE.month - dob.month;
+    let days = CUTOFF_DATE.day - dob.day;
+
+    if (days < 0) {
+      months -= 1;
+      // Days in previous month (October 2026 has 31 days)
+      const prevMonthDays = new Date(CUTOFF_DATE.year, CUTOFF_DATE.month - 1, 0).getDate();
+      days += prevMonthDays;
+    }
+    if (months < 0) {
+      years -= 1;
+      months += 12;
+    }
+    return { years, months, days };
+  }
+
+  function checkUsia(tglKtpIso, tglIjazahIso, jenjang, rules) {
+    const results = [];
+    const spec = rules.batas_usia[jenjang] || rules.batas_usia["S-1"];
+
+    // Trap #1 (Slide 9): Pelamar input manual Tgl Lahir Ijazah berbeda dengan KTP
+    if (tglKtpIso && tglIjazahIso && tglKtpIso !== tglIjazahIso) {
+      let ijazahAgeNote = "";
+      if (tglIjazahIso < spec.min_tgl_lahir || tglIjazahIso > spec.max_tgl_lahir) {
+        const ijAge = calcExactAgeOnCutoff(tglIjazahIso);
+        const ijLabel = ijAge ? `${ijAge.years} thn ${ijAge.months} bln ${ijAge.days} hr` : tglIjazahIso;
+        ijazahAgeNote = ` PERHATIAN: Tgl Lahir Ijazah (${tglIjazahIso} / ${ijLabel}) melampaui batas usia jenjang ${jenjang} (TMS)!`;
+      }
+      results.push({
+        severity: "WARN",
+        title: "PERBEDAAN Tgl Lahir KTP vs Ijazah!",
+        detail: `KTP: ${tglKtpIso} vs Ijazah (inputan SSCASN): ${tglIjazahIso}. Cek langsung pada scan e-KTP & Transkrip/Ijazah asli!${ijazahAgeNote}`,
+        tms_id: "",
+      });
+    }
+
+    const effectiveDob = tglKtpIso || tglIjazahIso;
+    if (!effectiveDob) {
+      return [
+        {
+          severity: "INFO",
+          title: "Tanggal Lahir Belum Diisi",
+          detail: "Isi Tgl Lahir KTP/Ijazah atau klik 'Baca dari Halaman SSCASN'.",
+          tms_id: "",
+        },
+      ];
+    }
+
+    const age = calcExactAgeOnCutoff(effectiveDob);
+    const ageLabel = age ? `${age.years} thn ${age.months} bln ${age.days} hr` : "-";
+
+    // Compare ISO date strings directly against official Juknis Bab II ranges
+    if (effectiveDob < spec.min_tgl_lahir) {
+      results.push({
+        severity: "TMS",
+        title: `USIA TMS (Terlalu Tua) — ${ageLabel} per 27 Nov 2026`,
+        detail: `Jenjang ${jenjang} maksimal ${spec.max_tahun} thn (lahir minimal ${spec.min_tgl_lahir}). PENTING: Alasan TMS usia diinput di field TRANSKRIP NILAI / DAFTAR NILAI!`,
+        tms_id: spec.tms_template_id,
+      });
+    } else if (effectiveDob > spec.max_tgl_lahir) {
+      results.push({
+        severity: "TMS",
+        title: `USIA TMS (Belum 18 Tahun) — ${ageLabel} per 27 Nov 2026`,
+        detail: `Minimal 18 thn per 27 Nov 2026 (lahir maksimal ${spec.max_tgl_lahir}). PENTING: Alasan TMS usia diinput di field TRANSKRIP NILAI / DAFTAR NILAI!`,
+        tms_id: spec.tms_template_id,
+      });
+    } else {
+      results.push({
+        severity: "MS",
+        title: `USIA MS — ${ageLabel} per 27 Nov 2026`,
+        detail: `Memenuhi syarat jenjang ${jenjang} (${spec.min_tahun}–${spec.max_tahun} thn). Abaikan jika sistem SSCASN menampilkan lebih beberapa hari karena tanggal melamar.`,
+        tms_id: "",
+      });
+    }
+
+    return results;
+  }
+
+  function normalizeProdi(str) {
+    return (str || "")
+      .toLowerCase()
+      .replace(/['’]/g, "")
+      .replace(/\bs1\b/g, "s-1")
+      .replace(/\bs2\b/g, "s-2")
+      .replace(/\bd3\b/g, "d-iii")
+      .replace(/\bd-3\b/g, "d-iii")
+      .replace(/\bd4\b/g, "d-iv")
+      .replace(/\bd-4\b/g, "d-iv")
+      .replace(/\bstrata\s*1\b/g, "s-1")
+      .replace(/\bstrata\s*2\b/g, "s-2")
+      .replace(/\bdiploma\s*iii\b/g, "d-iii")
+      .replace(/\bdiploma\s*iv\b/g, "d-iv")
+      .replace(/&/g, " dan ")
+      .replace(/\bsumber\s+daya\b/g, "sumberdaya")
+      .replace(/[().,/"-]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function stripJenjangPrefix(normStr) {
+    return normStr.replace(/^(s 1|s 2|d iii|d iv|slta)\s+/, "").trim();
+  }
+
+  function extractReqJenjang(p) {
+    const m = String(p || "")
+      .trim()
+      .match(/^(S-?1|S-?2|D-?III|D-?IV|D3|D4|SLTA)\b/i);
+    if (!m) return "";
+    return m[1]
+      .toUpperCase()
+      .replace(/^S1$/, "S-1")
+      .replace(/^S2$/, "S-2")
+      .replace(/^D3$/, "D-III")
+      .replace(/^D4$/, "D-IV")
+      .replace(/^DIII$/, "D-III")
+      .replace(/^DIV$/, "D-IV");
+  }
+
+  const NON_ALT_PAREN_RE = /^(?:cek\b|s\.?[a-z.]+|m\.?[a-z.]+|thp|kpi|mmsi|m\.?m\.?p?\.?t?\.?|[a-z]\.[a-z.]+)$/i;
+
+  function expandProdiMatchVariants(rawEntry, mode = "ms") {
+    let entry = String(rawEntry || "").replace(/\s+/g, " ").trim().replace(/[ ,;]+$/, "");
+    while (entry.endsWith("))") && (entry.match(/\)/g) || []).length > (entry.match(/\(/g) || []).length) {
+      entry = entry.slice(0, -1);
+    }
+    const body = entry.replace(/^(?:S-?[12]|D-?(?:III|IV|3|4)|SLTA)\s+/i, "").trim();
+    if (!body) return [];
+
+    const rawForms = [body];
+    const addUnique = (arr, val) => {
+      const cleaned = String(val || "").trim().replace(/^[ ,;/]+|[ ,;/]+$/g, "");
+      if (cleaned && !arr.includes(cleaned)) arr.push(cleaned);
+    };
+
+    // 1. Strip parenthetical notes/acronyms/degrees from official Excel labels
+    //    (e.g. '(THP)', '(MMSI)', '(M.M.)', '(S.E.)', '(cek kembali gelar)')
+    const parenContents = [];
+    body.replace(/\(([^()]+)\)/g, (_, inner) => {
+      parenContents.push(inner);
+      return "";
+    });
+    const noParen = body.replace(/\s*\([^()]*\)/g, "").trim();
+    addUnique(rawForms, noParen);
+    if (mode === "tms" || mode === "dibahas") {
+      for (const pc of parenContents) {
+        const pcClean = pc.trim().replace(/^[ ,;.]+|[ ,;.]+$/g, "");
+        if (
+          pcClean.length >= 5 &&
+          !pcClean.includes(".") &&
+          !NON_ALT_PAREN_RE.test(pcClean) &&
+          !/\b(?:cek|gelar|kembali)\b/i.test(pcClean)
+        ) {
+          addUnique(rawForms, pcClean);
+        }
+      }
+    }
+
+    // 2. Phrase-level slash alternatives (e.g. 'Hukum Keluarga Islam / Ahwal Syakhshiyah')
+    const expanded1 = [];
+    for (const f of rawForms) {
+      addUnique(expanded1, f);
+      if (/\s\/\s|\s\/|\/\s/.test(f)) {
+        for (const part of f.split(/\s*\/\s+/)) addUnique(expanded1, part);
+        for (const part of f.split(/\s+\/\s*/)) addUnique(expanded1, part);
+      }
+    }
+
+    // 3. Word-level slash alternatives (e.g. 'Teknik/Teknologi Industri Pertanian', 'Perairan/Perikanan')
+    const expanded2 = [];
+    for (const f of expanded1) {
+      addUnique(expanded2, f);
+      const m = f.match(/\b([A-Za-z]+)\/([A-Za-z]+)\b/);
+      if (m && m.index !== undefined) {
+        const pre = f.slice(0, m.index);
+        const post = f.slice(m.index + m[0].length);
+        addUnique(expanded2, `${pre}${m[1]}${post}`);
+        addUnique(expanded2, `${pre}${m[2]}${post}`);
+      }
+    }
+
+    // 4. Word-level 'atau' alternatives (e.g. 'Ilmu atau Sains Manajemen')
+    const expanded3 = [];
+    for (const f of expanded2) {
+      addUnique(expanded3, f);
+      const m = f.match(/\b([A-Za-z]+)\s+atau\s+([A-Za-z]+)\b/i);
+      if (m && m.index !== undefined) {
+        const pre = f.slice(0, m.index);
+        const post = f.slice(m.index + m[0].length);
+        addUnique(expanded3, `${pre}${m[1]}${post}`);
+        addUnique(expanded3, `${pre}${m[2]}${post}`);
+      }
+    }
+
+    // 5. TMS-specific Excel quirks (comma-appended school name, missing slash before Siyasah in R34/R41)
+    const expanded4 = [...expanded3];
+    if (mode === "tms") {
+      for (const f of expanded3) {
+        if (f.includes(",")) {
+          const head = f.split(",", 1)[0].trim();
+          if (head.split(/\s+/).filter(Boolean).length >= 2) {
+            addUnique(expanded4, head);
+          }
+        }
+        const mHtn = f.match(/^(Hukum Tata Negara)\s+(Siyasah\b.*)$/i);
+        if (mHtn) {
+          addUnique(expanded4, mHtn[1]);
+          addUnique(expanded4, mHtn[2]);
+        }
+      }
+    }
+
+    const variants = [];
+    for (const f of expanded4) {
+      const nb = stripJenjangPrefix(normalizeProdi(f));
+      if (!nb || /\bcek\s+kembali\b/.test(nb)) continue;
+      if (!variants.includes(nb)) variants.push(nb);
+    }
+    return variants;
+  }
+
+  function normalizeJabatanName(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/sistem\s+pemerintahan\s+berbasis\s+elektronik\s*\(\s*spbe\s*\)/g, "spbe")
+      .replace(/sistem\s+pemerintahan\s+berbasis\s+elektronik/g, "spbe")
+      .replace(/[().,/'"-]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function findJabatanRule(rules, jabatanName) {
+    if (!rules || !Array.isArray(rules.jabatan) || !jabatanName) return null;
+    const exact = rules.jabatan.find((j) => j.jabatan === jabatanName);
+    if (exact) return exact;
+    const target = normalizeJabatanName(jabatanName);
+    if (!target) return null;
+    return rules.jabatan.find((j) => normalizeJabatanName(j.jabatan) === target) || null;
+  }
+
+  function getS1JabatanList(rules) {
+    if (!rules || !Array.isArray(rules.jabatan)) return [];
+    return rules.jabatan.filter((j) =>
+      Array.isArray(j.prodi_ms) && j.prodi_ms.some((p) => /^s-?1\b/i.test(String(p || "").trim()))
+    );
+  }
+
+  function isS1Jabatan(rules, jabatanName) {
+    const jab = findJabatanRule(rules, jabatanName);
+    if (!jab) return false;
+    return Array.isArray(jab.prodi_ms) && jab.prodi_ms.some((p) => /^s-?1\b/i.test(String(p || "").trim()));
+  }
+
+  function inferJenjangFromProdi(pendidikan) {
+    const s = String(pendidikan || "").toUpperCase();
+    if (!s.trim()) return "";
+    if (/\bS-?2\b|MAGISTER/.test(s)) return "S-2";
+    if (/\bD-?IV\b|\bD4\b|DIPLOMA\s*IV/.test(s)) return "D-IV";
+    if (/\bD-?III\b|\bD3\b|DIPLOMA\s*III/.test(s)) return "D-III";
+    if (/\bSMA\b|\bSMK\b|\bSTM\b|\bSMU\b|\bMA\b|\bMAK\b|MADRASAH\s+ALIYAH|SEKOLAH\s+MENENGAH|\bPAKET\s*C\b|\bSLTA\b/.test(s)) return "SLTA";
+    if (/\bS-?1\b|SARJANA|STRATA\s*1/.test(s)) return "S-1";
+    return "";
+  }
+
+  function isHukumSynonymPair(prodiA, prodiB) {
+    const a = stripJenjangPrefix(normalizeProdi(prodiA || ""));
+    const b = stripJenjangPrefix(normalizeProdi(prodiB || ""));
+    if (!a || !b || a === b) return false;
+    return (a === "hukum" && b === "ilmu hukum") || (a === "ilmu hukum" && b === "hukum");
+  }
+
+  function isOfficialMsEquivalentPair(jabatanName, prodiA, prodiB, rules) {
+    if (!jabatanName || !prodiA || !prodiB || !rules) return false;
+    const jab = findJabatanRule(rules, jabatanName);
+    if (!jab) return false;
+
+    const bareA = stripJenjangPrefix(normalizeProdi(prodiA));
+    const bareB = stripJenjangPrefix(normalizeProdi(prodiB));
+    if (!bareA || !bareB || bareA === bareB) return false;
+
+    const jA = extractReqJenjang(prodiA) || inferJenjangFromProdi(prodiA);
+    const jB = extractReqJenjang(prodiB) || inferJenjangFromProdi(prodiB);
+    if (jA && jB && jA !== jB) return false;
+
+    // 1. Official S-1/S-2 Hukum <-> Ilmu Hukum synonym when BOTH are MS for this jabatan
+    if (isHukumSynonymPair(prodiA, prodiB)) {
+      const hasHukum = jab.prodi_ms.some((p) => {
+        const pj = extractReqJenjang(p);
+        if ((jA && pj && pj !== jA) || (jB && pj && pj !== jB)) return false;
+        return stripJenjangPrefix(normalizeProdi(p)) === "hukum";
+      });
+      const hasIlmuHukum = jab.prodi_ms.some((p) => {
+        const pj = extractReqJenjang(p);
+        if ((jA && pj && pj !== jA) || (jB && pj && pj !== jB)) return false;
+        return stripJenjangPrefix(normalizeProdi(p)) === "ilmu hukum";
+      });
+      if (hasHukum && hasIlmuHukum) return true;
+    }
+
+    // 2. Explicit KOMPULIR KUALDIK Col C <-> Col D ("Kualifikasi Pendidikan Diperbolehkan (MS)") mapping
+    const eqMap = jab.prodi_ms_equivalents;
+    if (!eqMap || typeof eqMap !== "object") return false;
+    for (const [colC, colDList] of Object.entries(eqMap)) {
+      if (!Array.isArray(colDList) || !colDList.length) continue;
+      const groupMembers = [colC, ...colDList];
+      const matchesMember = (bare, jIn, member) => {
+        const mj = extractReqJenjang(member);
+        if (jIn && mj && jIn !== mj) return false;
+        return expandProdiMatchVariants(member, "ms").includes(bare);
+      };
+      const aInGroup = groupMembers.some((m) => matchesMember(bareA, jA, m));
+      const bInGroup = groupMembers.some((m) => matchesMember(bareB, jB, m));
+      if (aInGroup && bInGroup) return true;
+    }
+
+    return false;
+  }
+
+  function isS1UmumApplicant({ formasi = "", jenjang = "", jabatan = "", prodi = "" } = {}, rules = null) {
+    const fNorm = String(formasi || "").trim().toLowerCase();
+    if (fNorm && fNorm !== "umum") {
+      return { ok: false, reason: `Formasi bukan Umum (${formasi}).` };
+    }
+    if (jabatan && rules && !isS1Jabatan(rules, jabatan)) {
+      return { ok: false, reason: `Jabatan "${jabatan}" bukan jabatan S-1.` };
+    }
+    const effJenjang = String(jenjang || "").trim().toUpperCase() || inferJenjangFromProdi(prodi);
+    if (effJenjang && effJenjang !== "S-1") {
+      return { ok: false, reason: `Jenjang pendidikan bukan S-1 (${effJenjang}).` };
+    }
+    return { ok: true, reason: "Memenuhi kriteria pelamar S-1 Formasi Umum." };
+  }
+
+  function checkProdi(jabatanName, prodiInput, jenjang, rules) {
+    if (!jabatanName) {
+      return {
+        severity: "INFO",
+        title: "Jabatan Belum Dipilih",
+        detail: "Pilih jabatan yang dilamar untuk mengecek kesesuaian kualifikasi pendidikan.",
+        tms_id: "",
+      };
+    }
+
+    const jab = findJabatanRule(rules, jabatanName);
+    if (!jab) {
+      return {
+        severity: "WARN",
+        title: "Jabatan Tidak Ditemukan di Referensi",
+        detail: "Cek Lampiran VI Juknis secara manual.",
+        tms_id: "",
+      };
+    }
+
+    // Special case: Pengadministrasi Perkantoran (SLTA/sederajat)
+    if (jab.jabatan.toLowerCase().includes("pengadministrasi perkantoran")) {
+      if (
+        !prodiInput ||
+        /\bsma\b|\bsmk\b|\bstm\b|\bsmu\b|\bma\b|\bmak\b|madrasah\s+aliyah|sekolah\s+menengah|\bpaket\s*c\b|\bslta\b|sederajat/i.test(
+          prodiInput
+        )
+      ) {
+        return {
+          severity: "MS",
+          title: "Kualifikasi SLTA / Sederajat Sesuai",
+          detail: "Jabatan Pengadministrasi Perkantoran menerima SMA, SMK, STM, MA, MAK, Paket C (pelamar berijazah S-1 juga boleh melamar memakai ijazah SLTA yang sah).",
+          tms_id: "",
+        };
+      }
+    }
+
+    if (!prodiInput || !prodiInput.trim()) {
+      return {
+        severity: "INFO",
+        title: "Program Studi Belum Diisi",
+        detail: `Ketik prodi pelamar (contoh: S-1 Hukum) untuk dicocokkan dengan ${jab.prodi_ms.length} prodi MS pada jabatan ini.`,
+        tms_id: "",
+      };
+    }
+
+    const withJenjang = prodiInput.match(/^(s-?[12]|d-?(iii|iv|3|4)|slta)/i)
+      ? prodiInput
+      : `${jenjang} ${prodiInput}`;
+    const normInput = normalizeProdi(withJenjang);
+    const normBare = stripJenjangPrefix(normInput);
+    const normBareNoParen = stripJenjangPrefix(
+      normalizeProdi(String(withJenjang || "").replace(/\s*\([^()]*\)/g, ""))
+    );
+    const effJenjang =
+      extractReqJenjang(prodiInput) ||
+      String(jenjang || "").trim().toUpperCase() ||
+      inferJenjangFromProdi(prodiInput);
+
+    // 1. Exact / normalized match in prodi_ms (ALWAYS prefer exact jenjang+prodi match before bare-name fallback
+    //    so mixed S-1/D-IV positions like Pranata Komputer & SPBE never match D-IV first for an S-1 applicant!
+    //    NEVER strip parens from prodiInput here so 'S-1 Hukum (Syariah)' can never falsely pass as 'S-1 Hukum'.)
+    const exactMsHit = jab.prodi_ms.find((p) => {
+      const reqJ = extractReqJenjang(p);
+      if (reqJ && effJenjang && reqJ !== effJenjang) return false;
+      if (normalizeProdi(p) === normInput) return true;
+      return normBare && expandProdiMatchVariants(p, "ms").includes(normBare);
+    });
+    if (exactMsHit) {
+      return {
+        severity: "MS",
+        title: `Prodi MS — Cocok dengan "${exactMsHit}"`,
+        detail: `Sesuai Pengumuman SEK.2-KP.02.01-326 / Kompulir Kualdik (MS) untuk jabatan ${jab.jabatan}.`,
+        tms_id: "",
+      };
+    }
+
+    // 2. Match in KOMPULIR KUALDIK Column F ("Kualifikasi Pendidikan Disepakati TMS")
+    const tmsList = Array.isArray(jab.prodi_tms) ? jab.prodi_tms : [];
+    const tmsHit = tmsList.find((p) => {
+      const reqJ = extractReqJenjang(p);
+      if (reqJ && effJenjang && reqJ !== effJenjang) return false;
+      const np = normalizeProdi(p);
+      if (np === normInput) return true;
+      const variants = expandProdiMatchVariants(p, "tms");
+      return (
+        (normBare && variants.includes(normBare)) ||
+        (normBareNoParen && variants.includes(normBareNoParen))
+      );
+    });
+    if (tmsHit) {
+      return {
+        severity: "TMS",
+        title: `Prodi Disepakati TMS (Kompulir Kualdik: "${tmsHit}")`,
+        detail: `"${prodiInput}" tercatat sebagai Kualifikasi Pendidikan Disepakati TMS pada sheet KOMPULIR KUALDIK untuk ${jab.jabatan}.`,
+        tms_id: "3l",
+        kompulir_status: "tms",
+      };
+    }
+
+    // 3. Match in KOMPULIR KUALDIK ("Kualifikasi Pendidikan yang Akan Dibahas")
+    //    Checked BEFORE bare-name jenjang mismatch (3m) so explicit Col E entries like
+    //    Pemeriksa Paten 'D-IV Teknik Tekstil' stay WARN PERLU KOMPULIR instead of premature TMS 3m.
+    const GENERIC_PRODI_TOKENS = new Set(["ilmu", "teknik", "pendidikan", "studi"]);
+    const dibahasPool = [
+      ...(Array.isArray(jab.prodi_dibahas) ? jab.prodi_dibahas : []),
+      ...(Array.isArray(jab.prodi_bpk_ref) ? jab.prodi_bpk_ref : []),
+    ];
+    const dibahasHit = dibahasPool.find((p) => {
+      const reqJ = extractReqJenjang(p);
+      if (reqJ && effJenjang && reqJ !== effJenjang) return false;
+      if (!normBare) return false;
+      const variants = expandProdiMatchVariants(p, "dibahas");
+      for (const vBare of variants) {
+        if (!vBare) continue;
+        if (vBare === normBare || (normBareNoParen && vBare === normBareNoParen)) return true;
+        if (normBare.length >= 4 && vBare.length >= 4) {
+          const inTokens = normBare.split(" ").filter(Boolean);
+          const pTokens = vBare.split(" ").filter(Boolean);
+          const inSet = new Set(inTokens);
+          const pSet = new Set(pTokens);
+          const inNonGeneric = inTokens.some((t) => !GENERIC_PRODI_TOKENS.has(t));
+          const pNonGeneric = pTokens.some((t) => !GENERIC_PRODI_TOKENS.has(t));
+          if (inNonGeneric && inTokens.every((t) => pSet.has(t))) return true;
+          if (pNonGeneric && pTokens.every((t) => inSet.has(t))) return true;
+        }
+      }
+      return false;
+    });
+    if (dibahasHit) {
+      return {
+        severity: "WARN",
+        title: `PERLU KOMPULIR — Masuk Daftar Dibahas ("${dibahasHit}")`,
+        detail: "Prodi ini tercatat di sheet KOMPULIR KUALDIK (akan dibahas tim). Cek kesepakatan terbaru di spreadsheet https://bit.ly/3VYmJm6 sebelum menetapkan MS/TMS!",
+        tms_id: "3l",
+        kompulir_status: "dibahas",
+      };
+    }
+
+    // 4. Bare-name match in prodi_ms with wrong jenjang (e.g. D-IV Hukum on S-1-only Analis Hukum -> TMS 3m)
+    const msHit = jab.prodi_ms.find((p) => {
+      const npBare = stripJenjangPrefix(normalizeProdi(p));
+      if (npBare === normBare) return true;
+      return normBare && expandProdiMatchVariants(p, "ms").includes(normBare);
+    });
+    if (msHit) {
+      const reqJenjang = extractReqJenjang(msHit);
+      if (reqJenjang && effJenjang && reqJenjang !== effJenjang) {
+        return {
+          severity: "TMS",
+          title: `Jenjang Tidak Sesuai (${effJenjang} vs syarat ${reqJenjang})`,
+          detail: `Prodi cocok (${msHit}), tetapi jenjang pendidikan berbeda.`,
+          tms_id: "3m",
+        };
+      }
+      return {
+        severity: "MS",
+        title: `Prodi MS — Cocok dengan "${msHit}"`,
+        detail: `Sesuai Pengumuman SEK.2-KP.02.01-326 / Kompulir Kualdik (MS) untuk jabatan ${jab.jabatan}.`,
+        tms_id: "",
+      };
+    }
+
+    return {
+      severity: "TMS",
+      title: `Prodi Tidak Cocok dengan Persyaratan Jabatan`,
+      detail: `"${prodiInput}" tidak ada dalam daftar prodi MS untuk ${jab.jabatan}. Jika serumpun/ragu, kompulir dulu ke sheet Kompulir Kualdik!`,
+      tms_id: "3l",
+    };
+  }
+
+  function checkIpk(ipkStr, jenjang) {
+    if (jenjang === "SLTA") {
+      return {
+        severity: "MS",
+        title: "IPK Tidak Berlaku (Jenjang SLTA/Sederajat)",
+        detail: "Pastikan mengunggah Daftar Nilai Kelulusan (halaman belakang Ijazah) atau Transkrip Nilai SLTA asli (termasuk yang hanya menampilkan nilai semester 1–6; bukan buku rapor).",
+        tms_id: "",
+      };
+    }
+    if (!ipkStr || !ipkStr.trim()) {
+      return {
+        severity: "INFO",
+        title: "IPK Belum Diisi",
+        detail: "Minimal IPK 2,75 (skala 4,00) untuk D-III/D-IV/S-1/S-2.",
+        tms_id: "",
+      };
+    }
+    const val = parseFloat(ipkStr.replace(",", "."));
+    if (Number.isNaN(val)) {
+      return { severity: "WARN", title: "Format IPK Tidak Valid", detail: "Masukkan angka (misal 3.25).", tms_id: "" };
+    }
+    if (val < 2.75) {
+      return {
+        severity: "TMS",
+        title: `IPK TMS (${val.toFixed(2)} < 2,75)`,
+        detail: "IPK pelamar kurang dari batas minimal 2,75 (skala 4,00).",
+        tms_id: "3j",
+      };
+    }
+    return {
+      severity: "MS",
+      title: `IPK MS (${val.toFixed(2)} ≥ 2,75)`,
+      detail: "Pastikan IPK pada SSCASN/PDDIKTI sama dengan Transkrip Nilai resmi yang diunggah.",
+      tms_id: "",
+    };
+  }
+
+  function checkCumLaudeDate(tglLulusIso, formasi) {
+    if (formasi !== "Cum Laude" || !tglLulusIso) return null;
+    if (tglLulusIso >= "2025-08-28") {
+      return {
+        severity: "WARN",
+        title: "Lulusan ≥ 28 Agt 2025 — Wajib Dokumen Kriteria Predikat PT!",
+        detail: "Sesuai Permendiktisaintek No. 39/2025, pelamar Cum Laude yang lulus mulai 28 Agustus 2025 WAJIB melampirkan dokumen kriteria predikat kelulusan yang ditetapkan PT.",
+        tms_id: "5b",
+      };
+    }
+    return {
+      severity: "MS",
+      title: "Lulusan Sebelum 28 Agt 2025 (Cum Laude)",
+      detail: "Cukup pastikan predikat 'Dengan Pujian (Cum Laude)' tercantum jelas di transkrip + Akreditasi PT & Prodi keduanya A/Unggul (terpisah dari transkrip).",
+      tms_id: "",
+    };
+  }
+
+  function evaluateTranskripAutoValid({
+    usiaChecks = [],
+    ktpData = null,
+    transkripData = null,
+    ktpRef = {},
+    sscasnIdentity = {},
+  } = {}) {
+    if (!transkripData || !transkripData.ok || transkripData.corrupt) {
+      return { allow: false, reason: "Dokumen Transkrip/Daftar Nilai gagal dibaca atau corrupt." };
+    }
+
+    const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
+    const usiaBlocker = usiaList.find((u) => u.severity === "TMS" || u.severity === "WARN");
+    if (usiaBlocker) {
+      return {
+        allow: false,
+        reason: `Usia/Tanggal Lahir belum bersih (${usiaBlocker.title || "cek manual"}).`,
+      };
+    }
+    if (!usiaList.some((u) => u.severity === "MS")) {
+      return { allow: false, reason: "Status usia belum terkonfirmasi MS." };
+    }
+
+    if (
+      ktpRef?.tgl_lahir &&
+      sscasnIdentity?.tgl_lahir_ijazah &&
+      ktpRef.tgl_lahir !== sscasnIdentity.tgl_lahir_ijazah
+    ) {
+      return {
+        allow: false,
+        reason: "Tanggal Lahir KTP berbeda dengan Tanggal Lahir Ijazah pada SSCASN.",
+      };
+    }
+
+    if (ktpData?.cross_check?.has_mismatch) {
+      return { allow: false, reason: "Identitas e-KTP berbeda dengan data SSCASN." };
+    }
+
+    const checks = transkripData.checks || {};
+    if (checks.legalisir_detected) {
+      return { allow: false, reason: "Terdeteksi indikasi legalisir / fotokopi." };
+    }
+    if (checks.lost_doc_exception) {
+      return {
+        allow: false,
+        reason: "Kondisi berkas hilang/rusak (legalisir + ket. kehilangan kepolisian + ket. pengganti sekolah) — wajib cek visual manual.",
+      };
+    }
+    if (!checks.title_ok) {
+      return { allow: false, reason: "Judul 'Transkrip Nilai / Daftar Nilai' belum terkonfirmasi." };
+    }
+    if (!checks.bottom_stamp) {
+      return { allow: false, reason: "Cap stempel bagian bawah belum terdeteksi." };
+    }
+
+    const findings = Array.isArray(transkripData.findings) ? transkripData.findings : [];
+    const findingBlocker = findings.find((f) => f.severity === "TMS" || f.severity === "WARN");
+    if (findingBlocker) {
+      return { allow: false, reason: findingBlocker.title || "Ada temuan TMS/WARN pada Transkrip." };
+    }
+
+    const trCc = transkripData.cross_check || {};
+    if (trCc.has_mismatch) {
+      return { allow: false, reason: "Identitas pada Transkrip berbeda dengan e-KTP." };
+    }
+
+    const hasRefIdentity = Boolean((ktpRef?.nama || "").trim() || (ktpRef?.tgl_lahir || "").trim());
+    if (hasRefIdentity) {
+      const namaSt = trCc.fields?.nama?.status || "";
+      const tglSt = trCc.fields?.tgl_lahir?.status || "";
+      if (namaSt !== "match" && tglSt !== "match") {
+        return {
+          allow: false,
+          reason: "Nama dan Tanggal Lahir di Transkrip tidak terbaca OCR — cek visual dulu.",
+        };
+      }
+    }
+
+    return {
+      allow: true,
+      reason: `Judul ${checks.title_matched || "Transkrip/Daftar Nilai"} + cap stempel bawah + identitas & usia bersih.`,
+    };
+  }
+
+  function evaluateS1TranskripAutoValid({
+    usiaChecks = [],
+    prodiCheck = null,
+    prodiOcrCheck = null,
+    ipkCheck = null,
+    ktpData = null,
+    transkripData = null,
+    ktpRef = {},
+    sscasnIdentity = {},
+  } = {}) {
+    if (!transkripData || !transkripData.ok || transkripData.corrupt) {
+      return { allow: false, reason: "Dokumen Transkrip + Akreditasi gagal dibaca atau corrupt." };
+    }
+
+    const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
+    const usiaBlocker = usiaList.find((u) => u.severity === "TMS" || u.severity === "WARN");
+    if (usiaBlocker) {
+      return {
+        allow: false,
+        reason: `Usia/Tanggal Lahir S-1 belum bersih (${usiaBlocker.title || "cek manual"}).`,
+      };
+    }
+    if (!usiaList.some((u) => u.severity === "MS")) {
+      return { allow: false, reason: "Status usia S-1 belum terkonfirmasi MS." };
+    }
+
+    if (
+      ktpRef?.tgl_lahir &&
+      sscasnIdentity?.tgl_lahir_ijazah &&
+      ktpRef.tgl_lahir !== sscasnIdentity.tgl_lahir_ijazah
+    ) {
+      return {
+        allow: false,
+        reason: "Tanggal Lahir KTP berbeda dengan Tanggal Lahir Ijazah pada SSCASN.",
+      };
+    }
+
+    if (ktpData?.cross_check?.has_mismatch) {
+      return { allow: false, reason: "Identitas e-KTP berbeda dengan data SSCASN." };
+    }
+
+    if (!prodiCheck || prodiCheck.severity !== "MS") {
+      return {
+        allow: false,
+        reason: `Kualifikasi Program Studi belum MS (${prodiCheck?.title || "cek manual/Kompulir"}).`,
+      };
+    }
+    if (prodiOcrCheck && (prodiOcrCheck.severity === "TMS" || prodiOcrCheck.severity === "WARN")) {
+      return {
+        allow: false,
+        reason: `Program Studi pada Transkrip belum MS (${prodiOcrCheck.title || "cek manual"}).`,
+      };
+    }
+
+    if (!ipkCheck || ipkCheck.severity !== "MS") {
+      return {
+        allow: false,
+        reason: `IPK SSCASN belum terkonfirmasi MS (${ipkCheck?.title || "minimal 2,75"}).`,
+      };
+    }
+
+    const checks = transkripData.checks || {};
+    if (checks.transkrip_missing) {
+      return { allow: false, reason: "Transkrip Nilai tidak terlampir — hanya bukti Akreditasi (TMS 2m)." };
+    }
+    if (checks.transkrip_color === false) {
+      return { allow: false, reason: "Halaman Transkrip terdeteksi hitam-putih/fotokopi (TMS 3d)." };
+    }
+    if (checks.legalisir_detected) {
+      return { allow: false, reason: "Terdeteksi indikasi legalisir / fotokopi pada Transkrip." };
+    }
+    if (checks.lost_doc_exception) {
+      return {
+        allow: false,
+        reason: "Kondisi berkas hilang/rusak (legalisir + ket. kehilangan kepolisian + ket. pengganti) — wajib cek visual manual.",
+      };
+    }
+    if (checks.is_ptln) {
+      return { allow: false, reason: "Lulusan PT Luar Negeri wajib cek manual penyetaraan ijazah, konversi IPK & akreditasi." };
+    }
+    if (!checks.title_ok) {
+      return { allow: false, reason: "Judul 'Transkrip Nilai / Transkrip Akademik' belum terkonfirmasi." };
+    }
+    if (!checks.bottom_stamp && !checks.transkrip_tte && !checks.cap_basah_exempt_pt) {
+      return { allow: false, reason: "Pengesahan (cap stempel / TTE) pada halaman Transkrip belum terdeteksi." };
+    }
+
+    const ocrIpk = typeof checks.ipk_found === "number" ? checks.ipk_found : transkripData.ipk_found;
+    if (typeof ocrIpk !== "number" || Number.isNaN(ocrIpk) || ocrIpk < 2.75) {
+      return { allow: false, reason: "IPK pada Transkrip belum terbaca atau kurang dari 2,75." };
+    }
+    if (checks.ipk_matches_ref === false) {
+      return { allow: false, reason: "Angka IPK di Transkrip berbeda dengan inputan SSCASN (cek 3k)." };
+    }
+    if (checks.prodi_matches_ref === false) {
+      return { allow: false, reason: "Program Studi di Transkrip berbeda dengan inputan SSCASN (cek visual)." };
+    }
+
+    // S-1 Formasi Umum accreditation checks (Juknis Bab IV No. 4 — 9 Des 2026: toleransi salah satu PT/Prodi & jeda; toleransi tahun sama dihapus)
+    if (!checks.akred_present) {
+      return { allow: false, reason: "Bukti Akreditasi PT / Prodi belum terdeteksi dalam PDF." };
+    }
+    if (!checks.akred_pt_ok && !checks.akred_prodi_ok) {
+      return { allow: false, reason: "Bukti Akreditasi Perguruan Tinggi (PT) maupun Program Studi belum terkonfirmasi." };
+    }
+    if (!checks.akred_source_ok) {
+      return { allow: false, reason: "Sumber resmi BAN-PT / Bianglala / LAM-PT / PDDIKTI / Kementerian belum terkonfirmasi." };
+    }
+    if (!["valid", "jeda"].includes(checks.akred_validity)) {
+      return {
+        allow: false,
+        reason:
+          checks.akred_validity === "same_year"
+            ? "Masa berlaku Akreditasi hanya sama tahun (tidak mencakup tanggal kelulusan — toleransi tahun sama dihapus pada Juknis 9 Des 2026)."
+            : "Masa berlaku Akreditasi terhadap tanggal kelulusan belum terkonfirmasi.",
+      };
+    }
+    if (checks.akred_pt_matches_ref === false) {
+      return {
+        allow: false,
+        reason: "Nama Perguruan Tinggi pada bukti Akreditasi berbeda dengan riwayat pendidikan SSCASN (cek visual 4a).",
+      };
+    }
+    if (checks.akred_pt_checked && checks.akred_pt_matches_ref !== true) {
+      return {
+        allow: false,
+        reason: "Nama Perguruan Tinggi pada bukti Akreditasi belum terkonfirmasi cocok dengan SSCASN (cek visual 4a).",
+      };
+    }
+    if (checks.akred_prodi_matches_ref === false) {
+      return {
+        allow: false,
+        reason: "Program Studi pada bukti Akreditasi berbeda dengan Prodi yang dilamar (cek visual 4d).",
+      };
+    }
+    if (checks.akred_prodi_ok && checks.akred_prodi_checked && checks.akred_prodi_matches_ref !== true) {
+      return {
+        allow: false,
+        reason: "Program Studi pada bukti Akreditasi belum terkonfirmasi cocok dengan Prodi yang dilamar (cek visual 4d).",
+      };
+    }
+
+    const findings = Array.isArray(transkripData.findings) ? transkripData.findings : [];
+    const findingBlocker = findings.find((f) => f.severity === "TMS" || f.severity === "WARN");
+    if (findingBlocker) {
+      return { allow: false, reason: findingBlocker.title || "Ada temuan TMS/WARN pada Transkrip/Akreditasi." };
+    }
+
+    const trCc = transkripData.cross_check || {};
+    if (trCc.has_mismatch) {
+      return { allow: false, reason: "Identitas pada Transkrip berbeda dengan e-KTP." };
+    }
+
+    const hasRefIdentity = Boolean((ktpRef?.nama || "").trim() || (ktpRef?.tgl_lahir || "").trim());
+    if (hasRefIdentity) {
+      const namaSt = trCc.fields?.nama?.status || "";
+      const tglSt = trCc.fields?.tgl_lahir?.status || "";
+      if (namaSt !== "match" && tglSt !== "match") {
+        return {
+          allow: false,
+          reason: "Nama dan Tanggal Lahir di Transkrip tidak terbaca OCR — cek visual dulu.",
+        };
+      }
+    }
+
+    const authLabel = checks.bottom_stamp
+      ? "cap stempel"
+      : checks.transkrip_tte
+      ? "TTE/QR"
+      : `toleransi tanpa cap basah (${checks.cap_basah_exempt_pt})`;
+    const akredScope =
+      checks.akred_pt_ok && checks.akred_prodi_ok
+        ? "PT+Prodi"
+        : checks.akred_pt_ok
+        ? "PT (toleransi salah satu)"
+        : "Prodi (toleransi salah satu)";
+    const akredValNote = checks.akred_validity === "jeda" ? "jeda sah" : "berlaku";
+    const akredLabel = `Akreditasi ${akredScope} (${akredValNote})`;
+    return {
+      allow: true,
+      reason: `Transkrip (${checks.title_matched || "OK"}, ${authLabel}, IPK ${ocrIpk.toFixed(2)}) + Prodi MS + ${akredLabel} + identitas & usia S-1 bersih.`,
+    };
+  }
+
+  function evaluateSuratLamaranAutoValid({
+    lamaranData = null,
+    ktpData = null,
+    ktpRef = {},
+  } = {}) {
+    if (!lamaranData || !lamaranData.ok || lamaranData.corrupt) {
+      return { allow: false, reason: "Dokumen Surat Lamaran gagal dibaca atau corrupt." };
+    }
+    if (lamaranData.doc_type && lamaranData.doc_type !== "surat_lamaran") {
+      return { allow: false, reason: "Jenis dokumen bukan Surat Lamaran & Pernyataan." };
+    }
+
+    const auth = lamaranData.surat_lamaran_auth || null;
+    if (!auth) {
+      return { allow: false, reason: "Hasil verifikasi meterai & tanda tangan tidak tersedia (restart OCR server)." };
+    }
+
+    const findings = Array.isArray(lamaranData.findings) ? lamaranData.findings : [];
+    const findingBlocker = findings.find((f) => f.severity === "TMS" || f.severity === "WARN");
+    if (findingBlocker) {
+      return { allow: false, reason: findingBlocker.title || "Ada temuan TMS/WARN pada Surat Lamaran." };
+    }
+
+    const lfCheck = lamaranData.checks?.lamaran_fields || null;
+    if (lfCheck?.has_issue) {
+      return {
+        allow: false,
+        reason: "Data formasi/pendidikan pada Surat Lamaran tidak sesuai SSCASN atau kosong (cek TMS 2f).",
+      };
+    }
+
+    const tujuanStatus = lamaranData.checks?.tujuan_status || "";
+    if (tujuanStatus && tujuanStatus !== "ms") {
+      return {
+        allow: false,
+        reason: "Tujuan surat / instansi pada Surat Lamaran tidak sesuai Kementerian Hukum (cek TMS 2g).",
+      };
+    }
+
+    const lmCc = lamaranData.cross_check || {};
+    if (lmCc.has_mismatch) {
+      return { allow: false, reason: "Identitas pada Surat Lamaran berbeda dengan e-KTP." };
+    }
+
+    if (ktpData?.cross_check?.has_mismatch) {
+      // Allow only if Surat Lamaran itself matched NIK & Tgl Lahir cleanly and KTP mismatch was strictly OCR nama;
+      // otherwise block fail-closed!
+      const ktpFields = ktpData.cross_check.fields || {};
+      const onlyNama =
+        ktpFields.nama?.status === "mismatch" &&
+        ktpFields.nik?.status !== "mismatch" &&
+        ktpFields.tgl_lahir?.status !== "mismatch" &&
+        lmCc.fields?.nama?.status === "match";
+      if (!onlyNama) {
+        return { allow: false, reason: "Identitas e-KTP berbeda dengan data SSCASN." };
+      }
+    }
+
+    const hasRefIdentity = Boolean(
+      (ktpRef?.nik || "").trim() || (ktpRef?.nama || "").trim() || (ktpRef?.tgl_lahir || "").trim()
+    );
+    if (hasRefIdentity) {
+      const nikSt = lmCc.fields?.nik?.status || "";
+      const namaSt = lmCc.fields?.nama?.status || "";
+      const tglSt = lmCc.fields?.tgl_lahir?.status || "";
+      if (nikSt !== "match" && namaSt !== "match" && tglSt !== "match") {
+        return {
+          allow: false,
+          reason: "Identitas di Surat Lamaran tidak terbaca OCR untuk dicocokkan dengan e-KTP.",
+        };
+      }
+    }
+
+    const meterai = auth.meterai || {};
+    const signature = auth.signature || {};
+
+    if (meterai.confidence !== "high") {
+      return { allow: false, reason: "Meterai tempel / e-Meterai Rp10.000 belum terkonfirmasi akurat." };
+    }
+    if (signature.ink_color === "non_black") {
+      return { allow: false, reason: "Indikasi tanda tangan bukan tinta hitam (TMS 2i)." };
+    }
+    if (signature.confidence !== "high" || !["black", "digital"].includes(signature.ink_color)) {
+      return { allow: false, reason: "Tanda tangan pelamar belum terkonfirmasi akurat." };
+    }
+    if (!auth.eligible_auto_valid) {
+      const firstReason = Array.isArray(auth.block_reasons) && auth.block_reasons[0];
+      return {
+        allow: false,
+        reason: firstReason || "Syarat lengkap Surat Lamaran belum seluruhnya terpenuhi.",
+      };
+    }
+
+    const meteraiLabel = meterai.kind === "e_meterai" ? "e-Meterai Rp10.000" : "Meterai Tempel Rp10.000";
+    const sigLabel = signature.kind === "tte" ? "TTE" : "TTD Basah (Tinta Hitam)";
+    const fieldsSuffix = lfCheck?.checked ? " + 5 data formasi/pendidikan" : "";
+    return {
+      allow: true,
+      reason: `${meteraiLabel} + ${sigLabel} + seluruh cek Surat Lamaran${fieldsSuffix} & identitas e-KTP bersih.`,
+    };
+  }
+
+  const TRANSKRIP_TMS_OPTION_MAP = {
+    "3f": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3s": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3t": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3d": "Dokumen tidak asli atau fotocopian",
+    "3j": "IPK/Nilai tidak memenuhi syarat minimum instansi",
+    "3l": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
+    "3m": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
+    "5a": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3n": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3o": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3p": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3e": "Transkrip tidak dibubuhi TTD/TTE pejabat yang berwenang",
+    "3g": "Transkrip Nilai tidak memenuhi persyaratan",
+    "4a": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak terlampir",
+    "4b": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
+    "4c": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
+    "4d": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
+    "4f": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
+    "5c": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
+    "2m": "Transkrip Nilai tidak terlampir/terunggah",
+  };
+
+  const TRANSKRIP_TMS_PRIORITY = [
+    "2m",
+    "3f",
+    "3s",
+    "3t",
+    "3d",
+    "3j",
+    "3l",
+    "3m",
+    "5a",
+    "3n",
+    "3o",
+    "3p",
+    "3e",
+    "3g",
+    "4a",
+    "4b",
+    "4c",
+    "4d",
+    "4f",
+    "5c",
+  ];
+
+  // Priority used on B&W/white-paper documents confirmed to have NO grayscale stamp & NO legalisir
+  // (e.g. unstamped SMA Daftar Nilai where missing the only colored stamp makes color_ratio=0%):
+  // promotes 3g ("Transkrip Nilai tidak memenuhi persyaratan") ahead of 3d ("Dokumen tidak asli atau fotocopian")
+  // while keeping structural/eligibility TMS (2m/3f/3s/3t/3j/3l/3m/5a/3n/3o/3p/3e) above 3g.
+  const TRANSKRIP_TMS_PRIORITY_UNSTAMPED = [
+    "2m",
+    "3f",
+    "3s",
+    "3t",
+    "3j",
+    "3l",
+    "3m",
+    "5a",
+    "3n",
+    "3o",
+    "3p",
+    "3e",
+    "3g",
+    "3d",
+    "4a",
+    "4b",
+    "4c",
+    "4d",
+    "4f",
+    "5c",
+  ];
+
+  const SURAT_LAMARAN_TMS_OPTION_MAP = {
+    "2d": "Surat pernyataan tidak sesuai format yang disyaratkan",
+    "2e": "Poin pada surat pernyataan ada yang dihapus / ditambah",
+    "2f": "Surat pernyataan tidak sesuai format yang disyaratkan",
+    "2g": "Surat pernyataan tidak sesuai format yang disyaratkan",
+    "2h": "Surat pernyataan tidak sesuai format yang disyaratkan",
+    "2i": "Surat pernyataan tidak sesuai format yang disyaratkan",
+    "2j": "Surat pernyataan tidak sesuai format yang disyaratkan",
+    "2k": "Penggunaan meterai berulang",
+    "2b": "Dokumen tidak terbaca atau blur",
+    "2a": "Surat pernyataan tidak terlampir/terunggah",
+  };
+
+  const SURAT_LAMARAN_TMS_PRIORITY = ["2e", "2k", "2b", "2a", "2d", "2f", "2g", "2h", "2i", "2j"];
+
+  function pickHighestPriorityTms(candidates, optionMap, priorityOrder) {
+    const valid = candidates.filter((c) => {
+      if (!c || String(c.severity || "").toUpperCase() !== "TMS") return false;
+      const id = String(c.tms_id || "").trim().toLowerCase();
+      return Boolean(id && optionMap[id]);
+    });
+    if (!valid.length) {
+      return { select: false, optionText: "", tmsId: "", reason: "" };
+    }
+    valid.sort((a, b) => {
+      const ia = priorityOrder.indexOf(String(a.tms_id || "").trim().toLowerCase());
+      const ib = priorityOrder.indexOf(String(b.tms_id || "").trim().toLowerCase());
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    });
+    const chosen = valid[0];
+    const tmsId = String(chosen.tms_id || "").trim().toLowerCase();
+    return {
+      select: true,
+      optionText: optionMap[tmsId],
+      tmsId,
+      reason: chosen.title || chosen.detail || `TMS [${tmsId}]`,
+    };
+  }
+
+  function evaluateTranskripAutoTmsReason({
+    usiaChecks = [],
+    transkripData = null,
+    prodiCheck = null,
+    ipkCheck = null,
+  } = {}) {
+    const candidates = [];
+    const checks = transkripData?.checks || {};
+    let preferMissingStampOverBw = false;
+
+    // Ignore corrupt/download-error PDF findings (Bahan Verdok Slide 7: cek koneksi dulu, jangan auto-TMS)
+    if (transkripData && transkripData.ok && !transkripData.corrupt && Array.isArray(transkripData.findings)) {
+      const hasLegalisirFlag =
+        Boolean(checks.legalisir_detected) ||
+        transkripData.findings.some(
+          (f) =>
+            String(f?.tms_id || "").trim().toLowerCase() === "3d" &&
+            /legalisir/i.test(String(f?.title || ""))
+        );
+      const allowMissingStamp3g =
+        !checks.bottom_stamp &&
+        !checks.transkrip_tte &&
+        !checks.cap_basah_exempt_pt &&
+        !checks.lost_doc_exception &&
+        !checks.transkrip_missing &&
+        !hasLegalisirFlag;
+
+      for (const f of transkripData.findings) {
+        if (!f) continue;
+        const id = String(f.tms_id || "").trim().toLowerCase();
+        const sev = String(f.severity || "").toUpperCase();
+        if (allowMissingStamp3g && id === "3g" && sev === "WARN") {
+          candidates.push({ ...f, severity: "TMS" });
+        } else {
+          candidates.push(f);
+        }
+      }
+
+      if (allowMissingStamp3g && checks.grayscale_bottom_stamp === false) {
+        preferMissingStampOverBw = true;
+      }
+    }
+
+    if (prodiCheck && prodiCheck.severity === "TMS") {
+      candidates.push(prodiCheck);
+    }
+    if (ipkCheck && ipkCheck.severity === "TMS") {
+      candidates.push(ipkCheck);
+    }
+
+    // Usia TMS is entered on the Transkrip field (Juknis Bab II), ONLY when KTP vs Ijazah DOB has no conflict WARN
+    const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
+    const hasDobConflictWarn = usiaList.some((u) => u && u.severity === "WARN");
+    if (!hasDobConflictWarn) {
+      for (const u of usiaList) {
+        if (u && u.severity === "TMS") {
+          candidates.push(u);
+        }
+      }
+    }
+
+    const priorityOrder = preferMissingStampOverBw
+      ? TRANSKRIP_TMS_PRIORITY_UNSTAMPED
+      : TRANSKRIP_TMS_PRIORITY;
+    return pickHighestPriorityTms(candidates, TRANSKRIP_TMS_OPTION_MAP, priorityOrder);
+  }
+
+  function evaluateSuratLamaranAutoTmsReason({ lamaranData = null } = {}) {
+    if (!lamaranData || !lamaranData.ok || lamaranData.corrupt) {
+      return { select: false, optionText: "", tmsId: "", reason: "" };
+    }
+    if (lamaranData.doc_type && lamaranData.doc_type !== "surat_lamaran") {
+      return { select: false, optionText: "", tmsId: "", reason: "" };
+    }
+    const findings = Array.isArray(lamaranData.findings) ? lamaranData.findings : [];
+    return pickHighestPriorityTms(findings, SURAT_LAMARAN_TMS_OPTION_MAP, SURAT_LAMARAN_TMS_PRIORITY);
+  }
+
+  function evaluateS1BiodataInstantTms({ usiaChecks = [], prodiCheck = null, ipkCheck = null } = {}) {
+    const hits = [];
+    const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
+
+    for (const u of usiaList) {
+      if (!u) continue;
+      const sev = String(u.severity || "").toUpperCase();
+      if (sev === "TMS") {
+        hits.push({
+          tmsId: String(u.tms_id || "3p").trim().toLowerCase(),
+          reason: u.title || "Usia S-1 TMS",
+        });
+      } else if (
+        sev === "WARN" &&
+        /melampaui\s+batas\s+usia/i.test(`${u.title || ""} ${u.detail || ""}`)
+      ) {
+        hits.push({
+          tmsId: "3p",
+          reason: u.title || "Konflik Tgl Lahir melampaui batas usia S-1 (TMS)",
+        });
+      }
+    }
+    if (ipkCheck && String(ipkCheck.severity || "").toUpperCase() === "TMS") {
+      hits.push({
+        tmsId: String(ipkCheck.tms_id || "3j").trim().toLowerCase(),
+        reason: ipkCheck.title || "IPK S-1 TMS (< 2,75)",
+      });
+    }
+    if (prodiCheck && String(prodiCheck.severity || "").toUpperCase() === "TMS") {
+      hits.push({
+        tmsId: String(prodiCheck.tms_id || "3l").trim().toLowerCase(),
+        reason: prodiCheck.title || "Prodi tidak sesuai jabatan",
+      });
+    }
+
+    return {
+      hit: hits.length > 0,
+      tmsId: hits[0]?.tmsId || "",
+      reasons: hits.map((h) => h.reason),
+    };
+  }
+
+  function extractTopLevelPdfDicts(raw) {
+    const dicts = [];
+    const len = raw.length;
+    let i = 0;
+    let depth = 0;
+    let start = -1;
+
+    while (i < len) {
+      const ch = raw.charCodeAt(i);
+      // Skip PDF comments (% ... \n)
+      if (ch === 37 /* % */) {
+        while (i < len && raw.charCodeAt(i) !== 10 && raw.charCodeAt(i) !== 13) i += 1;
+        continue;
+      }
+      // Skip literal strings (...) with backslash escapes and balanced parentheses
+      if (ch === 40 /* ( */ && depth > 0) {
+        let pDepth = 1;
+        i += 1;
+        while (i < len && pDepth > 0) {
+          const c = raw.charCodeAt(i);
+          if (c === 92 /* \ */) {
+            i += 2;
+            continue;
+          }
+          if (c === 40) pDepth += 1;
+          else if (c === 41) pDepth -= 1;
+          i += 1;
+        }
+        continue;
+      }
+      // Handle << (dict open) vs <...> (hex string)
+      if (ch === 60 /* < */) {
+        if (i + 1 < len && raw.charCodeAt(i + 1) === 60) {
+          if (depth === 0) start = i;
+          depth += 1;
+          i += 2;
+          continue;
+        }
+        if (depth > 0) {
+          i += 1;
+          while (i < len && raw.charCodeAt(i) !== 62 /* > */) i += 1;
+          i += 1;
+          continue;
+        }
+      }
+      if (ch === 62 /* > */ && i + 1 < len && raw.charCodeAt(i + 1) === 62) {
+        if (depth > 0) {
+          depth -= 1;
+          i += 2;
+          if (depth === 0 && start >= 0) {
+            dicts.push(raw.slice(start, i));
+            start = -1;
+          }
+          continue;
+        }
+      }
+      i += 1;
+    }
+    return dicts;
+  }
+
+  function parsePdfPageCountFromBytes(input) {
+    let bytes = null;
+    if (input instanceof Uint8Array) {
+      bytes = input;
+    } else if (ArrayBuffer.isView(input)) {
+      bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    } else if (input instanceof ArrayBuffer || Object.prototype.toString.call(input) === "[object ArrayBuffer]") {
+      bytes = new Uint8Array(input);
+    }
+    if (!bytes || bytes.length < 16) return null;
+
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+      parts.push(String.fromCharCode.apply(null, sub));
+    }
+    const raw = parts.join("");
+
+    if (raw.slice(0, 1024).indexOf("%PDF-") === -1) return null;
+    if (/\/ObjStm\b/.test(raw) || /\/Encrypt\b/.test(raw)) return null;
+    const xrefMatches = raw.match(/\bstartxref\b/g);
+    if (xrefMatches && xrefMatches.length > 1) return null;
+
+    const dicts = extractTopLevelPdfDicts(raw);
+    const rootCounts = [];
+    for (const dict of dicts) {
+      if (!/\/Type\s*\/Pages\b/.test(dict)) continue;
+      // Only consider root /Pages nodes (child /Pages nodes have /Parent)
+      if (/\/Parent\b/.test(dict)) continue;
+      // Reject indirect /Count references like "/Count 12 0 R"
+      const cm = dict.match(/\/Count\s+(\d+)\b(?!\s+\d+\s+R\b)/);
+      if (!cm) return null;
+      const n = parseInt(cm[1], 10);
+      if (!Number.isFinite(n) || n < 1) return null;
+      rootCounts.push(n);
+    }
+    // Fail-closed if 0 or >1 root /Pages nodes found (e.g. rewritten PDF with orphan /Pages)
+    return rootCounts.length === 1 ? rootCounts[0] : null;
+  }
+
+  return {
+    calcExactAgeOnCutoff,
+    checkUsia,
+    checkProdi,
+    checkIpk,
+    checkCumLaudeDate,
+    normalizeJabatanName,
+    findJabatanRule,
+    getS1JabatanList,
+    isS1Jabatan,
+    isS1UmumApplicant,
+    isHukumSynonymPair,
+    isOfficialMsEquivalentPair,
+    expandProdiMatchVariants,
+    evaluateTranskripAutoValid,
+    evaluateS1TranskripAutoValid,
+    evaluateSuratLamaranAutoValid,
+    evaluateTranskripAutoTmsReason,
+    evaluateSuratLamaranAutoTmsReason,
+    evaluateS1BiodataInstantTms,
+    parsePdfPageCountFromBytes,
+  };
+})();

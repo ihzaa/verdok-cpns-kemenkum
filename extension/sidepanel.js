@@ -1,0 +1,4631 @@
+/* Side Panel controller — Read-Only Co-Pilot (NEVER auto-submits SSCASN) */
+
+const OCR_SERVER = "http://127.0.0.1:8765";
+let RULES = null;
+let ACTIVE_TMS_GROUP = "ALL";
+let DETECTED_PAGE_DOCS = [];
+let CURRENT_SSCASN_IDENTITY = {
+  nik: "",
+  nama: "",
+  tempat_lahir: "",
+  tgl_lahir: "",
+  tempat_lahir_ijazah: "",
+  tgl_lahir_ijazah: "",
+};
+let CURRENT_APPLICANT_META = {
+  tgl_lulus: "",
+  tahun_lulus: "",
+  ipk: "",
+  prodi: "",
+  jabatan: "",
+  jenis_formasi: "",
+  lokasi_formasi: "",
+  perguruan_tinggi: "",
+};
+
+function cleanMetaField(val) {
+  const s = String(val || "").replace(/\s+/g, " ").trim();
+  if (!s || /^(-+|–+|—+|n\/?a|null|none|tidak\s+ada)$/i.test(s)) return "";
+  return s;
+}
+
+function buildSuratLamaranRef(baseRef = {}, explicitFormasi = "") {
+  const out = { ...baseRef };
+  const pendidikan = cleanMetaField($("inProdi")?.value || CURRENT_APPLICANT_META.prodi);
+  const perguruanTinggi = cleanMetaField(CURRENT_APPLICANT_META.perguruan_tinggi);
+  const jabatan = cleanMetaField($("inJabatan")?.value || CURRENT_APPLICANT_META.jabatan);
+  const penempatan = cleanMetaField(CURRENT_APPLICANT_META.lokasi_formasi);
+  const hasApplicantContext = Boolean(
+    CURRENT_SSCASN_IDENTITY.nik ||
+      CURRENT_APPLICANT_META.jenis_formasi ||
+      pendidikan ||
+      perguruanTinggi ||
+      jabatan ||
+      penempatan
+  );
+  const jenisKebutuhan = cleanMetaField(
+    explicitFormasi ||
+      CURRENT_APPLICANT_META.jenis_formasi ||
+      (hasApplicantContext ? $("inFormasi")?.value : "")
+  );
+  if (pendidikan) out.pendidikan = pendidikan;
+  if (perguruanTinggi) out.perguruan_tinggi = perguruanTinggi;
+  if (jenisKebutuhan) out.jenis_kebutuhan = jenisKebutuhan;
+  if (jabatan) out.jabatan = jabatan;
+  if (penempatan) out.penempatan = penempatan;
+  return out;
+}
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), 1800);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("Alasan TMS tersalin! Tinggal Ctrl+V");
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    showToast("Alasan TMS tersalin!");
+  }
+}
+
+function getTmsById(id) {
+  if (!RULES || !id) return null;
+  return RULES.tms_templates.find((t) => t.id === id) || null;
+}
+
+let lastOcrOnline = false;
+let lastOcrCheckAt = 0;
+
+async function checkOcrHealth(force = false) {
+  const badge = $("ocrBadge");
+  if (!force && lastOcrOnline && Date.now() - lastOcrCheckAt < 5000) {
+    return true;
+  }
+  try {
+    const resp = await fetch(`${OCR_SERVER}/health`, { signal: AbortSignal.timeout(1800) });
+    if (resp.ok) {
+      const info = await resp.json().catch(() => ({}));
+      lastOcrOnline = true;
+      lastOcrCheckAt = Date.now();
+      badge.textContent = info.warmed ? "OCR: Online ⚡" : "OCR: Online (Lokal)";
+      badge.className = "badge badge-online";
+      return true;
+    }
+  } catch {
+    // offline
+  }
+  lastOcrOnline = false;
+  lastOcrCheckAt = Date.now();
+  badge.textContent = "OCR: Offline";
+  badge.className = "badge badge-offline";
+  return false;
+}
+
+async function base64ToFile(base64, contentType, filename) {
+  const safeType = contentType || "application/octet-stream";
+  const resp = await fetch(`data:${safeType};base64,${base64}`);
+  const blob = await resp.blob();
+  return new File([blob], filename, { type: safeType });
+}
+
+async function fillTmsInPage(text) {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) return;
+    const resp = await chrome.tabs.sendMessage(tab.id, { type: "FILL_TMS_TEXTAREA", text });
+    if (resp?.ok) {
+      showToast("Alasan TMS diisikan ke kotak SSCASN (belum disubmit)!");
+    } else {
+      await copyText(text);
+    }
+  } catch {
+    await copyText(text);
+  }
+}
+
+async function tryAutoSelectTmsReason({ tabId, docKind, doc, evalTms, out, prepend = false }) {
+  const autoSelectTmsOn = $("chkAutoSelectTms") ? $("chkAutoSelectTms").checked : true;
+  if (!autoSelectTmsOn || !evalTms?.select || !evalTms.optionText) return null;
+  if (!tabId || doc?.mode !== "modal_button" || !doc.buttonText) return null;
+
+  const docLabel = docKind === "surat_lamaran" ? "Surat Lamaran" : "Transkrip/Daftar Nilai";
+  const addCard = (cardObj) => {
+    if (!out) return;
+    const el = renderFindingCard(cardObj);
+    if (prepend) out.prepend(el);
+    else out.appendChild(el);
+  };
+
+  try {
+    let resp;
+    try {
+      resp = await chrome.tabs.sendMessage(tabId, {
+        type: "SELECT_DOC_TMS_REASON",
+        docKind,
+        buttonText: doc.buttonText,
+        optionText: evalTms.optionText,
+      });
+    } catch {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+      resp = await chrome.tabs.sendMessage(tabId, {
+        type: "SELECT_DOC_TMS_REASON",
+        docKind,
+        buttonText: doc.buttonText,
+        optionText: evalTms.optionText,
+      });
+    }
+
+    if (resp?.ok) {
+      addCard({
+        severity: "INFO",
+        title: resp.alreadySelected
+          ? `✓ Alasan Tidak Valid ${docLabel} Sudah Terpilih`
+          : `📌 Alasan Tidak Valid ${docLabel} Otomatis Dipilih`,
+        detail: `Opsi: "${resp.selected || evalTms.optionText}" (${evalTms.reason}). Pesan/keterangan TMS tetap kamu isi sendiri.`,
+      });
+    } else if (resp && !resp.skipped && resp.reason) {
+      addCard({
+        severity: "INFO",
+        title: `Auto-Pilih Alasan Tidak Valid ${docLabel} Tidak Dijalankan`,
+        detail: `${resp.reason} — pilih manual di dropdown SSCASN.`,
+      });
+    }
+    return resp || null;
+  } catch {
+    return null;
+  }
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, sub);
+  }
+  return btoa(binary);
+}
+
+function buildHighlightOverrides({
+  docType = "",
+  usiaChecks = [],
+  prodiCheck = null,
+  prodiOcrCheck = null,
+  ipkCheck = null,
+  ocrData = null,
+} = {}) {
+  const overrides = [];
+  const seenCats = new Set();
+  const existingByCat = new Map();
+  for (const h of Array.isArray(ocrData?.highlights) ? ocrData.highlights : []) {
+    const cat = String(h?.category || h?.key || "").trim();
+    if (cat && !existingByCat.has(cat)) {
+      existingByCat.set(cat, String(h?.severity || "").toUpperCase());
+    }
+  }
+
+  const pushOverride = (category, severity, label, onlyIfChanged = false) => {
+    if (!category || seenCats.has(category)) return;
+    if (onlyIfChanged && existingByCat.get(category) === String(severity || "").toUpperCase()) {
+      return;
+    }
+    seenCats.add(category);
+    overrides.push({ category, severity, label });
+  };
+
+  const dt = String(docType || ocrData?.doc_type || "").toLowerCase();
+  const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
+  if (dt === "ktp" || dt === "transkrip" || dt === "transkrip_slta") {
+    const usiaTms = usiaList.find((u) => u && u.severity === "TMS");
+    const usiaWarn = usiaList.find((u) => u && u.severity === "WARN");
+    if (usiaTms) {
+      pushOverride("ttl", "TMS", "Usia TMS!");
+    } else if (usiaWarn) {
+      pushOverride("ttl", "WARN", "Cek Tgl Lahir!");
+    }
+  }
+
+  if (dt === "transkrip") {
+    if (prodiCheck?.severity === "TMS" || prodiOcrCheck?.severity === "TMS") {
+      pushOverride("prodi", "TMS", "Prodi TMS!");
+    } else if (prodiCheck?.severity === "WARN" || prodiOcrCheck?.severity === "WARN") {
+      pushOverride("prodi", "WARN", "Prodi Kompulir!");
+    } else if (prodiCheck?.severity === "MS" && ocrData?.checks?.prodi_matches_ref === true) {
+      // Only push MS override if backend had non-MS (e.g. Kompulir Col C <-> Col D MS reconciliation)
+      pushOverride("prodi", "MS", "OK Prodi", true);
+    }
+    if (prodiCheck?.severity === "MS" && ocrData?.checks?.akred_prodi_matches_ref === true) {
+      pushOverride("akred_scope", "MS", "OK Prodi Akred", true);
+    }
+    if (ipkCheck?.severity === "TMS") {
+      pushOverride("ipk", "TMS", "IPK TMS!");
+    }
+  }
+
+  // Sync post-reconciliation identity statuses (only when different from backend so clean docs hit rendered cache!)
+  const ccFields = ocrData?.cross_check?.fields || {};
+  if (ccFields.nik?.status === "mismatch") {
+    pushOverride("nik", "WARN", "Beda NIK!", true);
+  } else if (ccFields.nik?.status === "match") {
+    pushOverride("nik", "MS", "OK NIK", true);
+  }
+  if (ccFields.nama?.status === "mismatch") {
+    pushOverride("nama", "WARN", "Beda Nama!", true);
+  } else if (ccFields.nama?.status === "match") {
+    pushOverride("nama", "MS", "OK Nama", true);
+  }
+  if (ccFields.tgl_lahir?.status === "mismatch") {
+    pushOverride("ttl", "WARN", "Beda TTL!", true);
+  } else if (ccFields.tgl_lahir?.status === "match") {
+    pushOverride("ttl", "MS", "OK TTL", true);
+  }
+
+  return overrides;
+}
+
+function applyClientOverridesToHighlights(highlights, overrides) {
+  const list = Array.isArray(highlights) ? highlights : [];
+  const ovMap = new Map();
+  for (const ov of Array.isArray(overrides) ? overrides : []) {
+    const cat = String(ov?.category || ov?.key || "").trim();
+    if (cat) ovMap.set(cat, ov);
+  }
+  return list.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const cat = String(item.category || item.key || "").trim();
+    const ov = ovMap.get(cat);
+    if (!ov) return { ...item };
+    return {
+      ...item,
+      ...(ov.severity ? { severity: ov.severity } : {}),
+      ...(ov.label ? { label: ov.label } : {}),
+    };
+  });
+}
+
+function buildDocQuoteSummary(ocrData) {
+  if (!ocrData || typeof ocrData !== "object") return "";
+  const dt = String(ocrData.doc_type || "").toLowerCase();
+  const checks = ocrData.checks || {};
+  const id = ocrData.identity || {};
+  const parts = [];
+
+  const clip = (s, n = 44) => {
+    const clean = String(s || "").replace(/\s+/g, " ").trim();
+    if (!clean) return "";
+    return clean.length > n ? `${clean.slice(0, n - 1)}…` : clean;
+  };
+
+  if (dt === "surat_lamaran") {
+    if (checks.tujuan_text) parts.push(`Tujuan: "${clip(checks.tujuan_text, 48)}"`);
+    const pts = checks.pernyataan_points;
+    const ptsCount =
+      pts && typeof pts.butir_count === "number"
+        ? pts.butir_count
+        : pts && typeof pts.count === "number"
+        ? pts.count
+        : null;
+    if (ptsCount !== null) {
+      const extraTag =
+        Array.isArray(pts.extra_numbers) && pts.extra_numbers.length
+          ? ` (+#${pts.extra_numbers.join(",#")})`
+          : "";
+      parts.push(`Poin: ${ptsCount}/11${extraTag}`);
+    }
+  } else if (dt === "transkrip") {
+    if (typeof checks.ipk_found === "number") parts.push(`IPK: ${checks.ipk_found.toFixed(2)}`);
+    if (checks.prodi_found) parts.push(`Prodi: "${clip(checks.prodi_found, 30)}"`);
+    if (checks.akred_pt_found) parts.push(`Akred PT: "${clip(checks.akred_pt_found, 28)}"`);
+    if (checks.akred_prodi_found) parts.push(`Akred Prodi: "${clip(checks.akred_prodi_found, 28)}"`);
+    if (Array.isArray(checks.akred_grades) && checks.akred_grades.length) {
+      parts.push(`Peringkat: ${checks.akred_grades.slice(0, 2).join("/")}`);
+    }
+  } else if (dt === "transkrip_slta") {
+    if (checks.title_matched) parts.push(`Judul: "${clip(checks.title_matched, 28)}"`);
+    if (typeof checks.bottom_stamp === "boolean") parts.push(`Cap: ${checks.bottom_stamp ? "Ada" : "Tidak"}`);
+  } else if (dt === "ktp") {
+    if (id.nik) parts.push(`NIK: ${id.nik}`);
+    if (id.nama) parts.push(`Nama: "${clip(id.nama, 26)}"`);
+    if (id.tgl_lahir) parts.push(`TTL: ${id.tgl_lahir}`);
+  }
+
+  const hlList = Array.isArray(ocrData.highlights) ? ocrData.highlights : [];
+  if (hlList.length > 0) {
+    const alertCnt = hlList.filter((h) => h && (h.severity === "TMS" || h.severity === "WARN")).length;
+    parts.push(`🎨 ${hlList.length} arsir${alertCnt > 0 ? ` (${alertCnt} ⚠)` : ""}`);
+  }
+  return parts.join(" · ");
+}
+
+async function applyVisualHighlightsAsync({ tabId, jobs = [] } = {}) {
+  try {
+    const autoHighlightOn = $("chkAutoHighlightDocs") ? $("chkAutoHighlightDocs").checked : true;
+    if (!autoHighlightOn || !tabId || !Array.isArray(jobs) || jobs.length === 0) return;
+
+    const sendMsg = async (msg) => {
+      try {
+        return await chrome.tabs.sendMessage(tabId, msg);
+      } catch {
+        if (chrome.scripting?.executeScript) {
+          await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+          return await chrome.tabs.sendMessage(tabId, msg);
+        }
+        return null;
+      }
+    };
+
+    const tasks = jobs.map(async (job) => {
+      if (!job || !job.ocrData) return;
+      const overrides = Array.isArray(job.overrides) ? job.overrides : [];
+
+      if (job.kind === "ktp") {
+        const merged = applyClientOverridesToHighlights(job.ocrData.highlights, overrides);
+        if (!merged.length) return;
+        await sendMsg({
+          type: "APPLY_KTP_HIGHLIGHTS",
+          highlights: merged,
+          ktpImgUrl: job.ktpImgUrl || "",
+        });
+        return;
+      }
+
+      if (job.kind === "pdf") {
+        const token = job.ocrData.annotated_pdf_id;
+        const baseHl = Array.isArray(job.ocrData.highlights) ? job.ocrData.highlights : [];
+        if (!token || !baseHl.length) return;
+
+        const resp = await fetch(`${OCR_SERVER}/annotated-pdf/${encodeURIComponent(token)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ overrides }),
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!resp.ok) return;
+
+        const buf = await resp.arrayBuffer();
+        if (!buf || !buf.byteLength) return;
+        const annotatedBase64 = arrayBufferToBase64(buf);
+
+        // Backend h.page is 0-based (0 = Hal 1, 1 = Hal 2); convert to 1-based for PDF viewer fragments & pills
+        const mergedHl = applyClientOverridesToHighlights(baseHl, overrides);
+        const alertPagesSet = new Set();
+        let alertCount = 0;
+        for (const h of mergedHl) {
+          if (h && (h.severity === "TMS" || h.severity === "WARN")) {
+            alertCount += 1;
+            const pg1 = typeof h.page === "number" && Number.isFinite(h.page) ? h.page + 1 : 0;
+            if (pg1 >= 1) alertPagesSet.add(pg1);
+          }
+        }
+        if (alertPagesSet.size === 0 && overrides.length === 0 && Array.isArray(job.ocrData.highlight_alert_pages)) {
+          for (const p of job.ocrData.highlight_alert_pages) {
+            const pg1 = Number(p);
+            if (Number.isFinite(pg1) && pg1 >= 1) alertPagesSet.add(pg1);
+          }
+        }
+        const alertPages = Array.from(alertPagesSet).sort((a, b) => a - b);
+        const effDocType = job.ocrData.doc_type || job.docType || "";
+        let targetPage = Number(job.ocrData.highlight_target_page) || 0;
+        if (effDocType === "surat_lamaran") {
+          targetPage = alertPages.includes(1) ? 1 : 0;
+        }
+
+        await sendMsg({
+          type: "APPLY_PDF_HIGHLIGHTS",
+          buttonText: job.buttonText || "",
+          sourceUrl: job.sourceUrl || "",
+          docType: effDocType,
+          annotatedBase64,
+          targetPage,
+          alertPages,
+          highlightCount: mergedHl.length,
+          alertCount,
+        });
+      }
+    });
+
+    await Promise.allSettled(tasks);
+  } catch {
+    // Silent non-blocking fallback — never disrupts verification or auto flows
+  }
+}
+
+function splitFindingsForCard(findings) {
+  const list = Array.isArray(findings) ? findings : [];
+  const alertRank = { TMS: 0, WARN: 1, INFO: 2 };
+  const alertItems = [];
+  const msItems = [];
+
+  for (const f of list) {
+    const sev = String(f?.severity || "INFO").toUpperCase();
+    if (sev === "MS") {
+      msItems.push(f);
+    } else {
+      alertItems.push(f);
+    }
+  }
+
+  alertItems.sort((a, b) => {
+    const ra = alertRank[String(a?.severity || "INFO").toUpperCase()] ?? 3;
+    const rb = alertRank[String(b?.severity || "INFO").toUpperCase()] ?? 3;
+    return ra - rb;
+  });
+
+  return { alertItems, msItems };
+}
+
+function buildFindingList(items, listClass) {
+  const ul = document.createElement("ul");
+  ul.className = `finding-list ${listClass}`;
+  items.forEach((f) => {
+    const sev = String(f?.severity || "INFO").toUpperCase();
+    const li = document.createElement("li");
+    li.className = `finding-row sev-${sev}`;
+    if (f?.detail) li.title = f.detail;
+
+    const pill = document.createElement("span");
+    pill.className = `sev-pill sev-pill-${sev}`;
+    pill.textContent = sev;
+
+    const txt = document.createElement("span");
+    txt.className = "finding-text";
+    txt.textContent = f?.title || f?.detail || "";
+
+    li.appendChild(pill);
+    li.appendChild(txt);
+    ul.appendChild(li);
+  });
+  return ul;
+}
+
+function collectCardTmsIds(findings, preferredTmsId = "") {
+  const list = Array.isArray(findings) ? findings : [];
+  const ids = [];
+  const pushUnique = (rawId) => {
+    const id = String(rawId || "").trim();
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  for (const f of list) {
+    if (String(f?.severity || "").toUpperCase() === "TMS" && f?.tms_id) {
+      pushUnique(f.tms_id);
+    }
+  }
+  for (const f of list) {
+    if (String(f?.severity || "").toUpperCase() === "WARN" && f?.tms_id) {
+      pushUnique(f.tms_id);
+    }
+  }
+  const pref = String(preferredTmsId || "").trim();
+  if (pref) {
+    const idx = ids.findIndex((id) => id.toLowerCase() === pref.toLowerCase());
+    if (idx > 0) {
+      const [hit] = ids.splice(idx, 1);
+      ids.unshift(hit);
+    }
+  }
+  return ids;
+}
+
+function renderFindingCard(item) {
+  const div = document.createElement("div");
+  div.className = `result-item sev-${item.severity || "INFO"}`;
+
+  const title = document.createElement("div");
+  title.className = "result-title";
+  title.textContent = item.title;
+  div.appendChild(title);
+
+  if (Array.isArray(item.findings) && item.findings.length > 0) {
+    const { alertItems, msItems } = splitFindingsForCard(item.findings);
+    const groups = document.createElement("div");
+    groups.className = "result-groups";
+    if (alertItems.length > 0) {
+      groups.appendChild(buildFindingList(alertItems, "finding-list-alert"));
+    }
+    if (msItems.length > 0) {
+      groups.appendChild(buildFindingList(msItems, "finding-list-ms"));
+    }
+    div.appendChild(groups);
+  } else {
+    const detail = document.createElement("div");
+    detail.className = "result-detail";
+    detail.textContent = item.detail;
+    div.appendChild(detail);
+  }
+
+  if (item.quoteSummary) {
+    const q = document.createElement("div");
+    q.className = "finding-quote-strip";
+    q.textContent = item.quoteSummary;
+    div.appendChild(q);
+  }
+
+  const rawTmsIds =
+    Array.isArray(item.tms_ids) && item.tms_ids.length > 0
+      ? item.tms_ids
+      : item.tms_id
+      ? [item.tms_id]
+      : [];
+  const uniqueTmsIds = [];
+  for (const rawId of rawTmsIds) {
+    const id = String(rawId || "").trim();
+    if (id && !uniqueTmsIds.includes(id)) uniqueTmsIds.push(id);
+  }
+
+  uniqueTmsIds.forEach((tmsId, idx) => {
+    const tpl = getTmsById(tmsId);
+    if (!tpl) return;
+    const row = document.createElement("div");
+    row.style.display = "flex";
+    row.style.gap = "6px";
+    row.style.flexWrap = "wrap";
+    if (idx > 0) row.style.marginTop = "4px";
+
+    const btn = document.createElement("button");
+    btn.className = "btn-copy";
+    btn.textContent = `Salin TMS [${tpl.id}]`;
+    btn.title = tpl.alasan;
+    btn.addEventListener("click", () => copyText(tpl.alasan));
+    row.appendChild(btn);
+
+    const btnFill = document.createElement("button");
+    btnFill.className = "btn-copy";
+    btnFill.textContent = idx === 0 ? "Isi ke Kotak TMS" : `Isi [${tpl.id}] ke Kotak TMS`;
+    btnFill.title = "Isi ke kolom Keterangan Alasan TMS Umum (tidak auto-submit)";
+    btnFill.addEventListener("click", () => fillTmsInPage(tpl.alasan));
+    row.appendChild(btnFill);
+
+    div.appendChild(row);
+  });
+  return div;
+}
+
+function updateFormVisibility() {
+  const formasi = $("inFormasi").value;
+  $("wrapTglLulus").classList.toggle("hidden", formasi !== "Cum Laude");
+  $("wrapYoutube").classList.toggle("hidden", formasi !== "Disabilitas");
+}
+
+async function pushAgeGuardContextToTab(
+  tabId,
+  { applicantKey = "", jenjang = "", usiaChecks = [], ocrKtpDob = "", ocrTranskripDob = "" } = {}
+) {
+  try {
+    let targetTabId = tabId;
+    if (!targetTabId && chrome?.tabs?.query) {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id || !/\/detail(?:[/?#]|$)/i.test(tab.url || "")) return;
+      targetTabId = tab.id;
+    }
+    if (!targetTabId || !chrome?.tabs?.sendMessage) return;
+    const list = Array.isArray(usiaChecks) ? usiaChecks : [];
+    const hasUsiaTms = list.some((u) => u && u.severity === "TMS");
+    const hasOcrUsiaWarn = list.some(
+      (u) => u && u.severity === "WARN" && /melampaui\s+batas\s+usia/i.test(`${u.title || ""} ${u.detail || ""}`)
+    );
+    await chrome.tabs
+      .sendMessage(targetTabId, {
+        type: "SET_PAGE_AGE_GUARD_CONTEXT",
+        applicantKey,
+        jenjang,
+        hasUsiaTms,
+        hasOcrUsiaWarn,
+        ocrKtpDob,
+        ocrTranskripDob,
+      })
+      .catch(() => {});
+  } catch {
+    // ignore if tab unavailable
+  }
+}
+
+function runVerification() {
+  if (!RULES) return;
+  updateFormVisibility();
+
+  const formasi = $("inFormasi").value;
+  const jenjang = $("inJenjang").value;
+  const jabatan = $("inJabatan").value;
+  const prodi = $("inProdi").value;
+  const tglKtp = $("inTglKtp").value;
+  const tglIjazah = $("inTglIjazah").value;
+  const ipk = $("inIpk").value;
+  const tglLulus = $("inTglLulus").value;
+
+  const usiaChecks = window.VerdokRulesEngine.checkUsia(tglKtp, tglIjazah, jenjang, RULES);
+  const findings = [];
+  findings.push(...usiaChecks);
+  findings.push(window.VerdokRulesEngine.checkProdi(jabatan, prodi, jenjang, RULES));
+  findings.push(window.VerdokRulesEngine.checkIpk(ipk, jenjang));
+
+  void pushAgeGuardContextToTab(null, {
+    applicantKey: CURRENT_SSCASN_IDENTITY?.nik || "",
+    jenjang,
+    usiaChecks,
+  });
+
+  const cumCheck = window.VerdokRulesEngine.checkCumLaudeDate(tglLulus, formasi);
+  if (cumCheck) findings.push(cumCheck);
+
+  const container = $("verifResults");
+  container.innerHTML = "";
+  findings.forEach((f) => container.appendChild(renderFindingCard(f)));
+
+  // Render checklist
+  const list = $("formasiChecklist");
+  list.innerHTML = "";
+  const items = RULES.formasi_checklist[formasi] || RULES.formasi_checklist["Umum"];
+  items.forEach((txt) => {
+    const li = document.createElement("li");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    const span = document.createElement("span");
+    span.textContent = txt;
+    li.appendChild(cb);
+    li.appendChild(span);
+    list.appendChild(li);
+  });
+}
+
+async function refreshExcelStatus() {
+  try {
+    const resp = await fetch(`${OCR_SERVER}/pelamar/status`, { signal: AbortSignal.timeout(2500) });
+    if (!resp.ok) return;
+    const m = await resp.json();
+    if (m.loaded) {
+      $("excelCountBadge").textContent = `${m.umum} Umum • ${m.khusus} Khusus`;
+      $("excelMetaText").textContent = `Sumber: ${m.source_file} (${m.updated_at})`;
+    } else {
+      $("excelCountBadge").textContent = "Belum dimuat";
+    }
+  } catch {
+    // offline
+  }
+}
+
+async function notifyDashboardRefresh() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) return;
+    await chrome.tabs.sendMessage(tab.id, {
+      type: "REFRESH_DASHBOARD_BADGES",
+      hideKhusus: $("chkHideKhusus").checked,
+    });
+  } catch {
+    // tab may not be on SSCASN
+  }
+}
+
+async function triggerSyncStb() {
+  const btn = $("btnSyncStb");
+  btn.disabled = true;
+  $("excelMetaText").textContent = "Login SSO via kredensial STB & menarik Excel terbaru (10–30 dtk)...";
+  try {
+    const resp = await fetch(`${OCR_SERVER}/pelamar/sync-stb`, { method: "POST" });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.ok) {
+      showToast(`Berhasil muat ${data.meta.total} pelamar terbaru!`);
+      await refreshExcelStatus();
+      await notifyDashboardRefresh();
+    } else {
+      const msg = data.error || data.detail || `HTTP ${resp.status}`;
+      $("excelMetaText").textContent = `Gagal tarik STB: ${msg}`;
+    }
+  } catch (err) {
+    $("excelMetaText").textContent = `Local server belum jalan (${err.message}). Jalankan ./start.sh`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function triggerLoadLocal() {
+  const btn = $("btnLoadLocal");
+  btn.disabled = true;
+  $("excelMetaText").textContent = "Membaca file export-data_pelamar*.xlsx terbaru di Downloads...";
+  try {
+    const resp = await fetch(`${OCR_SERVER}/pelamar/load-latest-local`, { method: "POST" });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.ok) {
+      showToast(`Berhasil muat ${data.meta.total} pelamar!`);
+      await refreshExcelStatus();
+      await notifyDashboardRefresh();
+    } else {
+      const msg = data.error || data.detail || `HTTP ${resp.status}`;
+      $("excelMetaText").textContent = `Gagal: ${msg}`;
+    }
+  } catch (err) {
+    $("excelMetaText").textContent = `Local server belum jalan (${err.message}). Jalankan ./start.sh`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function triggerUploadExcel(file) {
+  $("excelMetaText").textContent = `Memproses "${file.name}"...`;
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const resp = await fetch(`${OCR_SERVER}/pelamar/upload-excel`, { method: "POST", body: fd });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.ok) {
+      showToast(`Berhasil muat ${data.meta.total} pelamar!`);
+      await refreshExcelStatus();
+      await notifyDashboardRefresh();
+    } else {
+      const msg = data.error || data.detail || `HTTP ${resp.status}`;
+      $("excelMetaText").textContent = `Gagal: ${msg}`;
+    }
+  } catch (err) {
+    $("excelMetaText").textContent = `Local server belum jalan (${err.message}). Jalankan ./start.sh`;
+  }
+}
+
+function mapJenisFormasi(raw) {
+  const up = (raw || "").toUpperCase();
+  if (up.includes("LULUSAN TERBAIK") || up.includes("CUM LAUDE")) return "Cum Laude";
+  if (up.includes("DISABILITAS")) return "Disabilitas";
+  if (up.includes("PAPUA") || up.includes("OAP")) return "OAP";
+  return "Umum";
+}
+
+function inferJenjang(pendidikan, jabatan = "") {
+  const s = (pendidikan || "").toUpperCase();
+  if (/\bS-?2\b|MAGISTER/.test(s)) return "S-2";
+  if (/\bD-?IV\b|\bD4\b|DIPLOMA\s*(?:IV|4)/.test(s)) return "D-IV";
+  if (/\bD-?III\b|\bD3\b|DIPLOMA\s*(?:III|3)/.test(s)) return "D-III";
+  if (
+    /\bSMA\b|\bSMK\b|\bSTM\b|\bSMU\b|\bMA\b|\bMAK\b|MADRASAH\s+ALIYAH|SEKOLAH\s+(?:MENENGAH|LANJUTAN)|\bPAKET\s*C\b|\bSLTA\b/.test(
+      s
+    )
+  ) {
+    return "SLTA";
+  }
+  const j = String(jabatan || "");
+  if (/pengadministrasi\s+perkantoran/i.test(j)) return "SLTA";
+  if (/pengolah\s+data\s+dan\s+informasi/i.test(j)) return "D-III";
+  return "S-1";
+}
+
+async function readFromActiveTab(prefetchedData = null) {
+  const statusEl = $("pageStatus");
+  statusEl.textContent = "Membaca halaman aktif...";
+  try {
+    let d = prefetchedData && Array.isArray(prefetchedData.docs) ? prefetchedData : null;
+    if (!d) {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) {
+        statusEl.textContent = "Tidak ada tab aktif.";
+        return;
+      }
+      let resp;
+      try {
+        resp = await chrome.tabs.sendMessage(tab.id, { type: "EXTRACT_SSCASN_DATA" });
+      } catch {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+        resp = await chrome.tabs.sendMessage(tab.id, { type: "EXTRACT_SSCASN_DATA" });
+      }
+
+      if (!resp?.ok) {
+        statusEl.textContent = `Gagal membaca halaman: ${resp?.error || "tidak diketahui"}`;
+        return;
+      }
+      d = resp.data;
+    }
+    CURRENT_SSCASN_IDENTITY = {
+      nik: d.nik || "",
+      nama: d.nama || "",
+      tempat_lahir: d.tempat_lahir_ktp || d.tempat_lahir_ijazah || "",
+      tgl_lahir: d.tgl_lahir_ktp || "",
+      tempat_lahir_ijazah: d.tempat_lahir_ijazah || "",
+      tgl_lahir_ijazah: d.tgl_lahir_ijazah || "",
+    };
+    const matchJabRule = (rawJab) => {
+      if (!rawJab || !RULES) return null;
+      if (window.VerdokRulesEngine?.findJabatanRule) {
+        return window.VerdokRulesEngine.findJabatanRule(RULES, rawJab);
+      }
+      return RULES.jabatan.find((j) => j.jabatan.toLowerCase() === String(rawJab).toLowerCase()) || null;
+    };
+
+    CURRENT_APPLICANT_META = {
+      tgl_lulus: d.tgl_ijazah_doc || "",
+      tahun_lulus: d.tahun_lulus || (d.tgl_ijazah_doc ? d.tgl_ijazah_doc.slice(0, 4) : ""),
+      ipk: d.ipk || "",
+      prodi: d.prodi || "",
+      jabatan: d.jabatan || "",
+      jenis_formasi: d.jenis_formasi || d.formasi || "",
+      lokasi_formasi: d.lokasi_formasi || "",
+      perguruan_tinggi: d.perguruan_tinggi || "",
+    };
+
+    $("inFormasi").value = d.formasi || "Umum";
+    $("inProdi").value = d.prodi || "";
+    $("inJenjang").value = d.prodi || d.jabatan ? inferJenjang(d.prodi, d.jabatan) : "S-1";
+    $("inJabatan").value = "";
+    if (d.jabatan && RULES) {
+      const matchedJab = matchJabRule(d.jabatan);
+      if (matchedJab) {
+        $("inJabatan").value = matchedJab.jabatan;
+        CURRENT_APPLICANT_META.jabatan = matchedJab.jabatan;
+      }
+    }
+    $("inTglLulus").value = d.tgl_ijazah_doc || "";
+    $("inTglKtp").value = d.tgl_lahir_ktp || "";
+    $("inTglIjazah").value = d.tgl_lahir_ijazah || "";
+    $("inIpk").value = d.ipk || "";
+    $("inYoutube").value = d.video_url || "";
+
+    // Enrich with Excel record if available
+    let enrichedNote = "";
+    if (d.nik || d.no_register) {
+      try {
+        const lk = await fetch(`${OCR_SERVER}/pelamar/lookup`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            niks: d.nik ? [d.nik] : [],
+            no_registers: d.no_register ? [d.no_register] : [],
+          }),
+          signal: AbortSignal.timeout(2000),
+        });
+        if (lk.ok) {
+          const lkData = await lk.json();
+          const rec = lkData.results?.[d.nik] || lkData.results?.[d.no_register];
+          if (rec) {
+            $("inFormasi").value = mapJenisFormasi(rec.jenis_formasi);
+            if (rec.jenis_formasi) {
+              CURRENT_APPLICANT_META.jenis_formasi = rec.jenis_formasi;
+            }
+            if (rec.lokasi_formasi) {
+              CURRENT_APPLICANT_META.lokasi_formasi = rec.lokasi_formasi;
+            }
+            if (rec.pendidikan || rec.jabatan) {
+              if (rec.pendidikan) {
+                $("inProdi").value = rec.pendidikan;
+                CURRENT_APPLICANT_META.prodi = rec.pendidikan;
+              }
+              $("inJenjang").value = inferJenjang(rec.pendidikan, rec.jabatan || d.jabatan);
+            }
+            if (rec.ipk) {
+              $("inIpk").value = rec.ipk;
+              CURRENT_APPLICANT_META.ipk = rec.ipk;
+            }
+            if (rec.tgl_lahir_ktp) $("inTglKtp").value = rec.tgl_lahir_ktp;
+            if (rec.tgl_lahir_ijazah) $("inTglIjazah").value = rec.tgl_lahir_ijazah;
+            if (rec.tgl_ijazah) {
+              $("inTglLulus").value = rec.tgl_ijazah;
+              CURRENT_APPLICANT_META.tgl_lulus = rec.tgl_ijazah;
+            }
+            if (rec.tahun_lulus) {
+              CURRENT_APPLICANT_META.tahun_lulus = String(rec.tahun_lulus);
+            } else if (rec.tgl_ijazah) {
+              CURRENT_APPLICANT_META.tahun_lulus = rec.tgl_ijazah.slice(0, 4);
+            }
+            if (rec.nik) CURRENT_SSCASN_IDENTITY.nik = rec.nik;
+            if (rec.nama_ktp) CURRENT_SSCASN_IDENTITY.nama = rec.nama_ktp;
+            if (rec.tempat_lahir_ktp && !CURRENT_SSCASN_IDENTITY.tempat_lahir) {
+              CURRENT_SSCASN_IDENTITY.tempat_lahir = rec.tempat_lahir_ktp;
+            }
+            if (rec.tempat_lahir_ijazah && !CURRENT_SSCASN_IDENTITY.tempat_lahir_ijazah) {
+              CURRENT_SSCASN_IDENTITY.tempat_lahir_ijazah = rec.tempat_lahir_ijazah;
+            }
+            if (rec.tgl_lahir_ktp) CURRENT_SSCASN_IDENTITY.tgl_lahir = rec.tgl_lahir_ktp;
+            if (rec.tgl_lahir_ijazah) CURRENT_SSCASN_IDENTITY.tgl_lahir_ijazah = rec.tgl_lahir_ijazah;
+            if (rec.link_disabilitas && rec.link_disabilitas !== "-") $("inYoutube").value = rec.link_disabilitas;
+            if (rec.jabatan && RULES) {
+              const matchedJab = matchJabRule(rec.jabatan);
+              if (matchedJab) {
+                $("inJabatan").value = matchedJab.jabatan;
+                CURRENT_APPLICANT_META.jabatan = matchedJab.jabatan;
+              }
+            }
+            enrichedNote = ` • Excel: ${rec.jenis_formasi}`;
+          }
+        }
+      } catch {
+        // ignore if server offline
+      }
+    }
+
+    if (!$("inJabatan").value && d.raw_snippet && RULES) {
+      const lower = d.raw_snippet.toLowerCase();
+      const matchedJab = RULES.jabatan.find((j) => {
+        const jl = j.jabatan.toLowerCase();
+        if (lower.includes(jl)) return true;
+        if (/spbe/i.test(jl) && /penata\s+kelola\s+informatika\s+spbe/i.test(lower)) return true;
+        return false;
+      });
+      if (matchedJab) {
+        $("inJabatan").value = matchedJab.jabatan;
+        CURRENT_APPLICANT_META.jabatan = matchedJab.jabatan;
+      }
+    }
+
+    DETECTED_PAGE_DOCS = d.docs || [];
+    renderDetectedPageDocs();
+
+    const meteraiNote = d.meterai_info ? ` • ${d.meterai_info}` : "";
+    statusEl.textContent = `Berhasil baca halaman (${d.nik ? "NIK " + d.nik : d.no_register ? "#" + d.no_register : "OK"}, ${DETECTED_PAGE_DOCS.length} dokumen${enrichedNote}${meteraiNote}).`;
+    runVerification();
+  } catch (err) {
+    statusEl.textContent = `Tidak bisa membaca tab ini (${err.message}). Kamu tetap bisa isi manual atau drop PDF di Tab 2.`;
+  }
+}
+
+function renderDetectedPageDocs() {
+  const sec = $("pageDocsSection");
+  const list = $("pageDocsList");
+  list.innerHTML = "";
+  if (!DETECTED_PAGE_DOCS.length) {
+    sec.classList.add("hidden");
+    return;
+  }
+  sec.classList.remove("hidden");
+  DETECTED_PAGE_DOCS.forEach((doc) => {
+    const row = document.createElement("div");
+    row.className = "doc-row";
+    const span = document.createElement("span");
+    span.textContent = `[${doc.kind.toUpperCase()}] ${doc.label}`;
+    span.title = doc.url;
+    const btn = document.createElement("button");
+    btn.className = "btn btn-secondary";
+    btn.textContent = "Scan OCR";
+    btn.addEventListener("click", () => scanPageDoc(doc));
+    row.appendChild(span);
+    row.appendChild(btn);
+    list.appendChild(row);
+  });
+}
+
+async function scanPageDoc(doc) {
+  if (doc.docType) {
+    $("ocrDocType").value =
+      doc.docType === "transkrip" && $("inJenjang").value === "SLTA" ? "transkrip_slta" : doc.docType;
+  }
+  $("ocrStatus").textContent =
+    doc.mode === "modal_button"
+      ? `Membuka preview "${doc.label}" di SSCASN & mengambil PDF...`
+      : `Mengambil "${doc.label}" dari tab aktif...`;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    let docUrl = doc.url;
+    if (doc.docType === "ktp") {
+      const expandResp = await chrome.tabs
+        .sendMessage(tab.id, { type: "EXPAND_KTP_SECTION", waitForImg: !docUrl })
+        .catch(() => null);
+      if (!docUrl && expandResp?.ktpImgUrl) docUrl = expandResp.ktpImgUrl;
+    }
+    const msg =
+      doc.mode === "modal_button"
+        ? { type: "OPEN_AND_FETCH_DOC_BUTTON", buttonText: doc.buttonText }
+        : { type: "FETCH_DOC_BLOB", url: docUrl };
+    const blobResp = await chrome.tabs.sendMessage(tab.id, msg);
+    if (!blobResp?.ok) throw new Error(blobResp?.error || "Gagal mengambil file dari tab");
+
+    const ext = blobResp.contentType.includes("pdf") ? "pdf" : blobResp.contentType.includes("jpeg") ? "jpg" : "png";
+    const file = await base64ToFile(blobResp.base64, blobResp.contentType, `sscasn_${doc.docType || "doc"}.${ext}`);
+    await sendFileToOcr(file, {
+      fromSscasnDoc: doc,
+      tabId: tab.id,
+      sourceUrl: blobResp.sourceUrl || docUrl || "",
+    });
+  } catch (err) {
+    $("ocrStatus").textContent = `Gagal ambil dokumen langsung (${err.message}). Unduh file lalu drop di kotak di atas.`;
+  }
+}
+
+async function sendFileToOcr(file, options = {}) {
+  const online = await checkOcrHealth();
+  if (!online) {
+    $("ocrStatus").textContent = "Local OCR Server belum jalan! Jalankan ./start.sh di folder verdok-copilot/ocr-server/";
+    return;
+  }
+
+  const docType = $("ocrDocType").value;
+  const formasi = $("inFormasi").value;
+  $("ocrLoader").classList.remove("hidden");
+  $("ocrLoaderText").textContent = `Sedang memindai OCR "${file.name}"...`;
+  $("ocrStatus").textContent = "";
+  $("ocrResults").innerHTML = "";
+
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("doc_type", docType);
+  fd.append("formasi", formasi);
+  const ref = {
+    nik: CURRENT_SSCASN_IDENTITY.nik || "",
+    nama: CURRENT_SSCASN_IDENTITY.nama || "",
+    tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
+    tgl_lahir: $("inTglKtp").value || CURRENT_SSCASN_IDENTITY.tgl_lahir || "",
+  };
+  if (docType === "transkrip" || docType === "transkrip_slta" || docType === "akreditasi" || docType === "auto") {
+    const ipkVal = ($("inIpk")?.value || CURRENT_APPLICANT_META.ipk || "").trim();
+    const prodiVal = ($("inProdi")?.value || CURRENT_APPLICANT_META.prodi || "").trim();
+    const perguruanTinggiVal = cleanMetaField(CURRENT_APPLICANT_META.perguruan_tinggi);
+    const tglLulusVal = ($("inTglLulus")?.value || CURRENT_APPLICANT_META.tgl_lulus || "").trim();
+    const tahunLulusVal = (CURRENT_APPLICANT_META.tahun_lulus || (tglLulusVal ? tglLulusVal.slice(0, 4) : "")).trim();
+    if (ipkVal && docType !== "transkrip_slta") ref.ipk = ipkVal;
+    if (prodiVal && docType !== "transkrip_slta") ref.prodi = prodiVal;
+    if (perguruanTinggiVal && docType !== "transkrip_slta") ref.perguruan_tinggi = perguruanTinggiVal;
+    if (tglLulusVal) ref.tgl_lulus = tglLulusVal;
+    if (tahunLulusVal) ref.tahun_lulus = tahunLulusVal;
+  }
+  if (docType === "surat_lamaran" || docType === "auto") {
+    Object.assign(ref, buildSuratLamaranRef(ref));
+  }
+  if (Object.values(ref).some(Boolean)) {
+    fd.append("reference_json", JSON.stringify(ref));
+  }
+
+  try {
+    const resp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
+    const data = await resp.json();
+    $("ocrStatus").textContent = `Selesai: ${file.name} (${data.page_count || 0} hal • jenis: ${data.doc_type || docType})`;
+
+    const out = $("ocrResults");
+    out.innerHTML = "";
+    (data.findings || []).forEach((f) => out.appendChild(renderFindingCard(f)));
+
+    // Guarded auto-toggle Valid for Surat Lamaran ONLY when scanned directly from SSCASN page (never local drop!)
+    const fromDoc = options?.fromSscasnDoc || null;
+    const autoValidLamaranOn = $("chkAutoValidLamaran") ? $("chkAutoValidLamaran").checked : true;
+    if (
+      autoValidLamaranOn &&
+      fromDoc?.mode === "modal_button" &&
+      fromDoc.docType === "surat_lamaran" &&
+      options?.tabId &&
+      data?.ok &&
+      window.VerdokRulesEngine?.evaluateSuratLamaranAutoValid
+    ) {
+      const evalLamaran = window.VerdokRulesEngine.evaluateSuratLamaranAutoValid({
+        lamaranData: data,
+        ktpData: null,
+        ktpRef: ref,
+      });
+      if (evalLamaran.allow) {
+        try {
+          const toggleResp = await chrome.tabs.sendMessage(options.tabId, {
+            type: "SET_SURAT_LAMARAN_VALID",
+            buttonText: fromDoc.buttonText,
+          });
+          if (toggleResp?.ok) {
+            out.prepend(
+              renderFindingCard({
+                severity: "MS",
+                title: toggleResp.alreadyValid
+                  ? "✓ Surat Lamaran Sudah Berstatus Valid"
+                  : "✅ Surat Lamaran Otomatis Dicentang Valid",
+                detail: `${evalLamaran.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
+              })
+            );
+          }
+        } catch {
+          // ignore if tab navigated away
+        }
+      }
+    }
+
+    // Guarded auto-select Alasan Tidak Valid dropdown ONLY when scanned directly from SSCASN page & clearly TMS
+    if (fromDoc?.mode === "modal_button" && options?.tabId && data?.ok) {
+      if (
+        fromDoc.docType === "transkrip" &&
+        window.VerdokRulesEngine?.evaluateTranskripAutoTmsReason
+      ) {
+        const evalTms = window.VerdokRulesEngine.evaluateTranskripAutoTmsReason({
+          transkripData: data,
+        });
+        await tryAutoSelectTmsReason({
+          tabId: options.tabId,
+          docKind: "transkrip",
+          doc: fromDoc,
+          evalTms,
+          out,
+          prepend: true,
+        });
+      } else if (
+        fromDoc.docType === "surat_lamaran" &&
+        window.VerdokRulesEngine?.evaluateSuratLamaranAutoTmsReason
+      ) {
+        const evalTms = window.VerdokRulesEngine.evaluateSuratLamaranAutoTmsReason({
+          lamaranData: data,
+        });
+        await tryAutoSelectTmsReason({
+          tabId: options.tabId,
+          docKind: "surat_lamaran",
+          doc: fromDoc,
+          evalTms,
+          out,
+          prepend: true,
+        });
+      }
+    }
+
+    // Cross-check dates found in OCR with KTP date in Tab 1
+    if (data.dates_found?.length) {
+      out.appendChild(
+        renderFindingCard({
+          severity: "INFO",
+          title: `Tanggal Terbaca di Dokumen (${data.dates_found.length})`,
+          detail: data.dates_found.join(", "),
+        })
+      );
+    }
+
+    if (data.text_preview) {
+      const pre = document.createElement("div");
+      pre.className = "ocr-preview";
+      pre.textContent = data.text_preview;
+      out.appendChild(pre);
+    }
+
+    // Non-blocking visual highlight for Tab 2 SSCASN document scans (never fires on local drag-drop)
+    if (fromDoc && options?.tabId && data?.ok) {
+      const hlJob =
+        fromDoc.docType === "ktp" || data.doc_type === "ktp"
+          ? { kind: "ktp", ktpImgUrl: options.sourceUrl || fromDoc.url || "", ocrData: data, overrides: [] }
+          : {
+              kind: "pdf",
+              buttonText: fromDoc.buttonText || "",
+              sourceUrl: options.sourceUrl || "",
+              docType: data.doc_type || fromDoc.docType || docType,
+              ocrData: data,
+              overrides: [],
+            };
+      void applyVisualHighlightsAsync({ tabId: options.tabId, jobs: [hlJob] });
+    }
+  } catch (err) {
+    $("ocrStatus").textContent = `Error menghubungi OCR server: ${err.message}`;
+  } finally {
+    $("ocrLoader").classList.add("hidden");
+  }
+}
+
+async function checkYoutubeLink() {
+  const url = $("inYoutube").value.trim();
+  const out = $("ytResult");
+  out.innerHTML = "";
+  if (!url) {
+    out.appendChild(renderFindingCard({ severity: "TMS", title: "Link Kosong", detail: "Pelamar Disabilitas wajib mencantumkan link YouTube.", tms_id: "7a" }));
+    return;
+  }
+  const online = await checkOcrHealth();
+  if (!online) {
+    // Fallback client-side check
+    const isYt = /youtube\.com|youtu\.be/i.test(url);
+    out.appendChild(
+      renderFindingCard({
+        severity: isYt ? "INFO" : "TMS",
+        title: isYt ? "Format URL YouTube Valid (Nyalakan OCR server untuk cek status publik)" : "Bukan Tautan YouTube!",
+        detail: isYt ? "Klik langsung link di SSCASN untuk memastikan tidak private." : "Tautan wajib menggunakan YouTube (bukan Google Drive).",
+        tms_id: isYt ? "" : "7b",
+      })
+    );
+    return;
+  }
+  try {
+    const resp = await fetch(`${OCR_SERVER}/check-youtube`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    const data = await resp.json();
+    out.appendChild(
+      renderFindingCard({
+        severity: data.status || "INFO",
+        title: data.ok ? "Video YouTube Publik & Valid" : "Masalah Tautan Video YouTube",
+        detail: data.detail,
+        tms_id: data.tms_id || "",
+      })
+    );
+  } catch (err) {
+    out.appendChild(renderFindingCard({ severity: "WARN", title: "Gagal Cek YouTube", detail: err.message }));
+  }
+}
+
+function renderTmsTemplates() {
+  if (!RULES) return;
+  const q = ($("tmsSearch").value || "").toLowerCase().trim();
+  const list = $("tmsList");
+  list.innerHTML = "";
+
+  const filtered = RULES.tms_templates.filter((t) => {
+    if (ACTIVE_TMS_GROUP !== "ALL" && t.group !== ACTIVE_TMS_GROUP) return false;
+    if (!q) return true;
+    return (
+      t.id.toLowerCase().includes(q) ||
+      t.dokumen.toLowerCase().includes(q) ||
+      t.alasan.toLowerCase().includes(q)
+    );
+  });
+
+  filtered.forEach((t) => {
+    const card = document.createElement("div");
+    card.className = "tms-card";
+    card.title = "Klik untuk menyalin alasan TMS ini";
+    card.innerHTML = `<div class="tms-meta">[${t.id}] ${t.dokumen}</div><div class="tms-text">${t.alasan}</div>`;
+    card.addEventListener("click", () => copyText(t.alasan));
+    list.appendChild(card);
+  });
+}
+
+function initTmsChips() {
+  const groups = [
+    { id: "ALL", label: "Semua" },
+    { id: "2", label: "Surat Lamaran" },
+    { id: "3", label: "Transkrip & Usia" },
+    { id: "4", label: "Akreditasi" },
+    { id: "5", label: "Cum Laude" },
+    { id: "6", label: "Suket Disab" },
+    { id: "7", label: "Video Disab" },
+    { id: "8", label: "OAP" },
+  ];
+  const row = $("tmsCategories");
+  row.innerHTML = "";
+  groups.forEach((g) => {
+    const btn = document.createElement("button");
+    btn.className = `chip ${g.id === "ALL" ? "active" : ""}`;
+    btn.textContent = g.label;
+    btn.addEventListener("click", () => {
+      ACTIVE_TMS_GROUP = g.id;
+      row.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+      btn.classList.add("active");
+      renderTmsTemplates();
+    });
+    row.appendChild(btn);
+  });
+}
+
+async function init() {
+  const resp = await fetch(chrome.runtime.getURL("rules_2026.json"));
+  RULES = await resp.json();
+
+  // Populate Jabatan dropdown
+  const jabSelect = $("inJabatan");
+  jabSelect.innerHTML = `<option value="">-- Pilih Jabatan (15 Formasi) --</option>`;
+  RULES.jabatan.forEach((j) => {
+    const opt = document.createElement("option");
+    opt.value = j.jabatan;
+    opt.textContent = j.jabatan;
+    jabSelect.appendChild(opt);
+  });
+
+  // Tab navigation
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+      document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
+      btn.classList.add("active");
+      $(`tab-${btn.dataset.tab}`).classList.add("active");
+    });
+  });
+
+  // Live re-evaluation on input changes
+  ["inFormasi", "inJenjang", "inJabatan", "inProdi", "inTglKtp", "inTglIjazah", "inIpk", "inTglLulus"].forEach(
+    (id) => $(id).addEventListener("input", runVerification)
+  );
+  ["inFormasi", "inJenjang", "inJabatan"].forEach((id) =>
+    $(id).addEventListener("change", runVerification)
+  );
+
+function renderIdentityMatrixCard({ ktpRef, ktpRaw, sscasn, transkrip, lamaran, ktpCc, transkripCc, lamaranCc }) {
+  const anyMismatch =
+    Boolean(ktpCc?.has_mismatch) ||
+    Boolean(transkripCc?.has_mismatch) ||
+    Boolean(lamaranCc?.has_mismatch) ||
+    Boolean(ktpRef.tgl_lahir && sscasn.tgl_lahir_ijazah && ktpRef.tgl_lahir !== sscasn.tgl_lahir_ijazah);
+
+  const card = document.createElement("div");
+  card.className = `id-matrix-card${anyMismatch ? " has-warn" : ""}`;
+
+  const title = document.createElement("div");
+  title.className = "id-matrix-title";
+  title.textContent = anyMismatch
+    ? "⚠️ Cek Silang Identitas (Patokan: e-KTP) — Ada Perbedaan!"
+    : "✓ Cek Silang Identitas (Patokan: e-KTP)";
+  card.appendChild(title);
+
+  const table = document.createElement("table");
+  table.className = "id-matrix-table";
+  table.innerHTML = `
+    <thead>
+      <tr>
+        <th style="width:54px;">Data</th>
+        <th>e-KTP</th>
+        <th>SSCASN</th>
+        <th>Transkrip</th>
+        <th>Lamaran</th>
+      </tr>
+    </thead>
+  `;
+
+  const tbody = document.createElement("tbody");
+  const rows = [
+    { key: "tgl_lahir", label: "Tgl Lahir" },
+    { key: "tempat_lahir", label: "Tmp Lahir" },
+    { key: "nama", label: "Nama" },
+    { key: "nik", label: "NIK" },
+  ];
+
+  const makeCell = (val, status) => {
+    const td = document.createElement("td");
+    const display = val || "-";
+    if (status === "match") {
+      td.className = "id-cell-ok";
+      td.textContent = `✓ ${display}`;
+    } else if (status === "mismatch") {
+      td.className = "id-cell-warn";
+      td.textContent = `⚠️ ${display}`;
+    } else {
+      td.className = "id-cell-na";
+      td.textContent = display;
+    }
+    return td;
+  };
+
+  rows.forEach(({ key, label }) => {
+    const tr = document.createElement("tr");
+    const tdField = document.createElement("td");
+    tdField.className = "id-field";
+    tdField.textContent = label;
+    tr.appendChild(tdField);
+
+    // 1. e-KTP column (source of truth: prefer OCR, mark fallback if from SSCASN)
+    const tdKtp = document.createElement("td");
+    if (ktpRaw?.[key]) {
+      tdKtp.textContent = ktpRaw[key];
+    } else if (ktpRef?.[key]) {
+      tdKtp.className = "id-cell-na";
+      tdKtp.textContent = `${ktpRef[key]} (web)`;
+    } else {
+      tdKtp.className = "id-cell-na";
+      tdKtp.textContent = "-";
+    }
+    tr.appendChild(tdKtp);
+
+    // 2. SSCASN column (compared against e-KTP OCR)
+    let sscVal = sscasn?.[key] || "";
+    if (key === "tgl_lahir" && sscasn?.tgl_lahir_ijazah && sscasn.tgl_lahir_ijazah !== sscVal) {
+      sscVal = sscVal ? `${sscVal} / Ijz:${sscasn.tgl_lahir_ijazah}` : sscasn.tgl_lahir_ijazah;
+    }
+    let sscStatus = ktpCc?.fields?.[key]?.status || "skipped";
+    if (key === "tgl_lahir" && ktpRef.tgl_lahir && sscasn?.tgl_lahir_ijazah && ktpRef.tgl_lahir !== sscasn.tgl_lahir_ijazah) {
+      sscStatus = "mismatch";
+    }
+    tr.appendChild(makeCell(sscVal, sscStatus));
+
+    // 3. Transkrip / Daftar Nilai column
+    const trVal = transkrip?.[key] || "";
+    const trStatus = transkripCc?.fields?.[key]?.status || "skipped";
+    tr.appendChild(makeCell(trVal, trStatus));
+
+    // 4. Surat Lamaran column
+    const lmVal = lamaran?.[key] || "";
+    const lmStatus = lamaranCc?.fields?.[key]?.status || "skipped";
+    tr.appendChild(makeCell(lmVal, lmStatus));
+
+    tbody.appendChild(tr);
+  });
+
+  table.appendChild(tbody);
+  card.appendChild(table);
+  return card;
+}
+
+async function runQuickSltaCheck(prefetchedData = null) {
+  const validPrefetch = prefetchedData && Array.isArray(prefetchedData.docs) ? prefetchedData : null;
+  const tStart = performance.now();
+  const btn = $("btnQuickSlta");
+  const out = $("sltaQuickResults");
+  const statusEl = $("pageStatus");
+  const loader = $("sltaLoader");
+  const loaderText = $("sltaLoaderText");
+  btn.disabled = true;
+  out.innerHTML = "";
+  loader.classList.remove("hidden");
+  loaderText.textContent = "⚡ Membaca biodata & meluncurkan scan paralel...";
+  statusEl.textContent = "";
+
+  try {
+    await readFromActiveTab(validPrefetch);
+    // Force SLTA / Pengadministrasi Perkantoran context
+    $("inJenjang").value = "SLTA";
+    if (RULES) {
+      const sltaJab = RULES.jabatan.find((j) => /pengadministrasi\s+perkantoran/i.test(j.jabatan));
+      if (sltaJab) $("inJabatan").value = sltaJab.jabatan;
+    }
+    runVerification();
+
+    const online = await checkOcrHealth();
+    if (!online) {
+      out.appendChild(
+        renderFindingCard({
+          severity: "WARN",
+          title: "Local OCR Server Offline",
+          detail: "Usia sudah dicek di bawah, tapi scan e-KTP & 2 PDF butuh ./start.sh menyala di http://127.0.0.1:8765.",
+        })
+      );
+      return { ok: false, error: "Local OCR Server offline (jalankan ./start.sh)." };
+    }
+
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) return { ok: false, error: "Tab aktif tidak ditemukan." };
+
+    const docKtp = DETECTED_PAGE_DOCS.find((d) => d.docType === "ktp");
+    const docTranskrip = DETECTED_PAGE_DOCS.find((d) => d.docType === "transkrip");
+    const docSurat = DETECTED_PAGE_DOCS.find((d) => d.docType === "surat_lamaran");
+
+    let hasTms = false;
+    let hasWarn = false;
+    let docFetchFailed = false;
+
+    const sscasnIdentity = {
+      nik: CURRENT_SSCASN_IDENTITY.nik || "",
+      nama: CURRENT_SSCASN_IDENTITY.nama || "",
+      tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
+      tgl_lahir: $("inTglKtp").value || CURRENT_SSCASN_IDENTITY.tgl_lahir || "",
+      tgl_lahir_ijazah: $("inTglIjazah").value || CURRENT_SSCASN_IDENTITY.tgl_lahir_ijazah || "",
+    };
+
+    const initialRef = {
+      nik: sscasnIdentity.nik,
+      nama: sscasnIdentity.nama,
+      tempat_lahir: sscasnIdentity.tempat_lahir,
+      tgl_lahir: sscasnIdentity.tgl_lahir,
+    };
+
+    const tglLulusSlta = ($("inTglLulus")?.value || CURRENT_APPLICANT_META.tgl_lulus || "").trim();
+    const tahunLulusSlta = (
+      CURRENT_APPLICANT_META.tahun_lulus ||
+      (tglLulusSlta ? tglLulusSlta.slice(0, 4) : "")
+    ).trim();
+    const sltaTranskripRef = {
+      ...initialRef,
+      ...(tglLulusSlta ? { tgl_lulus: tglLulusSlta } : {}),
+      ...(tahunLulusSlta ? { tahun_lulus: tahunLulusSlta } : {}),
+    };
+
+    const doneFlags = { ktp: false, dn: false, sl: false };
+    const updateProgressText = () => {
+      const p = [
+        doneFlags.ktp ? "KTP ✓" : "KTP…",
+        doneFlags.dn ? "Daftar Nilai ✓" : "Daftar Nilai…",
+        doneFlags.sl ? "Lamaran ✓" : "Lamaran…",
+      ];
+      loaderText.textContent = `⚡ Scan paralel: ${p.join(" | ")}`;
+    };
+
+    const postBlobToOcr = async (blobResp, docType, referenceObj, flagKey) => {
+      const ext = (blobResp.contentType || "").includes("pdf")
+        ? "pdf"
+        : (blobResp.contentType || "").includes("jpeg")
+        ? "jpg"
+        : "png";
+      const file = await base64ToFile(blobResp.base64, blobResp.contentType, `slta_${docType}.${ext}`);
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("doc_type", docType);
+      fd.append("formasi", "Umum");
+      if (referenceObj && Object.values(referenceObj).some(Boolean)) {
+        fd.append("reference_json", JSON.stringify(referenceObj));
+      }
+      const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
+      if (!ocrResp.ok) throw new Error(`OCR HTTP ${ocrResp.status}`);
+      const ocrData = await ocrResp.json();
+      doneFlags[flagKey] = true;
+      updateProgressText();
+      return ocrData;
+    };
+
+    const fetchDocFromTab = async (doc, opts = {}) => {
+      if (!doc) return { ok: false, missing: true, error: "Dokumen tidak ditemukan di halaman." };
+      const msg =
+        doc.mode === "modal_button"
+          ? {
+              type: "OPEN_AND_FETCH_DOC_BUTTON",
+              buttonText: doc.buttonText,
+              // Keep PDF viewers open so the verifier can visually inspect every document themselves
+              autoClose: false,
+              excludeUrls: opts.excludeUrls || [],
+            }
+          : { type: "FETCH_DOC_BLOB", url: doc.url };
+      return chrome.tabs.sendMessage(tab.id, msg);
+    };
+
+    updateProgressText();
+
+    // PIPELINED PARALLEL EXECUTION:
+    // 0) Expand KARTU TANDA PENDUDUK (KTP) accordion so verifier can inspect e-KTP alongside opened PDFs
+    const expandKtpPromise = sendTabMessageSafe(tab.id, {
+      type: "EXPAND_KTP_SECTION",
+      waitForImg: !docKtp,
+    }).catch((err) => ({ ok: false, error: err.message }));
+
+    // 1) Fire e-KTP fetch + OCR immediately (if KTP img is lazy-mounted on expand, use expandResp.ktpImgUrl)
+    const hasKtpOcrIdentity = (ocrData) =>
+      Boolean(ocrData?.identity?.nik || ocrData?.identity?.tgl_lahir || ocrData?.identity?.nama);
+    const makeDirectKtpDoc = (url) => ({
+      url,
+      label: "e-KTP Pelamar (langsung dari halaman)",
+      kind: "image",
+      docType: "ktp",
+      mode: "direct",
+    });
+    const ktpTask = (async () => {
+      let targetDocKtp = docKtp;
+      let awaitedExpand = false;
+      if (!targetDocKtp) {
+        awaitedExpand = true;
+        const expandResp = await expandKtpPromise;
+        if (expandResp?.ktpImgUrl) {
+          targetDocKtp = makeDirectKtpDoc(expandResp.ktpImgUrl);
+        }
+      }
+      const blobResp = await fetchDocFromTab(targetDocKtp);
+      let firstResult = blobResp?.ok
+        ? {
+            data: await postBlobToOcr(blobResp, "ktp", initialRef, "ktp"),
+            ktpImgUrl: targetDocKtp?.url || "",
+          }
+        : { errorResp: blobResp };
+
+      // Defense-in-depth: if pre-expand docKtp failed or yielded empty KTP OCR (e.g. stale/placeholder img before expand),
+      // check the expanded KTP accordion's real image URL and re-OCR once if it differs!
+      if (!awaitedExpand && (firstResult.errorResp || !hasKtpOcrIdentity(firstResult.data))) {
+        let expandResp = await expandKtpPromise;
+        if (!expandResp?.ktpImgUrl) {
+          expandResp = await sendTabMessageSafe(tab.id, {
+            type: "EXPAND_KTP_SECTION",
+            waitForImg: true,
+          }).catch(() => null);
+        }
+        if (expandResp?.ktpImgUrl && expandResp.ktpImgUrl !== targetDocKtp?.url) {
+          const retryDoc = makeDirectKtpDoc(expandResp.ktpImgUrl);
+          const retryBlob = await fetchDocFromTab(retryDoc);
+          if (retryBlob?.ok) {
+            return {
+              data: await postBlobToOcr(retryBlob, "ktp", initialRef, "ktp"),
+              ktpImgUrl: retryDoc.url,
+            };
+          }
+        }
+      }
+      return firstResult;
+    })().catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+
+    // 2) Simultaneously fetch modal PDFs one after another, firing each OCR request
+    //    the millisecond its bytes arrive (overlapping BKN download with local OpenVINO OCR!)
+    let dnOcrPromise = Promise.resolve({ errorResp: { ok: false, missing: true, error: "Dokumen tidak ditemukan." } });
+    let slOcrPromise = Promise.resolve({ errorResp: { ok: false, missing: true, error: "Dokumen tidak ditemukan." } });
+
+    const dnBlobResp = await fetchDocFromTab(docTranskrip).catch((err) => ({ ok: false, error: err.message }));
+    if (dnBlobResp?.ok) {
+      dnOcrPromise = postBlobToOcr(dnBlobResp, "transkrip_slta", sltaTranskripRef, "dn")
+        .then((data) => ({ data }))
+        .catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+    } else {
+      doneFlags.dn = true;
+      dnOcrPromise = Promise.resolve({ errorResp: dnBlobResp });
+    }
+
+    const slExcludeUrls =
+      dnBlobResp?.ok && dnBlobResp.sourceUrl
+        ? [dnBlobResp.sourceUrl]
+        : [];
+    let slBlobResp = await fetchDocFromTab(docSurat, { excludeUrls: slExcludeUrls }).catch((err) => ({
+      ok: false,
+      error: err.message,
+    }));
+    const isDuplicateSlOfDn = (resp) =>
+      Boolean(
+        dnBlobResp?.ok &&
+          resp?.ok &&
+          ((resp.sourceUrl && resp.sourceUrl === dnBlobResp.sourceUrl) ||
+            (dnBlobResp.base64 &&
+              dnBlobResp.base64.length >= 2048 &&
+              resp.base64 &&
+              resp.base64 === dnBlobResp.base64))
+      );
+    if (isDuplicateSlOfDn(slBlobResp)) {
+      // Auto-retry once if SSCASN briefly served Card 1's PDF bytes while Card 2 was still loading
+      await new Promise((r) => setTimeout(r, 350));
+      const retryExclude = Array.from(new Set([...slExcludeUrls, slBlobResp.sourceUrl].filter(Boolean)));
+      const slRetry = await fetchDocFromTab(docSurat, { excludeUrls: retryExclude }).catch((err) => ({
+        ok: false,
+        error: err.message,
+      }));
+      if (slRetry?.ok) slBlobResp = slRetry;
+    }
+    const duplicateViewerUrl = isDuplicateSlOfDn(slBlobResp);
+    if (slBlobResp?.ok && !duplicateViewerUrl) {
+      const slLamaranRef = buildSuratLamaranRef(initialRef, "Umum");
+      slOcrPromise = postBlobToOcr(slBlobResp, "surat_lamaran", slLamaranRef, "sl")
+        .then((data) => ({ data }))
+        .catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+    } else {
+      doneFlags.sl = true;
+      slOcrPromise = Promise.resolve({
+        errorResp: duplicateViewerUrl
+          ? { ok: false, error: "PDF viewer masih menampilkan Daftar Nilai (bukan Surat Lamaran) — buka manual lalu scan ulang." }
+          : slBlobResp,
+      });
+    }
+
+    updateProgressText();
+    const [ktpRes, dnRes, slRes, expandKtpRes] = await Promise.all([ktpTask, dnOcrPromise, slOcrPromise, expandKtpPromise]);
+
+    const ktpData = ktpRes?.data || null;
+    const transkripData = dnRes?.data || null;
+    const lamaranData = slRes?.data || null;
+    const ktpRaw = ktpData?.identity || {};
+
+    // Stable KTP reference: prefer SSCASN Dukcapil KTP data (exact, no OCR typos),
+    // enriched by e-KTP OCR for any missing field.
+    const ktpRef = {
+      nik: sscasnIdentity.nik || ktpRaw.nik || "",
+      nama: sscasnIdentity.nama || ktpRaw.nama || "",
+      tempat_lahir: sscasnIdentity.tempat_lahir || ktpRaw.tempat_lahir || "",
+      tgl_lahir: sscasnIdentity.tgl_lahir || ktpRaw.tgl_lahir || "",
+    };
+
+    // Rare fallback: if e-KTP OCR filled a field missing from SSCASN, reconcile cross-check (<1ms, zero OCR)
+    const refChanged =
+      ktpRef.nik !== initialRef.nik ||
+      ktpRef.nama !== initialRef.nama ||
+      ktpRef.tempat_lahir !== initialRef.tempat_lahir ||
+      ktpRef.tgl_lahir !== initialRef.tgl_lahir;
+    if (refChanged) {
+      const reconcile = async (docData, docType) => {
+        if (!docData?.identity) return;
+        try {
+          const ccResp = await fetch(`${OCR_SERVER}/crosscheck`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ doc_type: docType, identity: docData.identity, reference: ktpRef }),
+          });
+          if (ccResp.ok) {
+            const newCc = await ccResp.json();
+            const oldCcTitles = new Set((docData.cross_check?.findings || []).map((f) => f.title));
+            docData.findings = (docData.findings || []).filter((f) => !oldCcTitles.has(f.title));
+            if (newCc.findings?.length) docData.findings.push(...newCc.findings);
+            docData.cross_check = newCc;
+          }
+        } catch {
+          // keep original cross-check
+        }
+      };
+      await Promise.all([
+        reconcile(transkripData, "transkrip_slta"),
+        reconcile(lamaranData, "surat_lamaran"),
+      ]);
+    }
+
+    const renderDocCard = (resObj, labelPrefix, preferredTmsId = "") => {
+      const err = resObj?.errorResp;
+      if (err) {
+        hasWarn = true;
+        docFetchFailed = true;
+        out.appendChild(
+          renderFindingCard({
+            severity: "WARN",
+            title: err.missing
+              ? `${labelPrefix}: Dokumen Tidak Ditemukan di Halaman`
+              : `${labelPrefix}: Gagal Ambil Otomatis`,
+            detail: err.missing
+              ? "Pastikan kamu berada di halaman detail pelamar."
+              : `${err.error || "error"} — cek manual langsung di layar SSCASN.`,
+          })
+        );
+        return;
+      }
+      const ocrData = resObj.data;
+      const findings = ocrData.findings || [];
+      const tmsItem = findings.find((f) => f.severity === "TMS");
+      const warnItem = findings.find((f) => f.severity === "WARN");
+      if (tmsItem) hasTms = true;
+      else if (warnItem) hasWarn = true;
+
+      const summarySev = tmsItem ? "TMS" : warnItem ? "WARN" : "MS";
+      const tmsIds = collectCardTmsIds(findings, preferredTmsId);
+      const tierTag = ocrData.ocr_tier === "verified_v5" ? " • ✓v5" : ocrData.cached ? " • cache" : "";
+      out.appendChild(
+        renderFindingCard({
+          severity: summarySev,
+          title: `${labelPrefix} (${ocrData.page_count || 0} hal${tierTag}) — ${summarySev}`,
+          findings,
+          quoteSummary: buildDocQuoteSummary(ocrData),
+          detail: "Selesai dipindai.",
+          tms_id: tmsIds[0] || "",
+          tms_ids: tmsIds,
+        })
+      );
+    };
+
+    // 1. Usia check using KTP DOB vs Ijazah SSCASN DOB (fallback to OCR Transkrip DOB if both empty)
+    const ocrTrDob = transkripData?.identity?.tgl_lahir || "";
+    const usiaChecks = window.VerdokRulesEngine.checkUsia(
+      ktpRef.tgl_lahir || (!sscasnIdentity.tgl_lahir_ijazah ? ocrTrDob : ""),
+      sscasnIdentity.tgl_lahir_ijazah,
+      "SLTA",
+      RULES
+    );
+    if (ocrTrDob && ktpRef.tgl_lahir && ocrTrDob !== ktpRef.tgl_lahir) {
+      const ocrTrUsia = window.VerdokRulesEngine.checkUsia(ocrTrDob, "", "SLTA", RULES);
+      if (ocrTrUsia.some((u) => u.severity === "TMS")) {
+        usiaChecks.push({
+          severity: "WARN",
+          title: `Tgl Lahir OCR Daftar Nilai (${ocrTrDob}) Melampaui Batas Usia SLTA!`,
+          detail: `Tgl Lahir pada scan Daftar Nilai (${ocrTrDob}) berbeda dengan KTP (${ktpRef.tgl_lahir}) dan melampaui batas usia SLTA. Cek langsung scan e-KTP & Daftar Nilai asli!`,
+          tms_id: "",
+        });
+      }
+    }
+    usiaChecks.forEach((u) => {
+      if (u.severity === "TMS") hasTms = true;
+      if (u.severity === "WARN") hasWarn = true;
+      out.appendChild(renderFindingCard({ ...u, title: `1. ${u.title}` }));
+    });
+    void pushAgeGuardContextToTab(tab.id, {
+      applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || "",
+      jenjang: "SLTA",
+      usiaChecks,
+      ocrKtpDob: ktpRaw.tgl_lahir || "",
+      ocrTranskripDob: ocrTrDob,
+    });
+
+    // 2-4. Per-document summary cards in logical order
+    const evalTrTms = window.VerdokRulesEngine?.evaluateTranskripAutoTmsReason
+      ? window.VerdokRulesEngine.evaluateTranskripAutoTmsReason({
+          usiaChecks,
+          transkripData,
+        })
+      : null;
+    renderDocCard(ktpRes, "2. e-KTP (Patokan Utama)");
+    renderDocCard(dnRes, "3. Daftar Nilai SLTA", evalTrTms?.select ? evalTrTms.tmsId : "");
+
+    // Guarded auto-toggle Valid for Transkrip / Daftar Nilai SLTA (NEVER auto-submits!)
+    let transkripAutoValid = { attempted: false, ok: false, alreadyValid: false, reason: "" };
+    const autoValidEnabled = $("chkAutoValidTranskrip") ? $("chkAutoValidTranskrip").checked : true;
+    if (autoValidEnabled && docTranskrip?.mode === "modal_button" && transkripData?.ok) {
+      const evalRes = window.VerdokRulesEngine.evaluateTranskripAutoValid({
+        usiaChecks,
+        ktpData,
+        transkripData,
+        ktpRef,
+        sscasnIdentity,
+      });
+      if (evalRes.allow) {
+        transkripAutoValid.attempted = true;
+        try {
+          const toggleResp = await sendTabMessageSafe(tab.id, {
+            type: "SET_DOC_VALID",
+            buttonText: docTranskrip.buttonText,
+          });
+          transkripAutoValid.ok = Boolean(toggleResp?.ok);
+          transkripAutoValid.alreadyValid = Boolean(toggleResp?.alreadyValid);
+          transkripAutoValid.reason = toggleResp?.reason || evalRes.reason;
+          if (toggleResp?.ok) {
+            out.appendChild(
+              renderFindingCard({
+                severity: "MS",
+                title: toggleResp.alreadyValid
+                  ? "✓ Transkrip/Daftar Nilai Sudah Berstatus Valid"
+                  : "✅ Transkrip/Daftar Nilai Otomatis Dicentang Valid",
+                detail: `${evalRes.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
+              })
+            );
+          } else {
+            out.appendChild(
+              renderFindingCard({
+                severity: "INFO",
+                title: "Auto-Centang Valid Transkrip Gagal di Halaman SSCASN",
+                detail: `${toggleResp?.reason || "Toggle tidak berubah"} — centang manual di halaman SSCASN.`,
+              })
+            );
+          }
+        } catch (err) {
+          transkripAutoValid.reason = err.message;
+          out.appendChild(
+            renderFindingCard({
+              severity: "INFO",
+              title: "Auto-Centang Valid Transkrip Gagal",
+              detail: `${err.message} — centang manual di halaman SSCASN.`,
+            })
+          );
+        }
+      } else {
+        transkripAutoValid.reason = evalRes.reason;
+        const dnHasAlert = (transkripData.findings || []).some(
+          (f) => f.severity === "TMS" || f.severity === "WARN"
+        );
+        const usiaHasAlert = usiaChecks.some((u) => u.severity === "TMS" || u.severity === "WARN");
+        if (!dnHasAlert && !usiaHasAlert) {
+          out.appendChild(
+            renderFindingCard({
+              severity: "INFO",
+              title: "Toggle Valid Transkrip Tidak Dicentang Otomatis",
+              detail: evalRes.reason,
+            })
+          );
+        }
+      }
+    }
+
+    // Guarded auto-select Alasan Tidak Valid dropdown for Transkrip ONLY when clearly TMS (never fills textarea!)
+    if (!transkripAutoValid.ok && docTranskrip?.mode === "modal_button" && evalTrTms) {
+      await tryAutoSelectTmsReason({
+        tabId: tab.id,
+        docKind: "transkrip",
+        doc: docTranskrip,
+        evalTms: evalTrTms,
+        out,
+      });
+    }
+
+    renderDocCard(slRes, "4. Surat Lamaran & Pernyataan");
+
+    // Guarded auto-toggle Valid for Surat Lamaran & Pernyataan (fail-closed: all checks + meterai/e-meterai + TTD!)
+    let lamaranAutoValid = { attempted: false, ok: false, alreadyValid: false, reason: "" };
+    const autoValidLamaranEnabled = $("chkAutoValidLamaran") ? $("chkAutoValidLamaran").checked : true;
+    if (
+      autoValidLamaranEnabled &&
+      docSurat?.mode === "modal_button" &&
+      lamaranData?.ok &&
+      window.VerdokRulesEngine?.evaluateSuratLamaranAutoValid
+    ) {
+      const evalLamaran = window.VerdokRulesEngine.evaluateSuratLamaranAutoValid({
+        lamaranData,
+        ktpData,
+        ktpRef,
+      });
+      if (evalLamaran.allow) {
+        lamaranAutoValid.attempted = true;
+        try {
+          const toggleResp = await sendTabMessageSafe(tab.id, {
+            type: "SET_SURAT_LAMARAN_VALID",
+            buttonText: docSurat.buttonText,
+          });
+          lamaranAutoValid.ok = Boolean(toggleResp?.ok);
+          lamaranAutoValid.alreadyValid = Boolean(toggleResp?.alreadyValid);
+          lamaranAutoValid.reason = toggleResp?.reason || evalLamaran.reason;
+          if (toggleResp?.ok) {
+            out.appendChild(
+              renderFindingCard({
+                severity: "MS",
+                title: toggleResp.alreadyValid
+                  ? "✓ Surat Lamaran Sudah Berstatus Valid"
+                  : "✅ Surat Lamaran Otomatis Dicentang Valid",
+                detail: `${evalLamaran.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
+              })
+            );
+          } else {
+            out.appendChild(
+              renderFindingCard({
+                severity: "INFO",
+                title: "Auto-Centang Valid Surat Lamaran Gagal di Halaman SSCASN",
+                detail: `${toggleResp?.reason || "Toggle tidak berubah"} — centang manual di halaman SSCASN.`,
+              })
+            );
+          }
+        } catch (err) {
+          lamaranAutoValid.reason = err.message;
+          out.appendChild(
+            renderFindingCard({
+              severity: "INFO",
+              title: "Auto-Centang Valid Surat Lamaran Gagal",
+              detail: `${err.message} — centang manual di halaman SSCASN.`,
+            })
+          );
+        }
+      } else {
+        lamaranAutoValid.reason = evalLamaran.reason;
+        const slHasAlert = (lamaranData.findings || []).some(
+          (f) => f.severity === "TMS" || f.severity === "WARN"
+        );
+        if (!slHasAlert) {
+          out.appendChild(
+            renderFindingCard({
+              severity: "INFO",
+              title: "Toggle Valid Surat Lamaran Tidak Dicentang Otomatis",
+              detail: evalLamaran.reason,
+            })
+          );
+        }
+      }
+    }
+
+    // Guarded auto-select Alasan Tidak Valid dropdown for Surat Lamaran ONLY when clearly TMS (never fills textarea!)
+    if (
+      !lamaranAutoValid.ok &&
+      docSurat?.mode === "modal_button" &&
+      lamaranData?.ok &&
+      window.VerdokRulesEngine?.evaluateSuratLamaranAutoTmsReason
+    ) {
+      const evalSlTms = window.VerdokRulesEngine.evaluateSuratLamaranAutoTmsReason({
+        lamaranData,
+      });
+      await tryAutoSelectTmsReason({
+        tabId: tab.id,
+        docKind: "surat_lamaran",
+        doc: docSurat,
+        evalTms: evalSlTms,
+        out,
+      });
+    }
+
+    // Identity Cross-Check Matrix Card (right below verdict banner)
+    out.prepend(
+      renderIdentityMatrixCard({
+        ktpRef,
+        ktpRaw,
+        sscasn: sscasnIdentity,
+        transkrip: transkripData?.identity || {},
+        lamaran: lamaranData?.identity || {},
+        ktpCc: ktpData?.cross_check || null,
+        transkripCc: transkripData?.cross_check || null,
+        lamaranCc: lamaranData?.cross_check || null,
+      })
+    );
+
+    // Compute structured cross-check stats for Auto SLTA skip evaluation
+    // Note: tempat_lahir is intentionally excluded (Bahan Verdok Slide 7: bukan alasan TMS)
+    const matrixKeys = ["tgl_lahir", "nama", "nik"];
+    const sscasnMismatchFields = [];
+    const ktpOcrSuspectedFields = [];
+    let matrixWarnCount = 0;
+    for (const key of matrixKeys) {
+      let sscStatus = ktpData?.cross_check?.fields?.[key]?.status || "skipped";
+      if (
+        key === "tgl_lahir" &&
+        ktpRef.tgl_lahir &&
+        sscasnIdentity.tgl_lahir_ijazah &&
+        ktpRef.tgl_lahir !== sscasnIdentity.tgl_lahir_ijazah
+      ) {
+        sscStatus = "mismatch";
+      }
+      const trStatus = transkripData?.cross_check?.fields?.[key]?.status || "skipped";
+      const lmStatus = lamaranData?.cross_check?.fields?.[key]?.status || "skipped";
+
+      if (sscStatus === "mismatch") {
+        // 3-way consensus guard: if SSCASN, Transkrip, and Lamaran ALL agree on nama
+        // and only e-KTP OCR disagreed, do NOT auto-skip — stop for visual check.
+        if (key === "nama" && trStatus === "match" && lmStatus === "match") {
+          ktpOcrSuspectedFields.push(key);
+        } else {
+          sscasnMismatchFields.push(key);
+          matrixWarnCount += 1;
+        }
+      }
+      if (trStatus === "mismatch") {
+        matrixWarnCount += 1;
+      }
+      if (lmStatus === "mismatch") {
+        matrixWarnCount += 1;
+      }
+    }
+
+    const elapsedSec = ((performance.now() - tStart) / 1000).toFixed(2);
+
+    const usiaTmsBanner = usiaChecks.some((u) => u.severity === "TMS");
+
+    // Final Verdict Banner
+    out.prepend(
+      renderFindingCard({
+        severity: hasTms ? "TMS" : hasWarn ? "WARN" : "MS",
+        title: usiaTmsBanner
+          ? "⛔ TAHAN! USIA TMS — JANGAN VALIDKAN TRANSKRIP / JANGAN SUBMIT MS!"
+          : hasTms
+          ? "⛔ REKOMENDASI: POTENSI TMS — Cek detail di bawah!"
+          : hasWarn
+          ? "⚠️ REKOMENDASI: CEK VISUAL MANUAL (ada catatan / beda data)"
+          : "✅ REKOMENDASI: MS (Identitas & dokumen cocok — cek sekilas TTD & meterai lalu Submit sendiri)",
+        detail: `Mode Cepat SLTA selesai dalam ${elapsedSec} dtk (OpenVINO paralel). Keputusan & klik Submit tetap 100% di tanganmu.`,
+      })
+    );
+    statusEl.textContent = `⚡ Mode Cepat SLTA selesai dalam ${elapsedSec} dtk!`;
+
+    // Fire visual highlighting ("arsir stabilo") asynchronously AFTER verdict & Auto-Valid render (zero latency impact!)
+    const sltaHlJobs = [];
+    if (ktpData?.ok) {
+      sltaHlJobs.push({
+        kind: "ktp",
+        ktpImgUrl: ktpRes?.ktpImgUrl || expandKtpRes?.ktpImgUrl || docKtp?.url || "",
+        ocrData: ktpData,
+        overrides: buildHighlightOverrides({ docType: "ktp", usiaChecks, ocrData: ktpData }),
+      });
+    }
+    if (transkripData?.ok) {
+      sltaHlJobs.push({
+        kind: "pdf",
+        buttonText: docTranskrip?.buttonText || "",
+        sourceUrl: dnBlobResp?.sourceUrl || "",
+        docType: "transkrip_slta",
+        ocrData: transkripData,
+        overrides: buildHighlightOverrides({ docType: "transkrip_slta", usiaChecks, ocrData: transkripData }),
+      });
+    }
+    if (lamaranData?.ok) {
+      sltaHlJobs.push({
+        kind: "pdf",
+        buttonText: docSurat?.buttonText || "",
+        sourceUrl: slBlobResp?.sourceUrl || "",
+        docType: "surat_lamaran",
+        ocrData: lamaranData,
+        overrides: buildHighlightOverrides({ docType: "surat_lamaran", ocrData: lamaranData }),
+      });
+    }
+    if (sltaHlJobs.length > 0) {
+      void applyVisualHighlightsAsync({ tabId: tab.id, jobs: sltaHlJobs });
+    }
+
+    return {
+      ok: true,
+      hasTms,
+      hasWarn,
+      docFetchFailed,
+      sscasnMismatchFields,
+      ktpOcrSuspectedFields,
+      matrixWarnCount,
+      elapsedSec,
+      applicantKey: CURRENT_SSCASN_IDENTITY.nik || "",
+    };
+  } catch (err) {
+    lastOcrOnline = false;
+    statusEl.textContent = `Error Mode Cepat SLTA: ${err.message}`;
+    return { ok: false, error: err.message };
+  } finally {
+    loader.classList.add("hidden");
+    btn.disabled = false;
+  }
+}
+
+  // --- Mode Cepat S-1 Formasi Umum (Pipelined Parallel: e-KTP + Transkrip/Akreditasi + Surat Lamaran) ---
+  async function runQuickS1Check(prefetchedData = null, opts = {}) {
+    const validPrefetch = prefetchedData && Array.isArray(prefetchedData.docs) ? prefetchedData : null;
+    const prefetchedTranskripBlob = opts?.prefetchedTranskripBlob?.ok ? opts.prefetchedTranskripBlob : null;
+    const prefetchedTranskripOcr = opts?.prefetchedTranskripOcr?.ok ? opts.prefetchedTranskripOcr : null;
+    const tStart = performance.now();
+    const btn = $("btnQuickSlta");
+    const out = $("sltaQuickResults");
+    const statusEl = $("pageStatus");
+    const loader = $("sltaLoader");
+    const loaderText = $("sltaLoaderText");
+    btn.disabled = true;
+    out.innerHTML = "";
+    loader.classList.remove("hidden");
+    loaderText.textContent = "⚡ Membaca biodata S-1 & meluncurkan scan paralel...";
+    statusEl.textContent = "";
+
+    try {
+      await readFromActiveTab(validPrefetch);
+
+      const formasi = $("inFormasi").value || "Umum";
+      const jabatan = $("inJabatan").value || CURRENT_APPLICANT_META.jabatan || "";
+      const prodi = $("inProdi").value || CURRENT_APPLICANT_META.prodi || "";
+      const ipk = $("inIpk").value || CURRENT_APPLICANT_META.ipk || "";
+      const jenjang = $("inJenjang").value || inferJenjang(prodi);
+
+      // Strict S-1 Formasi Umum guard (rejects Cum Laude, Disabilitas, OAP, D-IV, D-III, S-2, SLTA)
+      const s1Eligibility = window.VerdokRulesEngine?.isS1UmumApplicant
+        ? window.VerdokRulesEngine.isS1UmumApplicant({ formasi, jenjang, jabatan, prodi }, RULES)
+        : { ok: formasi === "Umum" && jenjang === "S-1", reason: "" };
+      if (!s1Eligibility.ok) {
+        out.appendChild(
+          renderFindingCard({
+            severity: "WARN",
+            title: "Bukan Pelamar S-1 Formasi Umum",
+            detail: `${s1Eligibility.reason} Mode Cepat S-1 khusus untuk S-1 Formasi Umum saja (bukan Formasi Khusus / D-IV / D-III / SLTA / S-2).`,
+          })
+        );
+        statusEl.textContent = `⚠️ Dilewati: ${s1Eligibility.reason}`;
+        return { ok: false, nonS1OrKhusus: true, error: s1Eligibility.reason };
+      }
+
+      $("inJenjang").value = "S-1";
+      runVerification();
+
+      const online = await checkOcrHealth();
+      if (!online) {
+        out.appendChild(
+          renderFindingCard({
+            severity: "WARN",
+            title: "Local OCR Server Offline",
+            detail: "Usia, Prodi & IPK SSCASN sudah dicek di bawah, tapi scan e-KTP, Transkrip+Akreditasi & Surat Lamaran butuh ./start.sh menyala di http://127.0.0.1:8765.",
+          })
+        );
+        return { ok: false, error: "Local OCR Server offline (jalankan ./start.sh)." };
+      }
+
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) return { ok: false, error: "Tab aktif tidak ditemukan." };
+
+      const docKtp = DETECTED_PAGE_DOCS.find((d) => d.docType === "ktp");
+      const docTranskrip = DETECTED_PAGE_DOCS.find((d) => d.docType === "transkrip");
+      const docSurat = DETECTED_PAGE_DOCS.find((d) => d.docType === "surat_lamaran");
+
+      let hasTms = false;
+      let hasWarn = false;
+      let docFetchFailed = false;
+
+      const sscasnIdentity = {
+        nik: CURRENT_SSCASN_IDENTITY.nik || "",
+        nama: CURRENT_SSCASN_IDENTITY.nama || "",
+        tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
+        tgl_lahir: $("inTglKtp").value || CURRENT_SSCASN_IDENTITY.tgl_lahir || "",
+        tgl_lahir_ijazah: $("inTglIjazah").value || CURRENT_SSCASN_IDENTITY.tgl_lahir_ijazah || "",
+      };
+
+      const initialRef = {
+        nik: sscasnIdentity.nik,
+        nama: sscasnIdentity.nama,
+        tempat_lahir: sscasnIdentity.tempat_lahir,
+        tgl_lahir: sscasnIdentity.tgl_lahir,
+      };
+
+      const tglLulusVal = ($("inTglLulus")?.value || CURRENT_APPLICANT_META.tgl_lulus || "").trim();
+      const tahunLulusVal = (CURRENT_APPLICANT_META.tahun_lulus || (tglLulusVal ? tglLulusVal.slice(0, 4) : "")).trim();
+      const perguruanTinggiVal = cleanMetaField(CURRENT_APPLICANT_META.perguruan_tinggi);
+      const s1TranskripRef = {
+        ...initialRef,
+        ipk: String(ipk || "").trim(),
+        prodi: String(prodi || "").trim(),
+        perguruan_tinggi: perguruanTinggiVal,
+        jabatan: String(jabatan || "").trim(),
+        tgl_lulus: tglLulusVal,
+        tahun_lulus: tahunLulusVal,
+      };
+
+      const doneFlags = { ktp: false, tr: false, sl: false };
+      const updateProgressText = () => {
+        const p = [
+          doneFlags.ktp ? "KTP ✓" : "KTP…",
+          doneFlags.tr ? "Transkrip+Akred ✓" : "Transkrip+Akred…",
+          doneFlags.sl ? "Lamaran ✓" : "Lamaran…",
+        ];
+        loaderText.textContent = `⚡ Scan S-1 paralel: ${p.join(" | ")}`;
+      };
+
+      const postBlobToOcr = async (blobResp, docType, referenceObj, flagKey) => {
+        const ext = (blobResp.contentType || "").includes("pdf")
+          ? "pdf"
+          : (blobResp.contentType || "").includes("jpeg")
+          ? "jpg"
+          : "png";
+        const file = await base64ToFile(blobResp.base64, blobResp.contentType, `s1_${docType}.${ext}`);
+        const fd = new FormData();
+        fd.append("file", file);
+        fd.append("doc_type", docType);
+        fd.append("formasi", "Umum");
+        if (referenceObj && Object.values(referenceObj).some(Boolean)) {
+          fd.append("reference_json", JSON.stringify(referenceObj));
+        }
+        const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
+        if (!ocrResp.ok) throw new Error(`OCR HTTP ${ocrResp.status}`);
+        const ocrData = await ocrResp.json();
+        doneFlags[flagKey] = true;
+        updateProgressText();
+        return ocrData;
+      };
+
+      const fetchDocFromTab = async (doc, opts = {}) => {
+        if (!doc) return { ok: false, missing: true, error: "Dokumen tidak ditemukan di halaman." };
+        const msg =
+          doc.mode === "modal_button"
+            ? {
+                type: "OPEN_AND_FETCH_DOC_BUTTON",
+                buttonText: doc.buttonText,
+                // Always keep PDF viewers open so verifier can visually inspect Transkrip, Akreditasi & Lamaran
+                autoClose: false,
+                excludeUrls: opts.excludeUrls || [],
+              }
+            : { type: "FETCH_DOC_BLOB", url: doc.url };
+        return chrome.tabs.sendMessage(tab.id, msg);
+      };
+
+      updateProgressText();
+
+      // 0) Expand KARTU TANDA PENDUDUK (KTP) accordion
+      const expandKtpPromise = sendTabMessageSafe(tab.id, {
+        type: "EXPAND_KTP_SECTION",
+        waitForImg: !docKtp,
+      }).catch((err) => ({ ok: false, error: err.message }));
+
+      // 1) Fire e-KTP OCR immediately
+      const hasKtpOcrIdentityS1 = (ocrData) =>
+        Boolean(ocrData?.identity?.nik || ocrData?.identity?.tgl_lahir || ocrData?.identity?.nama);
+      const makeDirectKtpDocS1 = (url) => ({
+        url,
+        label: "e-KTP Pelamar (langsung dari halaman)",
+        kind: "image",
+        docType: "ktp",
+        mode: "direct",
+      });
+      const ktpTask = (async () => {
+        let targetDocKtp = docKtp;
+        let awaitedExpand = false;
+        if (!targetDocKtp) {
+          awaitedExpand = true;
+          const expandResp = await expandKtpPromise;
+          if (expandResp?.ktpImgUrl) {
+            targetDocKtp = makeDirectKtpDocS1(expandResp.ktpImgUrl);
+          }
+        }
+        const blobResp = await fetchDocFromTab(targetDocKtp);
+        let firstResult = blobResp?.ok
+          ? {
+              data: await postBlobToOcr(blobResp, "ktp", initialRef, "ktp"),
+              ktpImgUrl: targetDocKtp?.url || "",
+            }
+          : { errorResp: blobResp };
+
+        if (!awaitedExpand && (firstResult.errorResp || !hasKtpOcrIdentityS1(firstResult.data))) {
+          let expandResp = await expandKtpPromise;
+          if (!expandResp?.ktpImgUrl) {
+            expandResp = await sendTabMessageSafe(tab.id, {
+              type: "EXPAND_KTP_SECTION",
+              waitForImg: true,
+            }).catch(() => null);
+          }
+          if (expandResp?.ktpImgUrl && expandResp.ktpImgUrl !== targetDocKtp?.url) {
+            const retryDoc = makeDirectKtpDocS1(expandResp.ktpImgUrl);
+            const retryBlob = await fetchDocFromTab(retryDoc);
+            if (retryBlob?.ok) {
+              return {
+                data: await postBlobToOcr(retryBlob, "ktp", initialRef, "ktp"),
+                ktpImgUrl: retryDoc.url,
+              };
+            }
+          }
+        }
+        return firstResult;
+      })().catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+
+      // 2) Simultaneously fetch Transkrip+Akreditasi and Surat Lamaran PDFs & fire OCR as bytes arrive
+      let trOcrPromise = Promise.resolve({ errorResp: { ok: false, missing: true, error: "Dokumen tidak ditemukan." } });
+      let slOcrPromise = Promise.resolve({ errorResp: { ok: false, missing: true, error: "Dokumen tidak ditemukan." } });
+
+      const trBlobResp = prefetchedTranskripBlob
+        ? prefetchedTranskripBlob
+        : await fetchDocFromTab(docTranskrip).catch((err) => ({ ok: false, error: err.message }));
+      if (prefetchedTranskripOcr) {
+        doneFlags.tr = true;
+        trOcrPromise = Promise.resolve({ data: prefetchedTranskripOcr });
+      } else if (trBlobResp?.ok) {
+        trOcrPromise = postBlobToOcr(trBlobResp, "transkrip", s1TranskripRef, "tr")
+          .then((data) => ({ data }))
+          .catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+      } else {
+        doneFlags.tr = true;
+        trOcrPromise = Promise.resolve({ errorResp: trBlobResp });
+      }
+
+      const slExcludeUrls =
+        trBlobResp?.ok && trBlobResp.sourceUrl
+          ? [trBlobResp.sourceUrl]
+          : [];
+      let slBlobResp = await fetchDocFromTab(docSurat, { excludeUrls: slExcludeUrls }).catch((err) => ({
+        ok: false,
+        error: err.message,
+      }));
+      const isDuplicateSlOfTr = (resp) =>
+        Boolean(
+          trBlobResp?.ok &&
+            resp?.ok &&
+            ((resp.sourceUrl && resp.sourceUrl === trBlobResp.sourceUrl) ||
+              (trBlobResp.base64 &&
+                trBlobResp.base64.length >= 2048 &&
+                resp.base64 &&
+                resp.base64 === trBlobResp.base64))
+        );
+      if (isDuplicateSlOfTr(slBlobResp)) {
+        await new Promise((r) => setTimeout(r, 350));
+        const retryExclude = Array.from(new Set([...slExcludeUrls, slBlobResp.sourceUrl].filter(Boolean)));
+        const slRetry = await fetchDocFromTab(docSurat, { excludeUrls: retryExclude }).catch((err) => ({
+          ok: false,
+          error: err.message,
+        }));
+        if (slRetry?.ok) slBlobResp = slRetry;
+      }
+      const duplicateViewerUrl = isDuplicateSlOfTr(slBlobResp);
+      if (slBlobResp?.ok && !duplicateViewerUrl) {
+        const s1LamaranRef = buildSuratLamaranRef(initialRef, "Umum");
+        slOcrPromise = postBlobToOcr(slBlobResp, "surat_lamaran", s1LamaranRef, "sl")
+          .then((data) => ({ data }))
+          .catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+      } else {
+        doneFlags.sl = true;
+        slOcrPromise = Promise.resolve({
+          errorResp: duplicateViewerUrl
+            ? { ok: false, error: "PDF viewer masih menampilkan Transkrip (bukan Surat Lamaran) — buka manual lalu scan ulang." }
+            : slBlobResp,
+        });
+      }
+
+      updateProgressText();
+      const [ktpRes, trRes, slRes, expandKtpRes] = await Promise.all([ktpTask, trOcrPromise, slOcrPromise, expandKtpPromise]);
+
+      const ktpData = ktpRes?.data || null;
+      const transkripData = trRes?.data || null;
+      const lamaranData = slRes?.data || null;
+      const ktpRaw = ktpData?.identity || {};
+
+      const ktpRef = {
+        nik: sscasnIdentity.nik || ktpRaw.nik || "",
+        nama: sscasnIdentity.nama || ktpRaw.nama || "",
+        tempat_lahir: sscasnIdentity.tempat_lahir || ktpRaw.tempat_lahir || "",
+        tgl_lahir: sscasnIdentity.tgl_lahir || ktpRaw.tgl_lahir || "",
+      };
+
+      const refChanged =
+        ktpRef.nik !== initialRef.nik ||
+        ktpRef.nama !== initialRef.nama ||
+        ktpRef.tempat_lahir !== initialRef.tempat_lahir ||
+        ktpRef.tgl_lahir !== initialRef.tgl_lahir;
+      if (refChanged) {
+        const reconcile = async (docData, docType) => {
+          if (!docData?.identity) return;
+          try {
+            const ccResp = await fetch(`${OCR_SERVER}/crosscheck`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ doc_type: docType, identity: docData.identity, reference: ktpRef }),
+            });
+            if (ccResp.ok) {
+              const newCc = await ccResp.json();
+              const oldCcTitles = new Set((docData.cross_check?.findings || []).map((f) => f.title));
+              docData.findings = (docData.findings || []).filter((f) => !oldCcTitles.has(f.title));
+              if (newCc.findings?.length) docData.findings.push(...newCc.findings);
+              docData.cross_check = newCc;
+            }
+          } catch {
+            // keep original cross-check
+          }
+        };
+        await Promise.all([
+          reconcile(transkripData, "transkrip"),
+          reconcile(lamaranData, "surat_lamaran"),
+        ]);
+      }
+
+      const renderDocCard = (resObj, labelPrefix, preferredTmsId = "") => {
+        const err = resObj?.errorResp;
+        if (err) {
+          hasWarn = true;
+          docFetchFailed = true;
+          out.appendChild(
+            renderFindingCard({
+              severity: "WARN",
+              title: err.missing
+                ? `${labelPrefix}: Dokumen Tidak Ditemukan di Halaman`
+                : `${labelPrefix}: Gagal Ambil Otomatis`,
+              detail: err.missing
+                ? "Pastikan kamu berada di halaman detail pelamar."
+                : `${err.error || "error"} — cek manual langsung di layar SSCASN.`,
+            })
+          );
+          return;
+        }
+        const ocrData = resObj.data;
+        const findings = ocrData.findings || [];
+        const tmsItem = findings.find((f) => f.severity === "TMS");
+        const warnItem = findings.find((f) => f.severity === "WARN");
+        if (tmsItem) hasTms = true;
+        else if (warnItem) hasWarn = true;
+
+        const summarySev = tmsItem ? "TMS" : warnItem ? "WARN" : "MS";
+        const tmsIds = collectCardTmsIds(findings, preferredTmsId);
+        const tierTag = ocrData.ocr_tier === "verified_v5" ? " • ✓v5" : ocrData.cached ? " • cache" : "";
+        out.appendChild(
+          renderFindingCard({
+            severity: summarySev,
+            title: `${labelPrefix} (${ocrData.page_count || 0} hal${tierTag}) — ${summarySev}`,
+            findings,
+            quoteSummary: buildDocQuoteSummary(ocrData),
+            detail: "Selesai dipindai.",
+            tms_id: tmsIds[0] || "",
+            tms_ids: tmsIds,
+          })
+        );
+      };
+
+      // 1. S-1 Core Eligibility Checks: Usia (18-35) + Prodi (vs Pengumuman/Kompulir) + IPK (>= 2,75)
+      const ocrTrDobS1 = transkripData?.identity?.tgl_lahir || "";
+      const usiaChecks = window.VerdokRulesEngine.checkUsia(
+        ktpRef.tgl_lahir || (!sscasnIdentity.tgl_lahir_ijazah ? ocrTrDobS1 : ""),
+        sscasnIdentity.tgl_lahir_ijazah,
+        "S-1",
+        RULES
+      );
+      if (ocrTrDobS1 && ktpRef.tgl_lahir && ocrTrDobS1 !== ktpRef.tgl_lahir) {
+        const ocrTrUsiaS1 = window.VerdokRulesEngine.checkUsia(ocrTrDobS1, "", "S-1", RULES);
+        if (ocrTrUsiaS1.some((u) => u.severity === "TMS")) {
+          usiaChecks.push({
+            severity: "WARN",
+            title: `Tgl Lahir OCR Transkrip (${ocrTrDobS1}) Melampaui Batas Usia S-1!`,
+            detail: `Tgl Lahir pada scan Transkrip (${ocrTrDobS1}) berbeda dengan KTP (${ktpRef.tgl_lahir}) dan melampaui batas usia S-1. Cek langsung scan e-KTP & Transkrip asli!`,
+            tms_id: "",
+          });
+        }
+      }
+      void pushAgeGuardContextToTab(tab.id, {
+        applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || "",
+        jenjang: "S-1",
+        usiaChecks,
+        ocrKtpDob: ktpRaw.tgl_lahir || "",
+        ocrTranskripDob: ocrTrDobS1,
+      });
+      const prodiCheck = window.VerdokRulesEngine.checkProdi(jabatan, prodi, "S-1", RULES);
+      const prodiOcrFound = transkripData?.checks?.prodi_found || "";
+      const prodiOcrCheck =
+        prodiOcrFound && jabatan
+          ? window.VerdokRulesEngine.checkProdi(jabatan, prodiOcrFound, "S-1", RULES)
+          : null;
+      // Reconcile official KOMPULIR KUALDIK Col C <-> Col D MS equivalents (including Hukum <-> Ilmu Hukum when both MS)
+      const isOfficialPair = (candProdi) => {
+        if (!candProdi || !prodi) return false;
+        if (typeof window.VerdokRulesEngine?.isOfficialMsEquivalentPair === "function") {
+          return window.VerdokRulesEngine.isOfficialMsEquivalentPair(jabatan, candProdi, prodi, RULES);
+        }
+        return Boolean(window.VerdokRulesEngine?.isHukumSynonymPair?.(candProdi, prodi));
+      };
+      if (
+        transkripData?.checks?.prodi_matches_ref === false &&
+        prodiCheck?.severity === "MS" &&
+        prodiOcrCheck?.severity === "MS" &&
+        isOfficialPair(prodiOcrFound)
+      ) {
+        transkripData.checks.prodi_matches_ref = true;
+        if (Array.isArray(transkripData.findings)) {
+          transkripData.findings = transkripData.findings.map((f) =>
+            f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
+              ? {
+                  severity: "MS",
+                  title: `Prodi di Transkrip Sesuai (${prodiOcrFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
+                  detail: `Program Studi "${prodiOcrFound}" pada Transkrip disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
+                  tms_id: "",
+                }
+              : f
+          );
+        }
+      }
+      // Also reconcile Akreditasi Prodi name when it uses the official Col D MS equivalent of SSCASN Prodi
+      const akredProdiFound = transkripData?.checks?.akred_prodi_found || "";
+      if (
+        transkripData?.checks?.akred_prodi_matches_ref === false &&
+        prodiCheck?.severity === "MS" &&
+        (!prodiOcrCheck || prodiOcrCheck.severity === "MS") &&
+        isOfficialPair(akredProdiFound)
+      ) {
+        transkripData.checks.akred_prodi_matches_ref = true;
+        if (Array.isArray(transkripData.findings)) {
+          transkripData.findings = transkripData.findings.map((f) =>
+            f && f.severity === "WARN" && /Prodi pada Akreditasi Berbeda/i.test(f.title || "")
+              ? {
+                  severity: "MS",
+                  title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
+                  detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
+                  tms_id: "",
+                }
+              : f
+          );
+        }
+      }
+      const ipkCheck = window.VerdokRulesEngine.checkIpk(ipk, "S-1");
+
+      const coreFindings = [...usiaChecks, prodiCheck, ipkCheck];
+      if (prodiOcrCheck && prodiOcrCheck.severity !== "MS") {
+        coreFindings.push({
+          ...prodiOcrCheck,
+          title: `OCR Prodi Transkrip ("${prodiOcrFound}"): ${prodiOcrCheck.title}`,
+        });
+      }
+      coreFindings.forEach((f) => {
+        if (f.severity === "TMS") hasTms = true;
+        else if (f.severity === "WARN") hasWarn = true;
+      });
+
+      const coreTms = coreFindings.find((f) => f.severity === "TMS");
+      const coreWarn = coreFindings.find((f) => f.severity === "WARN");
+      const coreSev = coreTms ? "TMS" : coreWarn ? "WARN" : "MS";
+      const coreTmsSrc =
+        coreFindings.find((f) => f.severity === "TMS" && f.tms_id) ||
+        coreFindings.find((f) => f.severity === "WARN" && f.tms_id);
+      const gradTag = tglLulusVal || tahunLulusVal ? ` • Lulus ${tglLulusVal || tahunLulusVal}` : "";
+      out.appendChild(
+        renderFindingCard({
+          severity: coreSev,
+          title: `1. Syarat S-1 Umum (${jabatan || "Jabatan?"}${gradTag}) — ${coreSev}`,
+          findings: coreFindings,
+          detail: "Usia 18–35, Prodi & IPK SSCASN.",
+          tms_id: coreTmsSrc?.tms_id || "",
+        })
+      );
+
+      // 2-3. e-KTP & Transkrip + Akreditasi PT & Prodi
+      const evalTrTms = window.VerdokRulesEngine?.evaluateTranskripAutoTmsReason
+        ? window.VerdokRulesEngine.evaluateTranskripAutoTmsReason({
+            usiaChecks,
+            transkripData,
+            prodiCheck,
+            ipkCheck,
+          })
+        : null;
+      renderDocCard(ktpRes, "2. e-KTP (Patokan Utama)");
+      renderDocCard(trRes, "3. Transkrip Nilai + Akreditasi", evalTrTms?.select ? evalTrTms.tmsId : "");
+
+      // Guarded fail-closed Auto-Valid for S-1 Transkrip + Akreditasi (NEVER auto-submits!)
+      let transkripAutoValid = { attempted: false, ok: false, alreadyValid: false, reason: "" };
+      const autoValidEnabled = $("chkAutoValidTranskrip") ? $("chkAutoValidTranskrip").checked : true;
+      if (
+        autoValidEnabled &&
+        docTranskrip?.mode === "modal_button" &&
+        transkripData?.ok &&
+        window.VerdokRulesEngine?.evaluateS1TranskripAutoValid
+      ) {
+        const evalRes = window.VerdokRulesEngine.evaluateS1TranskripAutoValid({
+          usiaChecks,
+          prodiCheck,
+          prodiOcrCheck,
+          ipkCheck,
+          ktpData,
+          transkripData,
+          ktpRef,
+          sscasnIdentity,
+        });
+        if (evalRes.allow) {
+          transkripAutoValid.attempted = true;
+          try {
+            const toggleResp = await sendTabMessageSafe(tab.id, {
+              type: "SET_DOC_VALID",
+              buttonText: docTranskrip.buttonText,
+            });
+            transkripAutoValid.ok = Boolean(toggleResp?.ok);
+            transkripAutoValid.alreadyValid = Boolean(toggleResp?.alreadyValid);
+            transkripAutoValid.reason = toggleResp?.reason || evalRes.reason;
+            if (toggleResp?.ok) {
+              out.appendChild(
+                renderFindingCard({
+                  severity: "MS",
+                  title: toggleResp.alreadyValid
+                    ? "✓ Transkrip + Akreditasi Sudah Berstatus Valid"
+                    : "✅ Transkrip + Akreditasi S-1 Otomatis Dicentang Valid",
+                  detail: `${evalRes.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
+                })
+              );
+            } else {
+              out.appendChild(
+                renderFindingCard({
+                  severity: "INFO",
+                  title: "Auto-Centang Valid Transkrip S-1 Gagal di Halaman SSCASN",
+                  detail: `${toggleResp?.reason || "Toggle tidak berubah"} — centang manual di halaman SSCASN.`,
+                })
+              );
+            }
+          } catch (err) {
+            transkripAutoValid.reason = err.message;
+            out.appendChild(
+              renderFindingCard({
+                severity: "INFO",
+                title: "Auto-Centang Valid Transkrip S-1 Gagal",
+                detail: `${err.message} — centang manual di halaman SSCASN.`,
+              })
+            );
+          }
+        } else {
+          transkripAutoValid.reason = evalRes.reason;
+          const trHasAlert = (transkripData.findings || []).some(
+            (f) => f.severity === "TMS" || f.severity === "WARN"
+          );
+          const coreHasAlert = coreFindings.some((f) => f.severity === "TMS" || f.severity === "WARN");
+          if (!trHasAlert && !coreHasAlert) {
+            out.appendChild(
+              renderFindingCard({
+                severity: "INFO",
+                title: "Toggle Valid Transkrip S-1 Tidak Dicentang Otomatis",
+                detail: evalRes.reason,
+              })
+            );
+          }
+        }
+      }
+
+      // Guarded auto-select Alasan Tidak Valid dropdown for Transkrip S-1 ONLY on clear TMS (NEVER Kompulir/3k/4b WARN; NEVER fills textarea!)
+      if (!transkripAutoValid.ok && docTranskrip?.mode === "modal_button" && evalTrTms) {
+        await tryAutoSelectTmsReason({
+          tabId: tab.id,
+          docKind: "transkrip",
+          doc: docTranskrip,
+          evalTms: evalTrTms,
+          out,
+        });
+      }
+
+      // 4. Surat Lamaran & Pernyataan (100% same rules as SLTA!)
+      renderDocCard(slRes, "4. Surat Lamaran & Pernyataan");
+
+      let lamaranAutoValid = { attempted: false, ok: false, alreadyValid: false, reason: "" };
+      const autoValidLamaranEnabled = $("chkAutoValidLamaran") ? $("chkAutoValidLamaran").checked : true;
+      if (
+        autoValidLamaranEnabled &&
+        docSurat?.mode === "modal_button" &&
+        lamaranData?.ok &&
+        window.VerdokRulesEngine?.evaluateSuratLamaranAutoValid
+      ) {
+        const evalLamaran = window.VerdokRulesEngine.evaluateSuratLamaranAutoValid({
+          lamaranData,
+          ktpData,
+          ktpRef,
+        });
+        if (evalLamaran.allow) {
+          lamaranAutoValid.attempted = true;
+          try {
+            const toggleResp = await sendTabMessageSafe(tab.id, {
+              type: "SET_SURAT_LAMARAN_VALID",
+              buttonText: docSurat.buttonText,
+            });
+            lamaranAutoValid.ok = Boolean(toggleResp?.ok);
+            lamaranAutoValid.alreadyValid = Boolean(toggleResp?.alreadyValid);
+            lamaranAutoValid.reason = toggleResp?.reason || evalLamaran.reason;
+            if (toggleResp?.ok) {
+              out.appendChild(
+                renderFindingCard({
+                  severity: "MS",
+                  title: toggleResp.alreadyValid
+                    ? "✓ Surat Lamaran Sudah Berstatus Valid"
+                    : "✅ Surat Lamaran Otomatis Dicentang Valid",
+                  detail: `${evalLamaran.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
+                })
+              );
+            } else {
+              out.appendChild(
+                renderFindingCard({
+                  severity: "INFO",
+                  title: "Auto-Centang Valid Surat Lamaran Gagal di Halaman SSCASN",
+                  detail: `${toggleResp?.reason || "Toggle tidak berubah"} — centang manual di halaman SSCASN.`,
+                })
+              );
+            }
+          } catch (err) {
+            lamaranAutoValid.reason = err.message;
+            out.appendChild(
+              renderFindingCard({
+                severity: "INFO",
+                title: "Auto-Centang Valid Surat Lamaran Gagal",
+                detail: `${err.message} — centang manual di halaman SSCASN.`,
+              })
+            );
+          }
+        } else {
+          lamaranAutoValid.reason = evalLamaran.reason;
+          const slHasAlert = (lamaranData.findings || []).some(
+            (f) => f.severity === "TMS" || f.severity === "WARN"
+          );
+          if (!slHasAlert) {
+            out.appendChild(
+              renderFindingCard({
+                severity: "INFO",
+                title: "Toggle Valid Surat Lamaran Tidak Dicentang Otomatis",
+                detail: evalLamaran.reason,
+              })
+            );
+          }
+        }
+      }
+
+      if (
+        !lamaranAutoValid.ok &&
+        docSurat?.mode === "modal_button" &&
+        lamaranData?.ok &&
+        window.VerdokRulesEngine?.evaluateSuratLamaranAutoTmsReason
+      ) {
+        const evalSlTms = window.VerdokRulesEngine.evaluateSuratLamaranAutoTmsReason({
+          lamaranData,
+        });
+        await tryAutoSelectTmsReason({
+          tabId: tab.id,
+          docKind: "surat_lamaran",
+          doc: docSurat,
+          evalTms: evalSlTms,
+          out,
+        });
+      }
+
+      // Identity Cross-Check Matrix Card (right below verdict banner)
+      out.prepend(
+        renderIdentityMatrixCard({
+          ktpRef,
+          ktpRaw,
+          sscasn: sscasnIdentity,
+          transkrip: transkripData?.identity || {},
+          lamaran: lamaranData?.identity || {},
+          ktpCc: ktpData?.cross_check || null,
+          transkripCc: transkripData?.cross_check || null,
+          lamaranCc: lamaranData?.cross_check || null,
+        })
+      );
+
+      const elapsedSec = ((performance.now() - tStart) / 1000).toFixed(2);
+
+      const usiaTmsBannerS1 = usiaChecks.some((u) => u.severity === "TMS");
+
+      // Final Verdict Banner
+      out.prepend(
+        renderFindingCard({
+          severity: hasTms ? "TMS" : hasWarn ? "WARN" : "MS",
+          title: usiaTmsBannerS1
+            ? "⛔ TAHAN! USIA S-1 TMS — JANGAN VALIDKAN TRANSKRIP / JANGAN SUBMIT MS!"
+            : hasTms
+            ? "⛔ REKOMENDASI S-1: POTENSI TMS — Cek detail di bawah!"
+            : hasWarn
+            ? "⚠️ REKOMENDASI S-1: CEK VISUAL MANUAL (ada catatan / Kompulir / akreditasi)"
+            : "✅ REKOMENDASI S-1: MS (Identitas, Prodi, IPK, Akreditasi PT/Prodi & Lamaran cocok — cek sekilas lalu Submit sendiri)",
+          detail: `Mode Cepat S-1 selesai dalam ${elapsedSec} dtk (OpenVINO paralel). Keputusan & klik Submit tetap 100% di tanganmu.`,
+        })
+      );
+      statusEl.textContent = `⚡ Mode Cepat S-1 selesai dalam ${elapsedSec} dtk!`;
+
+      // Fire visual highlighting ("arsir stabilo") asynchronously AFTER verdict & Auto-Valid render (zero latency impact!)
+      const s1HlJobs = [];
+      if (ktpData?.ok) {
+        s1HlJobs.push({
+          kind: "ktp",
+          ktpImgUrl: ktpRes?.ktpImgUrl || expandKtpRes?.ktpImgUrl || docKtp?.url || "",
+          ocrData: ktpData,
+          overrides: buildHighlightOverrides({ docType: "ktp", usiaChecks, ocrData: ktpData }),
+        });
+      }
+      if (transkripData?.ok) {
+        s1HlJobs.push({
+          kind: "pdf",
+          buttonText: docTranskrip?.buttonText || "",
+          sourceUrl: trBlobResp?.sourceUrl || "",
+          docType: "transkrip",
+          ocrData: transkripData,
+          overrides: buildHighlightOverrides({
+            docType: "transkrip",
+            usiaChecks,
+            prodiCheck,
+            prodiOcrCheck,
+            ipkCheck,
+            ocrData: transkripData,
+          }),
+        });
+      }
+      if (lamaranData?.ok) {
+        s1HlJobs.push({
+          kind: "pdf",
+          buttonText: docSurat?.buttonText || "",
+          sourceUrl: slBlobResp?.sourceUrl || "",
+          docType: "surat_lamaran",
+          ocrData: lamaranData,
+          overrides: buildHighlightOverrides({ docType: "surat_lamaran", ocrData: lamaranData }),
+        });
+      }
+      if (s1HlJobs.length > 0) {
+        void applyVisualHighlightsAsync({ tabId: tab.id, jobs: s1HlJobs });
+      }
+
+      return {
+        ok: true,
+        hasTms,
+        hasWarn,
+        docFetchFailed,
+        elapsedSec,
+        applicantKey: CURRENT_SSCASN_IDENTITY.nik || "",
+      };
+    } catch (err) {
+      lastOcrOnline = false;
+      statusEl.textContent = `Error Mode Cepat S-1: ${err.message}`;
+      return { ok: false, error: err.message };
+    } finally {
+      loader.classList.add("hidden");
+      btn.disabled = false;
+    }
+  }
+
+  // --- Unified Auto Orchestrator (SLTA Umum & S-1 Umum; Buka & Scan Otomatis, F5 & Submit 100% Manual) ---
+  let autoMode = "slta"; // "slta" | "s1"
+  let autoS1Jabatan = "ALL_S1";
+  const AUTO_LIST_REFRESH_MAX_SWEEPS = 1000;
+  const AUTO_LIST_POLL_INTERVAL_MS = 80;
+  const AUTO_LIST_REFRESH_MIN_COOLDOWN_MS = 180;
+  const AUTO_LIST_REFRESH_MAX_WAIT_MS = 650;
+  const AUTO_LIST_BUTTON_DISABLED_RELOAD_MS = 3000;
+  const AUTO_LIST_SILENT_CLICK_GUARD_MS = 1000;
+  const AUTO_LIST_EMPTY_NO_BANNER_MS = 1200;
+  const AUTO_LIST_FILTER_WAIT_MS = 6000;
+  let autoSltaEnabled = false;
+  let autoSltaInFlight = false;
+  let autoSltaHandledDetailKey = "";
+  let autoSltaListEmptyTicks = 0;
+  let autoSltaListEmptySince = 0;
+  let autoSltaFilterWaitStartedAt = 0;
+  let autoSltaFilterAppliedOnList = false;
+  let autoSltaCooldownUntil = 0;
+  let autoSltaAwaitingRefreshUntil = 0;
+  let autoSltaButtonWaitStartedAt = 0;
+  let autoSltaLastKnownListNiks = [];
+  let autoSltaLastClickGuard = { nik: "", until: 0 };
+  let autoSltaSkippedNiks = new Set();
+  let autoSltaRefreshSweepCount = 0;
+  let autoSltaLastRefreshMethod = ""; // "" | "button" | "reload"
+  let autoSltaSameNikAttemptCount = 0;
+  let autoSltaLastAttemptedNik = "";
+  let autoSltaPollTimer = null;
+  const CLOSED_APPLICANT_TTL_MS = 24 * 60 * 60 * 1000;
+  const CLOSED_APPLICANT_MAX_ITEMS = 500;
+  let skipClosedApplicantEnabled = true;
+  let closedSkippedApplicants = new Map(); // key (nik || reg:noRegister) -> { nik, noRegister, nama, closedAt }
+  let pendingClosedApplicant = null;
+  let s1TmsHuntEnabled = false;
+  let s1TmsHunt1Page = true;
+  let s1TmsHuntBiodata = true;
+  const S1_HUNT_SKIPPED_MAX_ITEMS = 2000;
+  const S1_HUNT_MAX_UNCHANGED_REFRESHES = 5;
+  const S1_HUNT_UNCHANGED_BACKOFF_MS = 2000;
+  const S1_HUNT_STUCK_EXIT_MS = 4000;
+  let s1HuntSkippedNiks = new Set();
+  let s1HuntSkippedRegs = new Set();
+  let s1HuntSkippedCount = 0;
+  let s1HuntPendingExit = null; // { key, since }
+  let s1HuntUnchangedRefreshCount = 0;
+  let s1HuntLastExhaustedSig = "";
+  let autoNotifSoundEnabled = true;
+  let autoLastNotifiedDetailKey = "";
+  let notifAudioCtx = null;
+
+  function isAutoNotifSoundEnabled() {
+    return $("chkAutoNotifSound") ? Boolean($("chkAutoNotifSound").checked) : autoNotifSoundEnabled;
+  }
+
+  function getNotifAudioContext() {
+    if (notifAudioCtx && notifAudioCtx.state !== "closed") {
+      return notifAudioCtx;
+    }
+    const AudioCtx =
+      typeof window !== "undefined" ? window.AudioContext || window.webkitAudioContext : null;
+    if (typeof AudioCtx !== "function") return null;
+    try {
+      notifAudioCtx = new AudioCtx();
+      return notifAudioCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  function unlockNotifAudio() {
+    const ctx = getNotifAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      try {
+        const res = ctx.resume();
+        if (res && typeof res.catch === "function") res.catch(() => {});
+      } catch {
+        // ignore autoplay resume errors
+      }
+    }
+  }
+
+  function scheduleTlingChime(ctx, kind = "found") {
+    if (!ctx || typeof ctx.createOscillator !== "function" || typeof ctx.createGain !== "function") {
+      return false;
+    }
+    const now = (Number(ctx.currentTime) || 0) + 0.01;
+    const notes =
+      kind === "tms_found"
+        ? [
+            { freq: 1046.5, start: 0.0, dur: 0.34, gain: 0.22 }, // C6
+            { freq: 1318.5, start: 0.1, dur: 0.36, gain: 0.22 }, // E6
+            { freq: 1568.0, start: 0.2, dur: 0.52, gain: 0.26 }, // G6
+          ]
+        : [
+            { freq: 1174.66, start: 0.0, dur: 0.38, gain: 0.22 }, // D6
+            { freq: 1760.0, start: 0.085, dur: 0.52, gain: 0.24 }, // A6 ("tliing!")
+          ];
+
+    for (const n of notes) {
+      const t0 = now + n.start;
+      const tEnd = t0 + n.dur;
+
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(n.freq, t0);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(n.gain, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(tEnd + 0.02);
+
+      const over = ctx.createOscillator();
+      const og = ctx.createGain();
+      over.type = "triangle";
+      over.frequency.setValueAtTime(n.freq * 2, t0);
+      og.gain.setValueAtTime(0.0001, t0);
+      og.gain.exponentialRampToValueAtTime(n.gain * 0.28, t0 + 0.008);
+      og.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.min(0.22, n.dur * 0.6));
+      over.connect(og);
+      og.connect(ctx.destination);
+      over.start(t0);
+      over.stop(t0 + Math.min(0.24, n.dur * 0.65));
+    }
+    return true;
+  }
+
+  function playNotifSound(kind = "found", detailKey = "") {
+    if (typeof window !== "undefined" && typeof window.__VERDOK_ON_NOTIF_SOUND__ === "function") {
+      try {
+        window.__VERDOK_ON_NOTIF_SOUND__({ kind, detailKey });
+      } catch {
+        // ignore test hook errors
+      }
+    }
+    const ctx = getNotifAudioContext();
+    if (!ctx) return false;
+    try {
+      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+        const p = ctx.resume();
+        if (p && typeof p.then === "function") {
+          p.then(() => scheduleTlingChime(ctx, kind)).catch(() => {});
+          return true;
+        }
+      }
+      return scheduleTlingChime(ctx, kind);
+    } catch {
+      return false;
+    }
+  }
+
+  function triggerAutoNotifSound(kind = "found", detailKey = "") {
+    if (!isAutoNotifSoundEnabled()) return false;
+    const normKey = String(detailKey || "detail").trim() || "detail";
+    if (normKey === autoLastNotifiedDetailKey) return false;
+    autoLastNotifiedDetailKey = normKey;
+    return playNotifSound(kind, normKey);
+  }
+
+  function addCappedSetItem(setObj, val, maxSize = S1_HUNT_SKIPPED_MAX_ITEMS) {
+    const clean = String(val || "").trim();
+    if (!clean) return;
+    if (setObj.has(clean)) setObj.delete(clean);
+    setObj.add(clean);
+    while (setObj.size > maxSize) {
+      const oldest = setObj.values().next().value;
+      if (oldest === undefined) break;
+      setObj.delete(oldest);
+    }
+  }
+
+  function isS1TmsHuntActive() {
+    if (autoMode !== "s1") return false;
+    return $("chkS1TmsHunt") ? Boolean($("chkS1TmsHunt").checked) : s1TmsHuntEnabled;
+  }
+
+  function getS1TmsHuntTargets() {
+    const want1Page = $("chkS1TmsHunt1Page") ? Boolean($("chkS1TmsHunt1Page").checked) : s1TmsHunt1Page;
+    const wantBiodata = $("chkS1TmsHuntBiodata") ? Boolean($("chkS1TmsHuntBiodata").checked) : s1TmsHuntBiodata;
+    return { want1Page, wantBiodata };
+  }
+
+  function renderS1TmsHuntUi() {
+    const isS1 = autoMode === "s1";
+    const huntOn = isS1TmsHuntActive();
+    const wrapBox = $("wrapS1TmsHunt");
+    const wrapOpts = $("wrapS1TmsHuntOptions");
+    const badge = $("s1TmsHuntCounterBadge");
+    const lblNotif = $("lblAutoNotifSound");
+    if (wrapBox) wrapBox.classList.toggle("hidden", !isS1);
+    if (wrapOpts) wrapOpts.classList.toggle("hidden", !isS1 || !huntOn);
+    if (badge) {
+      badge.textContent = `(${s1HuntSkippedCount} di-skip)`;
+      badge.classList.toggle("hidden", s1HuntSkippedCount === 0);
+    }
+    if (lblNotif) {
+      lblNotif.innerHTML =
+        isS1 && huntOn
+          ? '🔔 <b>Notif suara ("tling")</b> hanya saat ketemu target <b>TMS</b>'
+          : '🔔 <b>Notif suara ("tling")</b> saat halaman verif terbuka';
+    }
+  }
+
+  function base64ToUint8Array(b64) {
+    const clean = String(b64 || "").trim();
+    if (!clean) return new Uint8Array(0);
+    const bin = atob(clean);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  async function countTranskripPagesFast(blobResp, s1TranskripRef = {}) {
+    if (!blobResp?.ok || !blobResp.base64) {
+      return { ok: false, error: "Data Transkrip kosong." };
+    }
+    const ctype = String(blobResp.contentType || "");
+    if (/^image\//i.test(ctype)) {
+      return { ok: true, pageCount: 1, source: "image" };
+    }
+
+    const ext = ctype.includes("pdf") ? "pdf" : ctype.includes("jpeg") ? "jpg" : "bin";
+    const file = await base64ToFile(blobResp.base64, ctype || "application/pdf", `s1_transkrip.${ext}`);
+
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const resp = await fetch(`${OCR_SERVER}/pdf-page-count`, {
+        method: "POST",
+        body: fd,
+        signal: AbortSignal.timeout(4000),
+      });
+      if (resp.ok) {
+        const d = await resp.json().catch(() => ({}));
+        if (d?.ok && Number(d.page_count) >= 1) {
+          return { ok: true, pageCount: Number(d.page_count), source: "server" };
+        }
+        return { ok: false, error: d?.error || "PDF Transkrip rusak atau tidak terbaca." };
+      }
+      if (resp.status !== 404) {
+        return { ok: false, error: `HTTP ${resp.status} saat cek jumlah halaman PDF.` };
+      }
+    } catch (err) {
+      return { ok: false, error: err?.message || "Gagal menghubungi OCR server saat cek halaman." };
+    }
+
+    // Graceful fallback when running OCR server hasn't been restarted yet (HTTP 404 on /pdf-page-count):
+    // 1) Conservative pure-JS parser for uncompressed single-revision PDFs (<2ms, fails closed -> null)
+    try {
+      const bytes = base64ToUint8Array(blobResp.base64);
+      const jsCount = window.VerdokRulesEngine?.parsePdfPageCountFromBytes?.(bytes);
+      if (typeof jsCount === "number" && jsCount >= 1) {
+        return { ok: true, pageCount: jsCount, source: "js_fallback" };
+      }
+    } catch {
+      // Fall through to /analyze fallback
+    }
+
+    // 2) Full /analyze fallback for compressed (/ObjStm) or incremental PDFs (result reused on HIT!)
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("doc_type", "transkrip");
+      fd.append("formasi", "Umum");
+      if (s1TranskripRef && Object.values(s1TranskripRef).some(Boolean)) {
+        fd.append("reference_json", JSON.stringify(s1TranskripRef));
+      }
+      const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
+      if (!ocrResp.ok) {
+        return { ok: false, error: `OCR HTTP ${ocrResp.status} saat fallback hitung halaman.` };
+      }
+      const ocrData = await ocrResp.json();
+      if (ocrData?.ok && !ocrData.corrupt && Number(ocrData.page_count) >= 1) {
+        return {
+          ok: true,
+          pageCount: Number(ocrData.page_count),
+          source: "analyze_fallback",
+          prefetchedOcrData: ocrData,
+        };
+      }
+      return { ok: false, error: "Jumlah halaman Transkrip tidak terbaca pada /analyze." };
+    } catch (err) {
+      return { ok: false, error: err?.message || "Gagal fallback /analyze." };
+    }
+  }
+
+  async function runS1TmsHuntProbe(tabId, st) {
+    await readFromActiveTab(st.pageData || null);
+
+    const formasi = $("inFormasi").value || "Umum";
+    const jabatan = $("inJabatan").value || CURRENT_APPLICANT_META.jabatan || "";
+    const prodi = $("inProdi").value || CURRENT_APPLICANT_META.prodi || "";
+    const ipk = $("inIpk").value || CURRENT_APPLICANT_META.ipk || "";
+    const jenjang = $("inJenjang").value || inferJenjang(prodi, jabatan);
+
+    const s1Eligibility = window.VerdokRulesEngine?.isS1UmumApplicant
+      ? window.VerdokRulesEngine.isS1UmumApplicant({ formasi, jenjang, jabatan, prodi }, RULES)
+      : { ok: formasi === "Umum" && jenjang === "S-1", reason: "" };
+    if (!s1Eligibility.ok) {
+      return { action: "pause", error: s1Eligibility.reason || "Bukan pelamar S-1 Formasi Umum." };
+    }
+
+    const { want1Page, wantBiodata } = getS1TmsHuntTargets();
+    if (!want1Page && !wantBiodata) {
+      return {
+        action: "pause",
+        error: "Centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan).",
+      };
+    }
+
+    const nik = CURRENT_SSCASN_IDENTITY.nik || st.pageData?.nik || "";
+    const noRegister = st.pageData?.no_register || "";
+    const nama = CURRENT_SSCASN_IDENTITY.nama || st.pageData?.nama || "";
+    const tglKtp = $("inTglKtp").value || CURRENT_SSCASN_IDENTITY.tgl_lahir || "";
+    const tglIjazah = $("inTglIjazah").value || CURRENT_SSCASN_IDENTITY.tgl_lahir_ijazah || "";
+
+    // 1) 0ms Biodata Instant TMS check BEFORE touching any PDF or KTP
+    if (wantBiodata && window.VerdokRulesEngine?.evaluateS1BiodataInstantTms) {
+      const usiaChecks = window.VerdokRulesEngine.checkUsia(tglKtp, tglIjazah, "S-1", RULES);
+      const prodiCheck = window.VerdokRulesEngine.checkProdi(jabatan, prodi, "S-1", RULES);
+      const ipkCheck = window.VerdokRulesEngine.checkIpk(ipk, "S-1");
+      const bioEval = window.VerdokRulesEngine.evaluateS1BiodataInstantTms({
+        usiaChecks,
+        prodiCheck,
+        ipkCheck,
+      });
+      if (bioEval.hit) {
+        return {
+          action: "hit",
+          hitReason: bioEval.reasons[0] || "TMS Biodata S-1",
+          prefetchedTranskripBlob: null,
+          prefetchedTranskripOcr: null,
+        };
+      }
+    }
+
+    // 2) Transkrip-ONLY fast page-count probe (NEVER touches KTP or Surat Lamaran!)
+    if (want1Page) {
+      const docTranskrip = DETECTED_PAGE_DOCS.find((d) => d.docType === "transkrip");
+      if (!docTranskrip) {
+        return { action: "fallback_full", reason: "Dokumen Transkrip tidak ditemukan di halaman." };
+      }
+
+      const tglLulusVal = ($("inTglLulus")?.value || CURRENT_APPLICANT_META.tgl_lulus || "").trim();
+      const tahunLulusVal = (
+        CURRENT_APPLICANT_META.tahun_lulus || (tglLulusVal ? tglLulusVal.slice(0, 4) : "")
+      ).trim();
+      const s1TranskripRef = {
+        nik,
+        nama,
+        tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
+        tgl_lahir: tglKtp,
+        ipk: String(ipk || "").trim(),
+        prodi: String(prodi || "").trim(),
+        perguruan_tinggi: cleanMetaField(CURRENT_APPLICANT_META.perguruan_tinggi),
+        jabatan: String(jabatan || "").trim(),
+        tgl_lulus: tglLulusVal,
+        tahun_lulus: tahunLulusVal,
+      };
+
+      setAutoSltaStatus("🎯 Fokus Transkrip: mengambil PDF & mengecek jumlah halaman...");
+      const fetchMsg =
+        docTranskrip.mode === "modal_button"
+          ? {
+              type: "OPEN_AND_FETCH_DOC_BUTTON",
+              buttonText: docTranskrip.buttonText,
+              autoClose: false,
+              excludeUrls: [],
+            }
+          : { type: "FETCH_DOC_BLOB", url: docTranskrip.url };
+
+      const trBlobResp = await sendTabMessageSafe(tabId, fetchMsg).catch((err) => ({
+        ok: false,
+        error: err?.message || "Gagal mengambil Transkrip",
+      }));
+      if (!autoSltaEnabled || !isS1TmsHuntActive()) {
+        return { action: "aborted" };
+      }
+      if (!trBlobResp?.ok) {
+        return { action: "fallback_full", reason: trBlobResp?.error || "Gagal mengambil PDF Transkrip." };
+      }
+
+      const countRes = await countTranskripPagesFast(trBlobResp, s1TranskripRef);
+      if (!autoSltaEnabled || !isS1TmsHuntActive()) {
+        return { action: "aborted" };
+      }
+      if (!countRes.ok) {
+        return { action: "fallback_full", reason: countRes.error || "Jumlah halaman Transkrip tidak terbaca." };
+      }
+      if (countRes.pageCount <= 1) {
+        return {
+          action: "hit",
+          hitReason: "Transkrip hanya 1 halaman (kemungkinan tanpa akreditasi / TMS 4a)",
+          prefetchedTranskripBlob: trBlobResp,
+          prefetchedTranskripOcr: countRes.prefetchedOcrData || null,
+        };
+      }
+      return {
+        action: "skip",
+        pageCount: countRes.pageCount,
+        nik,
+        noRegister,
+        nama,
+      };
+    }
+
+    return {
+      action: "skip",
+      pageCount: null,
+      nik,
+      noRegister,
+      nama,
+    };
+  }
+
+  function isSkipClosedEnabled() {
+    return $("chkSkipClosedApplicant") ? Boolean($("chkSkipClosedApplicant").checked) : skipClosedApplicantEnabled;
+  }
+
+  function pruneClosedSkippedApplicants() {
+    const now = Date.now();
+    for (const [k, v] of Array.from(closedSkippedApplicants.entries())) {
+      if (!v || (v.closedAt && now - v.closedAt > CLOSED_APPLICANT_TTL_MS)) {
+        closedSkippedApplicants.delete(k);
+      }
+    }
+    if (closedSkippedApplicants.size > CLOSED_APPLICANT_MAX_ITEMS) {
+      const sorted = Array.from(closedSkippedApplicants.entries()).sort(
+        (a, b) => (a[1]?.closedAt || 0) - (b[1]?.closedAt || 0)
+      );
+      const dropCount = sorted.length - CLOSED_APPLICANT_MAX_ITEMS;
+      for (let i = 0; i < dropCount; i += 1) {
+        closedSkippedApplicants.delete(sorted[i][0]);
+      }
+    }
+  }
+
+  function renderClosedSkippedUi() {
+    const badge = $("closedSkippedCountBadge");
+    const resetBtn = $("btnResetClosedSkipped");
+    const count = closedSkippedApplicants.size;
+    if (badge) {
+      badge.textContent = `(${count} dilewati)`;
+      badge.classList.toggle("hidden", count === 0);
+      if (count > 0) {
+        const preview = Array.from(closedSkippedApplicants.values())
+          .slice(-10)
+          .map((x) => `${x.nik || x.noRegister}${x.nama ? ` - ${x.nama}` : ""}`)
+          .join("\n");
+        badge.title = `Pelamar yang di-Close:\n${preview}`;
+      } else {
+        badge.title = "";
+      }
+    }
+    if (resetBtn) {
+      resetBtn.classList.toggle("hidden", count === 0);
+    }
+  }
+
+  function saveClosedSkippedApplicants() {
+    pruneClosedSkippedApplicants();
+    try {
+      chrome.storage?.local?.set?.({
+        closedSkippedApplicants: Array.from(closedSkippedApplicants.values()),
+      });
+    } catch {
+      // ignore storage errors in test stubs
+    }
+  }
+
+  function commitClosedApplicant(info) {
+    if (!info || !isSkipClosedEnabled()) return false;
+    const nik = String(info.nik || "").trim();
+    const noRegister = String(info.noRegister || "").trim();
+    const key = nik || (noRegister ? `reg:${noRegister}` : "");
+    if (!key) return false;
+    closedSkippedApplicants.set(key, {
+      nik,
+      noRegister,
+      nama: String(info.nama || "").trim(),
+      closedAt: Date.now(),
+    });
+    saveClosedSkippedApplicants();
+    renderClosedSkippedUi();
+    return true;
+  }
+
+  function clearAllClosedSkippedApplicants() {
+    closedSkippedApplicants.clear();
+    s1HuntSkippedNiks.clear();
+    s1HuntSkippedRegs.clear();
+    s1HuntSkippedCount = 0;
+    pendingClosedApplicant = null;
+    try {
+      chrome.storage?.local?.remove?.("verdokPendingDetailClose");
+      chrome.storage?.local?.set?.({ closedSkippedApplicants: [] });
+    } catch {
+      // ignore
+    }
+    renderClosedSkippedUi();
+    renderS1TmsHuntUi();
+  }
+
+  function getCombinedExcludeLists() {
+    const nikSet = new Set(autoSltaSkippedNiks);
+    const regSet = new Set();
+    if (isSkipClosedEnabled()) {
+      pruneClosedSkippedApplicants();
+      for (const item of closedSkippedApplicants.values()) {
+        if (item?.nik) nikSet.add(item.nik);
+        if (item?.noRegister) regSet.add(item.noRegister);
+      }
+    }
+    if (isS1TmsHuntActive()) {
+      for (const n of s1HuntSkippedNiks) if (n) nikSet.add(n);
+      for (const r of s1HuntSkippedRegs) if (r) regSet.add(r);
+    }
+    return {
+      excludeNiks: Array.from(nikSet),
+      excludeRegs: Array.from(regSet),
+    };
+  }
+
+  function resetAutoListErrorState() {
+    autoSltaSkippedNiks.clear();
+    autoSltaRefreshSweepCount = 0;
+    autoSltaLastRefreshMethod = "";
+    autoSltaSameNikAttemptCount = 0;
+    autoSltaLastAttemptedNik = "";
+    autoSltaAwaitingRefreshUntil = 0;
+    autoSltaButtonWaitStartedAt = 0;
+    autoSltaListEmptySince = 0;
+    autoSltaFilterWaitStartedAt = 0;
+    autoSltaLastKnownListNiks = [];
+  }
+
+  async function ensureOcrOnlineFast() {
+    if (lastOcrOnline) {
+      if (Date.now() - lastOcrCheckAt >= 15000) {
+        void checkOcrHealth();
+      }
+      return true;
+    }
+    return await checkOcrHealth();
+  }
+
+  function buildFastClaimPayload({ previousNiks = [], emptyState = false } = {}) {
+    const { excludeNiks, excludeRegs } = getCombinedExcludeLists();
+    return {
+      enabled: true,
+      mode: autoMode,
+      targetJabatan: autoS1Jabatan,
+      excludeNiks,
+      excludeRegs,
+      previousNiks: Array.isArray(previousNiks) ? previousNiks : [],
+      emptyState: Boolean(emptyState),
+    };
+  }
+
+  const AUDIT_TELEMETRY_ENABLED = false;
+  let autoAuditListEnteredAt = 0;
+  let autoAuditLastClickAt = 0;
+
+  function emitAuditEvent(event, { durationMs = null, meta = {} } = {}) {
+    try {
+      if (!AUDIT_TELEMETRY_ENABLED || typeof fetch !== "function" || !chrome?.runtime?.id || !lastOcrOnline) return;
+      const payload = {
+        source: "verdok-copilot",
+        event: String(event || "unknown"),
+        mode: autoMode || "slta",
+        meta: {
+          auto_mode: autoMode || "slta",
+          hunt_active: autoMode === "s1" && isS1TmsHuntActive(),
+          ...(meta || {}),
+        },
+      };
+      if (typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0) {
+        payload.duration_ms = Math.round(durationMs * 10) / 10;
+      }
+      void fetch(`${OCR_SERVER}/audit/event`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    } catch {
+      // Strictly fail-safe: audit telemetry must never affect extension behavior
+    }
+  }
+
+  function recordClickedApplicant(clickedNik) {
+    const nik = String(clickedNik || "").trim();
+    if (nik && nik === autoSltaLastAttemptedNik) {
+      autoSltaSameNikAttemptCount += 1;
+    } else {
+      autoSltaLastAttemptedNik = nik;
+      autoSltaSameNikAttemptCount = nik ? 1 : 0;
+    }
+    autoAuditLastClickAt = Date.now();
+    autoSltaAwaitingRefreshUntil = 0;
+    autoSltaButtonWaitStartedAt = 0;
+    autoSltaListEmptySince = 0;
+    autoSltaListEmptyTicks = 0;
+    autoSltaCooldownUntil = Date.now() + AUTO_LIST_POLL_INTERVAL_MS;
+    autoSltaLastClickGuard = { nik, until: Date.now() + AUTO_LIST_SILENT_CLICK_GUARD_MS };
+    emitAuditEvent("list_click", {
+      meta: { skipped_cards: autoSltaSkippedNiks.size },
+    });
+    setAutoSltaStatus(
+      `Membuka detail pelamar${nik ? " (NIK " + nik + ")" : ""}...`
+    );
+  }
+
+  async function claimTopApplicantOnList(tabId, { isS1, topNikFallback = "" } = {}) {
+    const clickLists = getCombinedExcludeLists();
+    const clickResp = await sendTabMessageSafe(
+      tabId,
+      isS1
+        ? {
+            type: "CLICK_TOP_S1_VERIFIKASI",
+            targetJabatan: autoS1Jabatan,
+            excludeNiks: clickLists.excludeNiks,
+            excludeRegs: clickLists.excludeRegs,
+          }
+        : {
+            type: "CLICK_TOP_SLTA_VERIFIKASI",
+            excludeNiks: clickLists.excludeNiks,
+            excludeRegs: clickLists.excludeRegs,
+          }
+    );
+    if (clickResp?.ok) {
+      recordClickedApplicant(clickResp.nik || topNikFallback || "");
+      return true;
+    }
+    setAutoSltaStatus(`Menunggu: ${clickResp?.error || "gagal klik tombol VERIFIKASI"}`);
+    return false;
+  }
+
+  function formatListErrorSummary(errorText) {
+    const cleaned = String(errorText || "").replace(/\s+/g, " ").trim();
+    if (/sedang\s+diverifikasi\s+oleh\s+verifikator\s+lain/i.test(cleaned)) {
+      return "Terkunci verifikator lain";
+    }
+    const stripped = cleaned.replace(/^ERROR\s*[:\-]?\s*/i, "").trim();
+    if (!stripped) return "Response error dari SSCASN";
+    return stripped.length > 72 ? `${stripped.slice(0, 69)}...` : stripped;
+  }
+
+  async function refreshListAfterRoamingExhausted(tabId, reasonText, modeLabel, opts = {}) {
+    const nextSweep = autoSltaRefreshSweepCount + 1;
+    if (nextSweep > AUTO_LIST_REFRESH_MAX_SWEEPS) {
+      stopAutoSlta(
+        `${modeLabel} dijeda: gagal mendapatkan pelamar setelah ${AUTO_LIST_REFRESH_MAX_SWEEPS}x refresh (${reasonText}). Coba Refresh manual lalu klik Mulai lagi.`
+      );
+      return;
+    }
+
+    const actionPrefix = opts.emptyState
+      ? `⚠️ ${reasonText}`
+      : `⚠️ ${reasonText} — semua kartu sudah dicoba`;
+    const prevNiks = opts.emptyState
+      ? []
+      : Array.from(new Set([...autoSltaLastKnownListNiks, ...autoSltaSkippedNiks]));
+
+    try {
+      const persistentExcludeNiks = new Set();
+      if (isSkipClosedEnabled()) {
+        for (const item of closedSkippedApplicants.values()) {
+          if (item?.nik) persistentExcludeNiks.add(item.nik);
+        }
+      }
+      if (isS1TmsHuntActive()) {
+        for (const n of s1HuntSkippedNiks) {
+          if (n) persistentExcludeNiks.add(n);
+        }
+      }
+      const armFastClaim = {
+        ...buildFastClaimPayload({ previousNiks: prevNiks, emptyState: Boolean(opts.emptyState) }),
+        excludeNiks: getCombinedExcludeLists().excludeNiks.filter(
+          (n) => !autoSltaSkippedNiks.has(n) || persistentExcludeNiks.has(n)
+        ),
+      };
+      const refreshResp = await sendTabMessageSafe(tabId, {
+        type: "CLICK_SSCASN_REFRESH_BUTTON",
+        armFastClaim,
+      });
+      if (refreshResp?.ok) {
+        autoSltaSkippedNiks.clear();
+        autoSltaLastClickGuard = { nik: "", until: 0 };
+        autoSltaSameNikAttemptCount = 0;
+        autoSltaLastAttemptedNik = "";
+        autoSltaListEmptyTicks = 0;
+        autoSltaListEmptySince = 0;
+        autoSltaButtonWaitStartedAt = 0;
+        autoSltaRefreshSweepCount = nextSweep;
+        autoSltaLastRefreshMethod = "button";
+        const extraCd = Number(opts.extraCooldownMs) > 0 ? Number(opts.extraCooldownMs) : 0;
+        autoSltaCooldownUntil = Date.now() + AUTO_LIST_REFRESH_MIN_COOLDOWN_MS + extraCd;
+        autoSltaAwaitingRefreshUntil = Date.now() + AUTO_LIST_REFRESH_MAX_WAIT_MS;
+        emitAuditEvent("list_refresh", {
+          meta: {
+            method: "button",
+            sweep: nextSweep,
+            empty_state: Boolean(opts.emptyState),
+            reason: reasonText,
+          },
+        });
+        setAutoSltaStatus(
+          `${actionPrefix}, menekan tombol Refresh (${autoSltaRefreshSweepCount}/${AUTO_LIST_REFRESH_MAX_SWEEPS})...`
+        );
+        return;
+      }
+      if (refreshResp?.reason === "disabled") {
+        if (!autoSltaButtonWaitStartedAt) {
+          autoSltaButtonWaitStartedAt = Date.now();
+        }
+        if (Date.now() - autoSltaButtonWaitStartedAt < AUTO_LIST_BUTTON_DISABLED_RELOAD_MS) {
+          autoSltaCooldownUntil = Date.now() + AUTO_LIST_POLL_INTERVAL_MS;
+          setAutoSltaStatus(`${actionPrefix}, menunggu proses Refresh SSCASN selesai...`);
+          return;
+        }
+      }
+    } catch {
+      // Fallback to full page reload below
+    }
+
+    autoSltaSkippedNiks.clear();
+    autoSltaLastClickGuard = { nik: "", until: 0 };
+    autoSltaSameNikAttemptCount = 0;
+    autoSltaLastAttemptedNik = "";
+    autoSltaListEmptyTicks = 0;
+    autoSltaListEmptySince = 0;
+    autoSltaButtonWaitStartedAt = 0;
+    autoSltaAwaitingRefreshUntil = 0;
+    autoSltaRefreshSweepCount = nextSweep;
+    autoSltaLastRefreshMethod = "reload";
+    autoSltaFilterAppliedOnList = false;
+    autoSltaCooldownUntil = Date.now() + (opts.emptyState ? 1800 : 1600);
+    emitAuditEvent("list_refresh", {
+      meta: {
+        method: "reload",
+        sweep: nextSweep,
+        empty_state: Boolean(opts.emptyState),
+        reason: reasonText,
+      },
+    });
+    setAutoSltaStatus(
+      `${actionPrefix}, me-refresh halaman SSCASN (${autoSltaRefreshSweepCount}/${AUTO_LIST_REFRESH_MAX_SWEEPS})...`
+    );
+    await sendTabMessageSafe(tabId, { type: "RELOAD_SSCASN_PAGE" });
+  }
+
+  async function handleAutoListError(tabId, st, modeLabel) {
+    const isS1 = autoMode === "s1";
+    const shortErr = formatListErrorSummary(st.listError);
+    const failedNik = autoSltaLastAttemptedNik || st.topApplicantNik || "";
+
+    try {
+      await sendTabMessageSafe(tabId, { type: "ACK_LIST_ERROR" });
+    } catch {
+      // ignore if tab navigated mid-ack
+    }
+
+    autoSltaLastClickGuard = { nik: "", until: 0 };
+    autoSltaSameNikAttemptCount = 0;
+    autoSltaLastAttemptedNik = "";
+
+    const availCount = isS1 ? (st.s1CardCount || 0) : (st.sltaCardCount || 0);
+    const totalCount = isS1 ? (st.totalS1CardCount || availCount) : (st.totalSltaCardCount || availCount);
+    emitAuditEvent("list_lock_error", {
+      meta: {
+        error_kind: shortErr,
+        skipped_cards: autoSltaSkippedNiks.size + (failedNik && !autoSltaSkippedNiks.has(failedNik) ? 1 : 0),
+        avail_cards: availCount,
+        total_cards: totalCount,
+      },
+    });
+
+    if (failedNik && !autoSltaSkippedNiks.has(failedNik)) {
+      autoSltaSkippedNiks.add(failedNik);
+      if (availCount > 1) {
+        autoSltaCooldownUntil = 0;
+        setAutoSltaStatus(
+          `⚠️ ${shortErr} (NIK ${failedNik}) — lewati & coba kartu berikutnya (${autoSltaSkippedNiks.size}/${totalCount || "?"})...`
+        );
+        await claimTopApplicantOnList(tabId, { isS1 });
+        return;
+      }
+    }
+
+    await refreshListAfterRoamingExhausted(tabId, shortErr, modeLabel);
+  }
+
+  function populateS1JabatanSelect() {
+    const sel = $("inAutoS1Jabatan");
+    if (!sel || !RULES) return;
+    sel.innerHTML = "";
+    const optAll = document.createElement("option");
+    optAll.value = "ALL_S1";
+    optAll.textContent = "Semua Jabatan S-1 (Filter Umum saja)";
+    sel.appendChild(optAll);
+
+    const s1List = window.VerdokRulesEngine?.getS1JabatanList
+      ? window.VerdokRulesEngine.getS1JabatanList(RULES)
+      : [];
+    s1List.forEach((j) => {
+      const opt = document.createElement("option");
+      opt.value = j.jabatan;
+      const shortName = j.jabatan.replace(
+        /Sistem Pemerintahan Berbasis Elektronik \(SPBE\)/i,
+        "SPBE"
+      );
+      opt.textContent = shortName;
+      sel.appendChild(opt);
+    });
+    if (autoS1Jabatan) sel.value = autoS1Jabatan;
+  }
+
+  function getActiveS1TargetLabel() {
+    if (!autoS1Jabatan || autoS1Jabatan === "ALL_S1") return "Semua S-1";
+    return autoS1Jabatan.replace(/Sistem Pemerintahan Berbasis Elektronik \(SPBE\)/i, "SPBE");
+  }
+
+  function setAutoSltaStatus(text) {
+    if ($("autoSltaStatus")) $("autoSltaStatus").textContent = text;
+  }
+
+  function updateAutoSltaUi() {
+    const isS1 = autoMode === "s1";
+    const btn = $("btnToggleAutoSlta");
+    const card = $("autoSltaCard");
+    const titleEl = $("autoModeTitle");
+    const wrapS1 = $("wrapS1TargetJabatan");
+    const btnSltaPill = $("btnModeSlta");
+    const btnS1Pill = $("btnModeS1");
+    const filterBtn = $("btnFilterSlta");
+    const quickBtn = $("btnQuickSlta");
+    const lblTr = $("lblAutoValidTranskrip");
+
+    if (card) card.classList.toggle("mode-s1", isS1);
+    if (wrapS1) wrapS1.classList.toggle("hidden", !isS1);
+    renderS1TmsHuntUi();
+    if (btnSltaPill) btnSltaPill.classList.toggle("active", !isS1);
+    if (btnS1Pill) btnS1Pill.classList.toggle("active", isS1);
+
+    if (titleEl) {
+      titleEl.innerHTML = isS1
+        ? "🤖 Auto S-1 Umum <small>(Buka & Scan Otomatis • Submit/F5 Manual)</small>"
+        : "🤖 Auto SLTA <small>(Buka & Scan Otomatis • Submit/F5 Manual)</small>";
+    }
+    if (filterBtn) {
+      filterBtn.textContent = isS1
+        ? `⚡ 1-Klik Filter: ${getActiveS1TargetLabel()} + Umum`
+        : "⚡ 1-Klik Filter: Pengadministrasi Perkantoran + Umum";
+    }
+    if (quickBtn) {
+      quickBtn.textContent = isS1
+        ? "⚡ Mode Cepat S-1 (KTP + Transkrip/Akred + Lamaran)"
+        : "⚡ Mode Cepat SLTA (KTP + 2 Dok)";
+    }
+    if (lblTr) {
+      lblTr.innerHTML = isS1
+        ? "Auto-centang <b>Valid</b> Transkrip+Akred S-1 (hanya jika Usia, Prodi, IPK cocok, cap/TTE & Akreditasi PT/Prodi berlaku/jeda bersih)"
+        : "Auto-centang <b>Valid</b> Transkrip SLTA (hanya jika judul/SKHUN/SKHU, cap stempel, identitas &amp; usia bersih)";
+    }
+
+    if (btn) {
+      if (autoSltaEnabled) {
+        btn.textContent = isS1 ? "⏹ Stop Auto S-1" : "⏹ Stop Auto SLTA";
+        btn.className = "btn btn-auto-on";
+        card?.classList.add("is-active");
+      } else {
+        btn.textContent = isS1 ? "▶ Mulai Auto S-1" : "▶ Mulai Auto SLTA";
+        btn.className = "btn btn-auto-off";
+        card?.classList.remove("is-active");
+      }
+    }
+  }
+
+  function setAutoMode(nextMode, { silent = false } = {}) {
+    const normalized = nextMode === "s1" ? "s1" : "slta";
+    if (autoSltaEnabled) {
+      stopAutoSlta(`Auto dimatikan karena pindah ke mode ${normalized === "s1" ? "S-1 Umum" : "SLTA Umum"}.`);
+    }
+    autoMode = normalized;
+    chrome.storage?.local?.set({ autoMode });
+    updateAutoSltaUi();
+    if (!silent) {
+      setAutoSltaStatus(
+        autoMode === "s1"
+          ? `Mode S-1 Umum (${getActiveS1TargetLabel()}). Saat ON: otomatis buka peserta S-1 Umum teratas → scan KTP + Transkrip/Akreditasi + Lamaran. F5 & Submit 100% manual.`
+          : "Nonaktif. Saat ON: di list otomatis buka peserta SLTA teratas → di detail otomatis jalankan Mode Cepat SLTA. Refresh (F5) & Submit 100% manual."
+      );
+    }
+  }
+
+  function stopAutoSlta(reasonText) {
+    autoSltaEnabled = false;
+    autoLastNotifiedDetailKey = "";
+    s1HuntPendingExit = null;
+    s1HuntUnchangedRefreshCount = 0;
+    s1HuntLastExhaustedSig = "";
+    if (autoSltaPollTimer) {
+      clearInterval(autoSltaPollTimer);
+      autoSltaPollTimer = null;
+    }
+    resetAutoListErrorState();
+    chrome.tabs?.query?.({ active: true, currentWindow: true })
+      ?.then?.(([tab]) => {
+        if (tab?.id && /bkn\.go\.id/i.test(tab.url || "")) {
+          chrome.tabs.sendMessage(tab.id, { type: "STOP_FAST_CLAIM" }).catch(() => {});
+        }
+      })
+      ?.catch?.(() => {});
+    chrome.storage?.local?.set({ autoSltaEnabled: false });
+    updateAutoSltaUi();
+    if (reasonText) {
+      emitAuditEvent("auto_paused", { meta: { reason: reasonText } });
+      setAutoSltaStatus(reasonText);
+    }
+  }
+
+  function startAutoSlta() {
+    unlockNotifAudio();
+    if (autoMode === "s1" && isS1TmsHuntActive()) {
+      const { want1Page, wantBiodata } = getS1TmsHuntTargets();
+      if (!want1Page && !wantBiodata) {
+        stopAutoSlta(
+          "Auto S-1 dijeda: centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan)."
+        );
+        return;
+      }
+    }
+    autoSltaEnabled = true;
+    autoSltaHandledDetailKey = "";
+    autoLastNotifiedDetailKey = "";
+    s1HuntPendingExit = null;
+    s1HuntUnchangedRefreshCount = 0;
+    s1HuntLastExhaustedSig = "";
+    autoSltaListEmptyTicks = 0;
+    autoSltaFilterAppliedOnList = false;
+    autoSltaCooldownUntil = 0;
+    autoSltaLastClickGuard = { nik: "", until: 0 };
+    resetAutoListErrorState();
+    chrome.storage?.local?.set({ autoSltaEnabled: true });
+    updateAutoSltaUi();
+    const label = autoMode === "s1" ? `Auto S-1 (${getActiveS1TargetLabel()})` : "Auto SLTA";
+    setAutoSltaStatus(`${label} aktif — memeriksa halaman SSCASN...`);
+    if (!autoSltaPollTimer) {
+      autoSltaPollTimer = setInterval(autoSltaTick, AUTO_LIST_POLL_INTERVAL_MS);
+    }
+    autoSltaTick();
+  }
+
+  async function sendTabMessageSafe(tabId, message) {
+    try {
+      return await chrome.tabs.sendMessage(tabId, message);
+    } catch {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+      return await chrome.tabs.sendMessage(tabId, message);
+    }
+  }
+
+  async function autoSltaTick() {
+    if (!autoSltaEnabled || autoSltaInFlight || Date.now() < autoSltaCooldownUntil) {
+      return;
+    }
+    autoSltaInFlight = true;
+    const isS1 = autoMode === "s1";
+    const modeLabel = isS1 ? "Auto S-1" : "Auto SLTA";
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id || !/bkn\.go\.id/i.test(tab.url || "")) {
+        setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
+        return;
+      }
+
+      if (isS1 && isS1TmsHuntActive()) {
+        const { want1Page, wantBiodata } = getS1TmsHuntTargets();
+        if (!want1Page && !wantBiodata) {
+          stopAutoSlta(
+            `${modeLabel} dijeda: centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan).`
+          );
+          return;
+        }
+      }
+
+      let stateResp;
+      const { excludeNiks, excludeRegs } = getCombinedExcludeLists();
+      const canFastClaimNow =
+        Date.now() >= autoSltaLastClickGuard.until &&
+        !autoSltaFilterAppliedOnList &&
+        !pendingClosedApplicant;
+      const allowFastClaimArm =
+        canFastClaimNow &&
+        !autoSltaHandledDetailKey &&
+        autoSltaSameNikAttemptCount < 2;
+      const prevNiksForGuard = autoSltaAwaitingRefreshUntil > 0 ? autoSltaLastKnownListNiks : [];
+      try {
+        stateResp = await sendTabMessageSafe(tab.id, {
+          type: "GET_SSCASN_PAGE_STATE",
+          knownDetailKey: autoSltaHandledDetailKey,
+          mode: autoMode,
+          targetJabatan: autoS1Jabatan,
+          excludeNiks,
+          excludeRegs,
+          previousNiks: prevNiksForGuard,
+          autoClaim:
+            allowFastClaimArm &&
+            !(autoSltaAwaitingRefreshUntil > 0 && Date.now() >= autoSltaAwaitingRefreshUntil),
+          armFastClaim: allowFastClaimArm
+            ? buildFastClaimPayload({
+                previousNiks: prevNiksForGuard,
+                emptyState: prevNiksForGuard.length === 0,
+              })
+            : { enabled: false },
+        });
+      } catch {
+        setAutoSltaStatus("Menunggu halaman SSCASN selesai dimuat...");
+        return;
+      }
+      if (!stateResp?.ok || !stateResp.state) return;
+      const st = stateResp.state;
+
+      if (st.pageType === "list") {
+        if (!autoAuditListEnteredAt) autoAuditListEnteredAt = Date.now();
+        autoSltaHandledDetailKey = "";
+        autoLastNotifiedDetailKey = "";
+        s1HuntPendingExit = null;
+        if (Array.isArray(st.allVisibleNiks) && st.allVisibleNiks.length > 0) {
+          autoSltaLastKnownListNiks = st.allVisibleNiks.slice();
+        } else if (Array.isArray(st.visibleNiks) && st.visibleNiks.length > 0) {
+          autoSltaLastKnownListNiks = Array.from(new Set([...st.visibleNiks, ...autoSltaSkippedNiks]));
+        } else if (st.topApplicantNik) {
+          autoSltaLastKnownListNiks = Array.from(new Set([st.topApplicantNik, ...autoSltaSkippedNiks]));
+        }
+
+        const pendingClose = st.pendingDetailClose || pendingClosedApplicant;
+        if (
+          pendingClose &&
+          (pendingClose.confirmedExit || Date.now() - (pendingClose.clickedAt || 0) <= 60000)
+        ) {
+          pendingClosedApplicant = null;
+          try {
+            chrome.storage?.local?.remove?.("verdokPendingDetailClose");
+          } catch {
+            // ignore
+          }
+          sendTabMessageSafe(tab.id, { type: "STOP_FAST_CLAIM" }).catch(() => {});
+          sendTabMessageSafe(tab.id, { type: "CLEAR_PENDING_DETAIL_CLOSE" }).catch(() => {});
+          if (pendingClose.source === "hunt") {
+            if (pendingClose.nik) addCappedSetItem(s1HuntSkippedNiks, pendingClose.nik);
+            if (pendingClose.noRegister) addCappedSetItem(s1HuntSkippedRegs, pendingClose.noRegister);
+            autoSltaLastClickGuard = { nik: "", until: 0 };
+            autoSltaSameNikAttemptCount = 0;
+            autoSltaLastAttemptedNik = "";
+            autoSltaCooldownUntil = Date.now() + 50;
+            return;
+          }
+          if (commitClosedApplicant(pendingClose)) {
+            autoSltaLastClickGuard = { nik: "", until: 0 };
+            autoSltaSameNikAttemptCount = 0;
+            autoSltaLastAttemptedNik = "";
+            const who = pendingClose.nik
+              ? `NIK ${pendingClose.nik}`
+              : `No. Reg ${pendingClose.noRegister}`;
+            setAutoSltaStatus(`⏭️ Pelamar ${who} di-Close — dilewati & tidak akan dibuka lagi.`);
+            autoSltaCooldownUntil = Date.now() + 50;
+            return;
+          }
+        }
+
+        const online = await ensureOcrOnlineFast();
+        if (!online) {
+          stopAutoSlta(`${modeLabel} dijeda: Local OCR Server offline. Jalankan ./start.sh terlebih dulu.`);
+          return;
+        }
+
+        if (st.autoClaimed?.ok) {
+          recordClickedApplicant(st.autoClaimed.nik || st.topApplicantNik || "");
+        }
+
+        if (st.listError) {
+          await handleAutoListError(tab.id, st, modeLabel);
+          return;
+        }
+
+        if (st.autoClaimed?.ok) {
+          return;
+        }
+
+        if (!st.filterActive) {
+          autoSltaAwaitingRefreshUntil = 0;
+          autoSltaButtonWaitStartedAt = 0;
+          const filterLabel = isS1 ? `${getActiveS1TargetLabel()} + Umum` : "SLTA (Pengadministrasi Perkantoran + Umum)";
+          if (!autoSltaFilterAppliedOnList) {
+            autoSltaFilterAppliedOnList = true;
+            autoSltaFilterWaitStartedAt = Date.now();
+            setAutoSltaStatus(`Memasang filter ${filterLabel}...`);
+            await sendTabMessageSafe(
+              tab.id,
+              isS1
+                ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan }
+                : { type: "APPLY_SLTA_UMUM_FILTER" }
+            );
+            autoSltaCooldownUntil = Date.now() + 250;
+          } else {
+            if (!autoSltaFilterWaitStartedAt) {
+              autoSltaFilterWaitStartedAt = Date.now();
+            }
+            autoSltaListEmptyTicks += 1;
+            setAutoSltaStatus(`Menunggu filter ${filterLabel} aktif...`);
+            if (Date.now() - autoSltaFilterWaitStartedAt >= AUTO_LIST_FILTER_WAIT_MS) {
+              stopAutoSlta(`${modeLabel} dijeda: filter ${filterLabel} tidak kunjung aktif. Cek filter di SSCASN lalu klik Mulai lagi.`);
+            }
+          }
+          return;
+        }
+
+        autoSltaFilterAppliedOnList = false;
+        autoSltaFilterWaitStartedAt = 0;
+        const cardCount = isS1 ? (st.s1CardCount || 0) : (st.sltaCardCount || 0);
+        const totalCardCount = isS1 ? (st.totalS1CardCount || 0) : (st.totalSltaCardCount || 0);
+        if (cardCount === 0) {
+          if (autoSltaAwaitingRefreshUntil > 0) {
+            if (st.refreshPending) {
+              setAutoSltaStatus("Menunggu hasil Refresh SSCASN...");
+              return;
+            }
+            if (!st.refreshSettled && Date.now() < autoSltaAwaitingRefreshUntil) {
+              return;
+            }
+            autoSltaAwaitingRefreshUntil = 0;
+          }
+          if (totalCardCount > 0 && autoSltaSkippedNiks.size > 0) {
+            await refreshListAfterRoamingExhausted(tab.id, "Semua kartu di halaman ini terkunci", modeLabel);
+            return;
+          }
+          if (totalCardCount > 0 && isS1 && isS1TmsHuntActive()) {
+            const batchSig = (Array.isArray(st.allVisibleNiks) ? st.allVisibleNiks : [])
+              .slice()
+              .sort()
+              .join(",");
+            if (batchSig && batchSig === s1HuntLastExhaustedSig) {
+              s1HuntUnchangedRefreshCount += 1;
+            } else {
+              s1HuntLastExhaustedSig = batchSig;
+              s1HuntUnchangedRefreshCount = 0;
+            }
+            if (s1HuntUnchangedRefreshCount >= S1_HUNT_MAX_UNCHANGED_REFRESHES) {
+              stopAutoSlta(
+                `${modeLabel} dijeda: ${S1_HUNT_MAX_UNCHANGED_REFRESHES}x Refresh berturut-turut menampilkan daftar kartu S-1 yang sama (semua sudah dilewati). Pindah halaman SSCASN, tunggu pelamar baru, atau uncheck/Reset.`
+              );
+              return;
+            }
+            await refreshListAfterRoamingExhausted(
+              tab.id,
+              "Semua kartu S-1 di halaman ini sudah dilewati (bukan target TMS)",
+              modeLabel,
+              {
+                extraCooldownMs: s1HuntUnchangedRefreshCount > 0 ? S1_HUNT_UNCHANGED_BACKOFF_MS : 0,
+              }
+            );
+            return;
+          }
+          if (totalCardCount > 0 && isSkipClosedEnabled() && closedSkippedApplicants.size > 0) {
+            stopAutoSlta(
+              `${modeLabel} dijeda: semua ${totalCardCount} kartu di halaman ini sudah pernah di-Close. Pindah halaman SSCASN, Refresh manual, atau klik Reset.`
+            );
+            return;
+          }
+          if (st.listEmptyState) {
+            await refreshListAfterRoamingExhausted(tab.id, "Data Tidak Ditemukan", modeLabel, { emptyState: true });
+            return;
+          }
+          if (!autoSltaListEmptySince) {
+            autoSltaListEmptySince = Date.now();
+          }
+          autoSltaListEmptyTicks += 1;
+          setAutoSltaStatus(
+            isS1
+              ? `Menunggu kartu pelamar S-1 Umum (${getActiveS1TargetLabel()}) termuat...`
+              : "Menunggu kartu pelamar SLTA Umum termuat..."
+          );
+          if (Date.now() - autoSltaListEmptySince >= AUTO_LIST_EMPTY_NO_BANNER_MS) {
+            await refreshListAfterRoamingExhausted(
+              tab.id,
+              isS1
+                ? `Belum ada kartu S-1 Umum (${getActiveS1TargetLabel()})`
+                : "Belum ada kartu SLTA Umum",
+              modeLabel,
+              { emptyState: true }
+            );
+          }
+          return;
+        }
+
+        autoSltaListEmptySince = 0;
+        if (autoSltaAwaitingRefreshUntil > 0) {
+          const topIsOldCard =
+            Boolean(st.topApplicantNik) && autoSltaLastKnownListNiks.includes(st.topApplicantNik);
+          if (st.refreshPending && topIsOldCard) {
+            return;
+          }
+          autoSltaAwaitingRefreshUntil = 0;
+        }
+
+        // Prevent accidental double-click while navigation to /detail is still in flight
+        if (Date.now() < autoSltaLastClickGuard.until) {
+          return;
+        }
+
+        const topNik = st.topApplicantNik || "";
+        if (topNik && topNik === autoSltaLastAttemptedNik && autoSltaSameNikAttemptCount >= 2) {
+          autoSltaSkippedNiks.add(topNik);
+          autoSltaSameNikAttemptCount = 0;
+          autoSltaLastAttemptedNik = "";
+          autoSltaLastClickGuard = { nik: "", until: 0 };
+          if (cardCount > 1) {
+            autoSltaCooldownUntil = 0;
+            setAutoSltaStatus(
+              `⚠️ Detail NIK ${topNik} tidak terbuka — lewati & coba kartu berikutnya (${autoSltaSkippedNiks.size}/${totalCardCount || "?"})...`
+            );
+            await claimTopApplicantOnList(tab.id, { isS1 });
+            return;
+          }
+          await refreshListAfterRoamingExhausted(tab.id, `Detail NIK ${topNik} tidak terbuka`, modeLabel);
+          return;
+        }
+
+        autoSltaListEmptyTicks = 0;
+        if (isS1 && isS1TmsHuntActive()) {
+          const { want1Page, wantBiodata } = getS1TmsHuntTargets();
+          if (!want1Page && !wantBiodata) {
+            stopAutoSlta(
+              `${modeLabel} dijeda: centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan).`
+            );
+            return;
+          }
+        }
+        s1HuntUnchangedRefreshCount = 0;
+        s1HuntLastExhaustedSig = "";
+        const skipCount = autoSltaSkippedNiks.size;
+        const tryPrefix = skipCount > 0 ? `kartu #${skipCount + 1}` : "teratas";
+        setAutoSltaStatus(
+          isS1
+            ? `Membuka peserta S-1 Umum ${tryPrefix}...`
+            : `Membuka peserta SLTA Umum ${tryPrefix}...`
+        );
+        await claimTopApplicantOnList(tab.id, { isS1, topNikFallback: topNik });
+        return;
+      }
+
+      if (st.pageType === "detail") {
+        autoSltaListEmptyTicks = 0;
+        autoSltaFilterAppliedOnList = false;
+        autoSltaLastClickGuard = { nik: "", until: 0 };
+        s1HuntUnchangedRefreshCount = 0;
+        s1HuntLastExhaustedSig = "";
+        resetAutoListErrorState();
+
+        if (
+          pendingClosedApplicant &&
+          st.applicantKey &&
+          st.applicantKey !== pendingClosedApplicant.nik &&
+          st.applicantKey !== pendingClosedApplicant.noRegister &&
+          st.applicantKey !== pendingClosedApplicant.applicantKey
+        ) {
+          pendingClosedApplicant = null;
+          try {
+            chrome.storage?.local?.remove?.("verdokPendingDetailClose");
+          } catch {
+            // ignore
+          }
+        }
+
+        if (!st.detailReady) {
+          setAutoSltaStatus("Menunggu biodata & dokumen pelamar termuat...");
+          return;
+        }
+        if (s1HuntPendingExit && st.applicantKey && st.applicantKey !== s1HuntPendingExit.key) {
+          s1HuntPendingExit = null;
+        }
+        if (st.applicantKey && st.applicantKey === autoSltaHandledDetailKey) {
+          if (
+            s1HuntPendingExit &&
+            s1HuntPendingExit.key === st.applicantKey &&
+            Date.now() - s1HuntPendingExit.since >= S1_HUNT_STUCK_EXIT_MS
+          ) {
+            stopAutoSlta(
+              `${modeLabel} dijeda: halaman detail masih berada pada pelamar yang sama setelah mencoba keluar otomatis. Tutup/Refresh manual lalu klik Mulai lagi.`
+            );
+          }
+          return;
+        }
+        if (isS1 ? !st.isS1Detail : !st.isSltaDetail) {
+          stopAutoSlta(
+            isS1
+              ? "Auto S-1 dijeda: halaman detail ini bukan pelamar S-1 Formasi Umum."
+              : "Auto SLTA dijeda: halaman detail ini bukan SLTA Pengadministrasi Perkantoran Umum."
+          );
+          return;
+        }
+
+        const nowDetailReady = Date.now();
+        const listWaitMs = autoAuditListEnteredAt > 0 ? Math.max(0, nowDetailReady - autoAuditListEnteredAt) : null;
+        const clickToDetailMs = autoAuditLastClickAt > 0 ? Math.max(0, nowDetailReady - autoAuditLastClickAt) : null;
+        autoAuditListEnteredAt = 0;
+        autoAuditLastClickAt = 0;
+        emitAuditEvent("detail_ready", {
+          durationMs: clickToDetailMs,
+          meta: {
+            list_wait_ms: listWaitMs,
+            click_to_detail_ms: clickToDetailMs,
+            jabatan_scope: isS1 ? getActiveS1TargetLabel() : "SLTA",
+          },
+        });
+
+        if (isS1 && isS1TmsHuntActive()) {
+          setAutoSltaStatus("🎯 Cari TMS Cepat S-1: cek biodata & jumlah halaman Transkrip dulu...");
+          const tProbe0 = Date.now();
+          const probe = await runS1TmsHuntProbe(tab.id, st);
+          emitAuditEvent("hunt_probe_done", {
+            durationMs: Math.max(0, Date.now() - tProbe0),
+            meta: {
+              action: probe?.action || "unknown",
+              page_count: Number(probe?.pageCount) || 0,
+              hit_reason: probe?.hitReason || "",
+              reason: probe?.reason || "",
+            },
+          });
+          if (!autoSltaEnabled || !isS1TmsHuntActive() || probe?.action === "aborted") {
+            return;
+          }
+          if (probe?.action === "pause") {
+            stopAutoSlta(`${modeLabel} dijeda: ${probe.error || "tidak memenuhi syarat Cari TMS Cepat S-1."}`);
+            return;
+          }
+          if (probe?.action === "skip") {
+            const skipNik = String(probe.nik || st.applicantKey || "").trim();
+            const skipReg = String(probe.noRegister || "").trim();
+            if (skipNik) addCappedSetItem(s1HuntSkippedNiks, skipNik);
+            if (skipReg) addCappedSetItem(s1HuntSkippedRegs, skipReg);
+            s1HuntSkippedCount += 1;
+            renderS1TmsHuntUi();
+            const handledKey = st.applicantKey || skipNik || "handled";
+            const pgTag = probe.pageCount ? `Transkrip ${probe.pageCount} hal` : "Biodata bukan TMS";
+            setAutoSltaStatus(`⏭️ Skip #${s1HuntSkippedCount} (${pgTag}) — menutup pelamar & cari berikutnya...`);
+            const exitResp = await sendTabMessageSafe(tab.id, { type: "EXIT_DETAIL_TO_LIST" }).catch((err) => ({
+              ok: false,
+              error: err?.message || "gagal menghubungi halaman SSCASN",
+            }));
+            if (!exitResp?.ok) {
+              stopAutoSlta(
+                `${modeLabel} dijeda: gagal keluar otomatis dari halaman detail (${exitResp?.error || "error"}). Tutup/Refresh manual.`
+              );
+              return;
+            }
+            autoSltaHandledDetailKey = handledKey;
+            s1HuntPendingExit = { key: handledKey, since: Date.now() };
+            autoSltaCooldownUntil = Date.now() + 120;
+            return;
+          }
+
+          if (probe?.action === "hit") {
+            triggerAutoNotifSound("tms_found", st.applicantKey || st.url || "detail");
+          }
+          setAutoSltaStatus(
+            probe?.action === "hit"
+              ? `🎯 KETEMU TARGET TMS (${probe.hitReason})! Melengkapi scan KTP + Transkrip + Lamaran...`
+              : `⚠️ Cek halaman Transkrip gagal (${probe?.reason || "fallback"}) — menjalankan scan lengkap...`
+          );
+          const tQuickS1Hunt0 = Date.now();
+          const summary = await runQuickS1Check(st.pageData || null, {
+            prefetchedTranskripBlob: probe?.prefetchedTranskripBlob || null,
+            prefetchedTranskripOcr: probe?.prefetchedTranskripOcr || null,
+            huntHitReason: probe?.action === "hit" ? probe.hitReason : "",
+          });
+          emitAuditEvent("quick_check_done", {
+            durationMs: Math.max(0, Date.now() - tQuickS1Hunt0),
+            meta: {
+              ok: Boolean(summary?.ok),
+              has_tms: Boolean(summary?.hasTms),
+              has_warn: Boolean(summary?.hasWarn),
+              action: probe?.action || "fallback_full",
+            },
+          });
+          if (!autoSltaEnabled) return;
+          if (!summary?.ok) {
+            stopAutoSlta(`${modeLabel} dijeda: ${summary?.error || "gagal menjalankan Mode Cepat S-1."}`);
+            return;
+          }
+          autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
+          const speedTag = summary.elapsedSec ? ` (${summary.elapsedSec} dtk)` : "";
+          if (probe?.action === "hit") {
+            setAutoSltaStatus(
+              `🎯 TARGET TMS DITEMUKAN${speedTag}: ${probe.hitReason}. Cek visual lalu Submit manual (atau Close untuk lanjut).`
+            );
+          } else if (summary.hasTms) {
+            triggerAutoNotifSound("tms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
+            setAutoSltaStatus(`⛔ Ada potensi TMS${speedTag} — cek detail lalu Submit manual, atau Close/F5 untuk skip.`);
+          } else {
+            setAutoSltaStatus(`⚠️ Cek manual${speedTag} (fallback gagal hitung halaman) — Submit atau Close untuk lanjut.`);
+          }
+          return;
+        }
+
+        triggerAutoNotifSound("found", st.applicantKey || st.url || "detail");
+        setAutoSltaStatus(
+          isS1
+            ? "⚡ Menjalankan Mode Cepat S-1 (paralel)..."
+            : "⚡ Menjalankan Mode Cepat SLTA (paralel)..."
+        );
+        const tQuick0 = Date.now();
+        const summary = isS1
+          ? await runQuickS1Check(st.pageData || null)
+          : await runQuickSltaCheck(st.pageData || null);
+        emitAuditEvent("quick_check_done", {
+          durationMs: Math.max(0, Date.now() - tQuick0),
+          meta: {
+            ok: Boolean(summary?.ok),
+            has_tms: Boolean(summary?.hasTms),
+            has_warn: Boolean(summary?.hasWarn),
+          },
+        });
+        if (!autoSltaEnabled) return;
+
+        if (!summary?.ok) {
+          stopAutoSlta(`${modeLabel} dijeda: ${summary?.error || `gagal menjalankan Mode Cepat ${isS1 ? "S-1" : "SLTA"}.`}`);
+          return;
+        }
+
+        autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
+        const speedTag = summary.elapsedSec ? ` (${summary.elapsedSec} dtk)` : "";
+        if (summary.hasTms) {
+          setAutoSltaStatus(`⛔ Ada potensi TMS${speedTag} — cek detail lalu Submit manual, atau tekan F5 untuk skip.`);
+        } else if (summary.hasWarn) {
+          setAutoSltaStatus(`⚠️ Ada catatan/beda data${speedTag} — cek visual lalu Submit manual, atau tekan F5 untuk skip.`);
+        } else {
+          setAutoSltaStatus(`✅ Peserta aman${speedTag}! Cek sekilas lalu Submit manual (Auto lanjut saat balik ke list).`);
+        }
+        return;
+      }
+
+      setAutoSltaStatus(`Buka halaman Daftar Pelamar Verifikator SSCASN untuk menjalankan ${modeLabel}.`);
+    } finally {
+      autoSltaInFlight = false;
+    }
+  }
+
+  populateS1JabatanSelect();
+
+  if ($("btnModeSlta")) {
+    $("btnModeSlta").addEventListener("click", () => setAutoMode("slta"));
+  }
+  if ($("btnModeS1")) {
+    $("btnModeS1").addEventListener("click", () => setAutoMode("s1"));
+  }
+  if ($("inAutoS1Jabatan")) {
+    $("inAutoS1Jabatan").addEventListener("change", () => {
+      autoS1Jabatan = $("inAutoS1Jabatan").value || "ALL_S1";
+      autoSltaFilterAppliedOnList = false;
+      chrome.storage?.local?.set({ autoS1Jabatan });
+      updateAutoSltaUi();
+    });
+  }
+
+  $("btnToggleAutoSlta").addEventListener("click", () => {
+    if (autoSltaEnabled) {
+      stopAutoSlta(`${autoMode === "s1" ? "Auto S-1" : "Auto SLTA"} dimatikan manual.`);
+    } else {
+      startAutoSlta();
+    }
+  });
+
+  updateAutoSltaUi();
+
+  $("btnQuickSlta").addEventListener("click", () =>
+    autoMode === "s1" ? runQuickS1Check(null) : runQuickSltaCheck(null)
+  );
+  $("btnReadPage").addEventListener("click", () => readFromActiveTab(null));
+  $("btnReset").addEventListener("click", () => {
+    ["inProdi", "inTglKtp", "inTglIjazah", "inIpk", "inTglLulus", "inYoutube"].forEach((id) => ($(id).value = ""));
+    $("inFormasi").value = "Umum";
+    $("inJabatan").value = "";
+    $("ytResult").innerHTML = "";
+    $("sltaQuickResults").innerHTML = "";
+    DETECTED_PAGE_DOCS = [];
+    CURRENT_SSCASN_IDENTITY = {
+      nik: "",
+      nama: "",
+      tempat_lahir: "",
+      tgl_lahir: "",
+      tempat_lahir_ijazah: "",
+      tgl_lahir_ijazah: "",
+    };
+    CURRENT_APPLICANT_META = {
+      tgl_lulus: "",
+      tahun_lulus: "",
+      ipk: "",
+      prodi: "",
+      jabatan: "",
+    };
+    renderDetectedPageDocs();
+    runVerification();
+  });
+  $("btnCheckYt").addEventListener("click", checkYoutubeLink);
+
+  // Drop zone for local OCR
+  const dz = $("dropZone");
+  const fi = $("fileInput");
+  dz.addEventListener("click", () => fi.click());
+  dz.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dz.classList.add("dragover");
+  });
+  dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+  dz.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dz.classList.remove("dragover");
+    if (e.dataTransfer.files?.[0]) sendFileToOcr(e.dataTransfer.files[0]);
+  });
+  fi.addEventListener("change", () => {
+    if (fi.files?.[0]) sendFileToOcr(fi.files[0]);
+  });
+
+  // Excel Pelamar (by-request) controls
+  $("btnSyncStb").addEventListener("click", triggerSyncStb);
+  $("btnLoadLocal").addEventListener("click", triggerLoadLocal);
+  $("btnUploadExcel").addEventListener("click", () => $("excelFileInput").click());
+  $("excelFileInput").addEventListener("change", () => {
+    if ($("excelFileInput").files?.[0]) triggerUploadExcel($("excelFileInput").files[0]);
+  });
+  chrome.runtime?.onMessage?.addListener?.((msg) => {
+    if (msg?.type === "SSCASN_DETAIL_CLOSE_CLICKED") {
+      pendingClosedApplicant = {
+        nik: String(msg.nik || "").trim(),
+        noRegister: String(msg.noRegister || "").trim(),
+        nama: String(msg.nama || "").trim(),
+        applicantKey: String(msg.applicantKey || "").trim(),
+        clickedAt: Number(msg.clickedAt || Date.now()),
+        confirmedExit: Boolean(msg.confirmedExit),
+      };
+    } else if (msg?.type === "SSCASN_DETAIL_CLOSE_CLEARED") {
+      pendingClosedApplicant = null;
+    } else if (msg?.type === "SSCASN_FAST_CLAIMED" && autoSltaEnabled) {
+      autoSltaAwaitingRefreshUntil = 0;
+      autoSltaButtonWaitStartedAt = 0;
+      const claimedNik = String(msg.nik || "").trim();
+      setAutoSltaStatus(`⚡ Cepat: membuka detail pelamar${claimedNik ? " (NIK " + claimedNik + ")" : ""}...`);
+    }
+  });
+
+  chrome.storage?.onChanged?.addListener?.((changes, area) => {
+    if (area !== "local") return;
+    if (changes.verdokPendingDetailClose) {
+      pendingClosedApplicant = changes.verdokPendingDetailClose.newValue || null;
+    }
+  });
+
+  chrome.storage?.local?.get(
+    [
+      "hideKhusus",
+      "autoValidTranskrip",
+      "autoValidSuratLamaran",
+      "autoSelectTmsReason",
+      "autoHighlightDocs",
+      "skipClosedApplicant",
+      "closedSkippedApplicants",
+      "verdokPendingDetailClose",
+      "autoMode",
+      "autoS1Jabatan",
+      "s1TmsHuntEnabled",
+      "s1TmsHunt1Page",
+      "s1TmsHuntBiodata",
+      "autoNotifSound",
+    ],
+    (res) => {
+      $("chkHideKhusus").checked = Boolean(res?.hideKhusus);
+      if ($("chkAutoValidTranskrip")) {
+        $("chkAutoValidTranskrip").checked =
+          typeof res?.autoValidTranskrip === "boolean" ? res.autoValidTranskrip : true;
+      }
+      if ($("chkAutoValidLamaran")) {
+        $("chkAutoValidLamaran").checked =
+          typeof res?.autoValidSuratLamaran === "boolean" ? res.autoValidSuratLamaran : true;
+      }
+      if ($("chkAutoSelectTms")) {
+        $("chkAutoSelectTms").checked =
+          typeof res?.autoSelectTmsReason === "boolean" ? res.autoSelectTmsReason : true;
+      }
+      if ($("chkAutoHighlightDocs")) {
+        $("chkAutoHighlightDocs").checked =
+          typeof res?.autoHighlightDocs === "boolean" ? res.autoHighlightDocs : true;
+      }
+      skipClosedApplicantEnabled =
+        typeof res?.skipClosedApplicant === "boolean" ? res.skipClosedApplicant : true;
+      if ($("chkSkipClosedApplicant")) {
+        $("chkSkipClosedApplicant").checked = skipClosedApplicantEnabled;
+      }
+      if (Array.isArray(res?.closedSkippedApplicants)) {
+        closedSkippedApplicants.clear();
+        for (const item of res.closedSkippedApplicants) {
+          const nik = String(item?.nik || "").trim();
+          const noRegister = String(item?.noRegister || "").trim();
+          const key = nik || (noRegister ? `reg:${noRegister}` : "");
+          if (!key) continue;
+          closedSkippedApplicants.set(key, {
+            nik,
+            noRegister,
+            nama: String(item?.nama || "").trim(),
+            closedAt: Number(item?.closedAt || Date.now()),
+          });
+        }
+        pruneClosedSkippedApplicants();
+      }
+      if (res?.verdokPendingDetailClose) {
+        pendingClosedApplicant = res.verdokPendingDetailClose;
+      }
+      renderClosedSkippedUi();
+      if (typeof res?.autoS1Jabatan === "string" && res.autoS1Jabatan) {
+        autoS1Jabatan = res.autoS1Jabatan;
+        if ($("inAutoS1Jabatan")) $("inAutoS1Jabatan").value = autoS1Jabatan;
+      }
+      s1TmsHuntEnabled = Boolean(res?.s1TmsHuntEnabled);
+      s1TmsHunt1Page = typeof res?.s1TmsHunt1Page === "boolean" ? res.s1TmsHunt1Page : true;
+      s1TmsHuntBiodata = typeof res?.s1TmsHuntBiodata === "boolean" ? res.s1TmsHuntBiodata : true;
+      autoNotifSoundEnabled =
+        typeof res?.autoNotifSound === "boolean" ? res.autoNotifSound : true;
+      if ($("chkS1TmsHunt")) $("chkS1TmsHunt").checked = s1TmsHuntEnabled;
+      if ($("chkS1TmsHunt1Page")) $("chkS1TmsHunt1Page").checked = s1TmsHunt1Page;
+      if ($("chkS1TmsHuntBiodata")) $("chkS1TmsHuntBiodata").checked = s1TmsHuntBiodata;
+      if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
+      if (res?.autoMode === "s1" || res?.autoMode === "slta") {
+        setAutoMode(res.autoMode, { silent: true });
+      } else {
+        renderS1TmsHuntUi();
+      }
+    }
+  );
+  $("chkHideKhusus").addEventListener("change", () => {
+    const val = $("chkHideKhusus").checked;
+    chrome.storage?.local?.set({ hideKhusus: val });
+    notifyDashboardRefresh();
+  });
+  if ($("chkAutoValidTranskrip")) {
+    $("chkAutoValidTranskrip").addEventListener("change", () => {
+      chrome.storage?.local?.set({ autoValidTranskrip: $("chkAutoValidTranskrip").checked });
+    });
+  }
+  if ($("chkAutoValidLamaran")) {
+    $("chkAutoValidLamaran").addEventListener("change", () => {
+      chrome.storage?.local?.set({ autoValidSuratLamaran: $("chkAutoValidLamaran").checked });
+    });
+  }
+  if ($("chkAutoSelectTms")) {
+    $("chkAutoSelectTms").addEventListener("change", () => {
+      chrome.storage?.local?.set({ autoSelectTmsReason: $("chkAutoSelectTms").checked });
+    });
+  }
+  if ($("chkAutoHighlightDocs")) {
+    $("chkAutoHighlightDocs").addEventListener("change", async () => {
+      const enabled = $("chkAutoHighlightDocs").checked;
+      chrome.storage?.local?.set({ autoHighlightDocs: enabled });
+      if (!enabled) {
+        try {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (tab?.id) {
+            await chrome.tabs.sendMessage(tab.id, { type: "CLEAR_DOC_HIGHLIGHTS" });
+          }
+        } catch {
+          // ignore if tab not on SSCASN
+        }
+      }
+    });
+  }
+  if ($("chkSkipClosedApplicant")) {
+    $("chkSkipClosedApplicant").addEventListener("change", () => {
+      skipClosedApplicantEnabled = Boolean($("chkSkipClosedApplicant").checked);
+      chrome.storage?.local?.set?.({ skipClosedApplicant: skipClosedApplicantEnabled });
+      if (!skipClosedApplicantEnabled) {
+        pendingClosedApplicant = null;
+        try {
+          chrome.storage?.local?.remove?.("verdokPendingDetailClose");
+        } catch {
+          // ignore
+        }
+      }
+    });
+  }
+  if ($("btnResetClosedSkipped")) {
+    $("btnResetClosedSkipped").addEventListener("click", () => {
+      clearAllClosedSkippedApplicants();
+      showToast("Daftar pelamar di-Close dibersihkan!");
+    });
+  }
+  if ($("chkAutoNotifSound")) {
+    $("chkAutoNotifSound").addEventListener("change", () => {
+      autoNotifSoundEnabled = Boolean($("chkAutoNotifSound").checked);
+      chrome.storage?.local?.set?.({ autoNotifSound: autoNotifSoundEnabled });
+      if (autoNotifSoundEnabled) {
+        unlockNotifAudio();
+      }
+    });
+  }
+  if ($("btnTestNotifSound")) {
+    $("btnTestNotifSound").addEventListener("click", () => {
+      unlockNotifAudio();
+      const kind = autoMode === "s1" && isS1TmsHuntActive() ? "tms_found" : "found";
+      playNotifSound(kind, "manual_test");
+    });
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("pointerdown", unlockNotifAudio, { passive: true });
+    document.addEventListener("keydown", unlockNotifAudio, { passive: true });
+  }
+  if ($("chkS1TmsHunt")) {
+    $("chkS1TmsHunt").addEventListener("change", () => {
+      s1TmsHuntEnabled = Boolean($("chkS1TmsHunt").checked);
+      chrome.storage?.local?.set?.({ s1TmsHuntEnabled });
+      if (!s1TmsHuntEnabled) {
+        s1HuntSkippedNiks.clear();
+        s1HuntSkippedRegs.clear();
+        s1HuntSkippedCount = 0;
+      }
+      renderS1TmsHuntUi();
+    });
+  }
+  if ($("chkS1TmsHunt1Page")) {
+    $("chkS1TmsHunt1Page").addEventListener("change", () => {
+      s1TmsHunt1Page = Boolean($("chkS1TmsHunt1Page").checked);
+      chrome.storage?.local?.set?.({ s1TmsHunt1Page });
+    });
+  }
+  if ($("chkS1TmsHuntBiodata")) {
+    $("chkS1TmsHuntBiodata").addEventListener("change", () => {
+      s1TmsHuntBiodata = Boolean($("chkS1TmsHuntBiodata").checked);
+      chrome.storage?.local?.set?.({ s1TmsHuntBiodata });
+    });
+  }
+
+  $("btnFilterSlta").addEventListener("click", async () => {
+    const btn = $("btnFilterSlta");
+    const st = $("filterStatus");
+    const isS1 = autoMode === "s1";
+    const filterMsg = isS1
+      ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan }
+      : { type: "APPLY_SLTA_UMUM_FILTER" };
+    btn.disabled = true;
+    st.textContent = isS1
+      ? `Menerapkan filter ${getActiveS1TargetLabel()} & Formasi: UMUM...`
+      : "Menerapkan filter Jabatan: PENGADMINISTRASI PERKANTORAN & Formasi: UMUM...";
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) throw new Error("Tab aktif tidak ditemukan.");
+      let resp;
+      try {
+        resp = await chrome.tabs.sendMessage(tab.id, filterMsg);
+      } catch {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+        resp = await chrome.tabs.sendMessage(tab.id, filterMsg);
+      }
+      if (resp?.ok) {
+        st.textContent = resp.message || "Filter diterapkan!";
+        showToast(isS1 ? "Filter S-1 Umum diterapkan!" : "Filter SLTA Umum diterapkan!");
+      } else {
+        st.textContent = resp?.error || resp?.message || "Gagal menerapkan filter.";
+      }
+    } catch (err) {
+      st.textContent = `Gagal: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // TMS templates
+  initTmsChips();
+  $("tmsSearch").addEventListener("input", renderTmsTemplates);
+  renderTmsTemplates();
+
+  runVerification();
+  checkOcrHealth();
+  refreshExcelStatus();
+  setInterval(checkOcrHealth, 10000);
+}
+
+init();

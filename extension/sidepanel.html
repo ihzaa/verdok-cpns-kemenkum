@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verdok CPNS Kemenkum 2026 Co-Pilot</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">Verdok Kemenkum 2026</div>
+      <div class="brand-sub">READ-ONLY CO-PILOT • TIDAK AUTO-SUBMIT</div>
+    </div>
+    <div id="ocrBadge" class="badge badge-offline" title="Status Local OCR Server (127.0.0.1:8765)">
+      OCR: Offline
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="verif">1. Verifikasi</button>
+    <button class="tab" data-tab="ocr">2. Scan PDF/OCR</button>
+    <button class="tab" data-tab="tms">3. Template TMS</button>
+  </nav>
+
+  <!-- TAB 1: VERIFIKASI -->
+  <main id="tab-verif" class="tab-content active">
+    <section class="card" style="background:#f8fbff; border-color:#bdd0ea;">
+      <div class="card-title" style="display:flex; justify-content:space-between; align-items:center;">
+        <span>Data Excel Pelamar (By-Request)</span>
+        <span id="excelCountBadge" style="font-size:11px; color:#0f3d7a;">Belum dimuat</span>
+      </div>
+      <div id="excelMetaText" class="hint-text" style="margin-bottom:6px;">
+        Muat Excel untuk menandai otomatis kartu <b>🟢 UMUM</b> vs <b>⛔ KHUSUS</b> di Daftar Pelamar.
+      </div>
+      <div class="action-bar" style="margin-bottom:6px;">
+        <button id="btnSyncStb" class="btn btn-primary" style="font-size:11px; padding:6px 8px;">Get Excel STB</button>
+        <button id="btnLoadLocal" class="btn btn-secondary" style="font-size:11px; padding:6px 8px;">Downloads</button>
+        <button id="btnUploadExcel" class="btn btn-ghost" style="font-size:11px; padding:6px 8px;">Upload .xlsx</button>
+        <input id="excelFileInput" type="file" accept=".xlsx" class="hidden" />
+      </div>
+      <label style="display:flex; align-items:center; gap:6px; margin:0 0 8px 0; cursor:pointer;">
+        <input id="chkHideKhusus" type="checkbox" style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11.5px; color:#8c1919;">Sembunyikan kartu Formasi Khusus (Disabilitas/Cum Laude/OAP)</span>
+      </label>
+      <button id="btnFilterSlta" class="btn btn-secondary" style="width:100%; font-size:11.5px; padding:7px 8px; border:1px solid #9cb3d1;">
+        ⚡ 1-Klik Filter: Pengadministrasi Perkantoran + Umum
+      </button>
+      <div id="filterStatus" class="hint-text" style="margin:4px 0 0 0;"></div>
+    </section>
+
+    <section id="autoSltaCard" class="card auto-slta-card">
+      <div class="auto-slta-head">
+        <span id="autoModeTitle" class="auto-slta-title">🤖 Auto SLTA <small>(Buka & Scan Otomatis • Submit/F5 Manual)</small></span>
+      </div>
+      <div class="mode-switcher" role="group" aria-label="Pilih Mode Verifikasi Auto">
+        <button id="btnModeSlta" type="button" class="mode-pill active" data-mode="slta">SLTA Umum</button>
+        <button id="btnModeS1" type="button" class="mode-pill" data-mode="s1">S-1 Umum</button>
+      </div>
+      <div id="wrapS1TargetJabatan" class="hidden" style="margin-bottom:6px;">
+        <label style="margin-bottom:0;">
+          <span>Target Jabatan S-1 (Formasi Umum)</span>
+          <select id="inAutoS1Jabatan">
+            <option value="ALL_S1">Semua Jabatan S-1 (Filter Umum saja)</option>
+          </select>
+        </label>
+      </div>
+      <div class="action-bar" style="margin-bottom:4px;">
+        <button id="btnToggleAutoSlta" class="btn btn-auto-off" style="flex:1;">
+          ▶ Mulai Auto SLTA
+        </button>
+      </div>
+      <div id="autoSltaStatus" class="hint-text" style="margin:0;">
+        Nonaktif. Saat ON: di list otomatis buka peserta SLTA teratas → di detail otomatis jalankan Mode Cepat SLTA. Refresh (F5) & Submit 100% manual.
+      </div>
+      <label style="display:flex; align-items:center; gap:6px; margin:6px 0 0 0; cursor:pointer;">
+        <input id="chkAutoValidTranskrip" type="checkbox" checked style="width:auto; margin:0;" />
+        <span id="lblAutoValidTranskrip" style="margin:0; font-size:11px; color:#145c32;">Auto-centang <b>Valid</b> Transkrip SLTA (hanya jika judul/SKHUN/SKHU, cap stempel, identitas &amp; usia bersih)</span>
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; margin:4px 0 0 0; cursor:pointer;">
+        <input id="chkAutoValidLamaran" type="checkbox" checked style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#145c32;">Auto-centang <b>Valid</b> Surat Lamaran (hanya jika semua cek + meterai/e-meterai + TTD akurat)</span>
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; margin:4px 0 0 0; cursor:pointer;">
+        <input id="chkAutoSelectTms" type="checkbox" checked style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#9b1c1c;">Auto-pilih <b>Alasan Tidak Valid</b> (hanya jika jelas TMS; keterangan TMS tetap manual)</span>
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; margin:4px 0 0 0; cursor:pointer;">
+        <input id="chkAutoHighlightDocs" type="checkbox" checked style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#0f3d7a;"><b>Arsir stabilo otomatis</b> syarat MS/TMS pada dokumen SSCASN (PDF &amp; e-KTP)</span>
+      </label>
+      <div class="skip-closed-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="chkSkipClosedApplicant" type="checkbox" checked style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#5b21b6;">Jangan buka lagi pelamar yang di-<b>Close</b> <span id="closedSkippedCountBadge" class="hidden" style="font-weight:700;">(0 dilewati)</span></span>
+        </label>
+        <button id="btnResetClosedSkipped" type="button" class="btn-link-reset hidden" title="Bersihkan daftar pelamar yang pernah di-Close agar bisa dibuka kembali">Reset</button>
+      </div>
+      <div class="notif-sound-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="chkAutoNotifSound" type="checkbox" checked style="width:auto; margin:0;" />
+          <span id="lblAutoNotifSound" style="margin:0; font-size:11px; color:#0f766e;">🔔 <b>Notif suara ("tling")</b> saat halaman verif terbuka</span>
+        </label>
+        <button id="btnTestNotifSound" type="button" class="btn-link-test" title="Tes bunyi notifikasi suara">Tes 🔊</button>
+      </div>
+      <div id="wrapS1TmsHunt" class="s1-hunt-box hidden">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer;">
+          <input id="chkS1TmsHunt" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#9b1c1c;"><b>🎯 Cari TMS Cepat S-1</b> (fokus Transkrip dulu • auto-tutup &amp; looping jika bukan target) <span id="s1TmsHuntCounterBadge" class="hidden" style="font-weight:700;">(0 di-skip)</span></span>
+        </label>
+        <div id="wrapS1TmsHuntOptions" class="s1-hunt-sub hidden">
+          <label style="display:flex; align-items:center; gap:6px; margin:4px 0 0 0; cursor:pointer;">
+            <input id="chkS1TmsHunt1Page" type="checkbox" checked style="width:auto; margin:0;" />
+            <span style="margin:0; font-size:10.5px; color:#7f1d1d;">Transkrip <b>1 halaman</b> (tanpa OCR saat skip • kemungkinan lupa upload akreditasi / TMS 4a)</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; margin:3px 0 0 0; cursor:pointer;">
+            <input id="chkS1TmsHuntBiodata" type="checkbox" checked style="width:auto; margin:0;" />
+            <span style="margin:0; font-size:10.5px; color:#7f1d1d;"><b>TMS Biodata instan</b> (Usia &gt;35/&lt;18 thn, IPK &lt;2,75, atau Prodi jelas TMS)</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <section class="action-bar">
+      <button id="btnQuickSlta" class="btn" style="flex:1.4; background:#147a43; color:#fff;">
+        ⚡ Mode Cepat SLTA (KTP + 2 Dok)
+      </button>
+      <button id="btnReadPage" class="btn btn-primary" style="flex:1;">
+        Baca Saja
+      </button>
+      <button id="btnReset" class="btn btn-ghost" title="Bersihkan form">
+        Reset
+      </button>
+    </section>
+    <div id="pageStatus" class="hint-text">
+      Buka 1 pelamar SLTA lalu klik <b>⚡ Mode Cepat SLTA</b> untuk cek Usia + OCR e-KTP, Daftar Nilai & Surat Lamaran sekaligus (cek silang identitas patokan e-KTP, tidak auto-submit).
+    </div>
+    <div id="sltaLoader" class="ocr-loader hidden">
+      <div class="spinner"></div>
+      <span id="sltaLoaderText">Sedang memproses OCR...</span>
+    </div>
+    <div id="sltaQuickResults" class="results-list" style="margin-bottom:10px;"></div>
+
+    <section class="card form-card">
+      <div class="grid-2">
+        <label>
+          <span>Jenis Formasi</span>
+          <select id="inFormasi">
+            <option value="Umum">Formasi Umum</option>
+            <option value="Cum Laude">Cum Laude</option>
+            <option value="Disabilitas">Disabilitas</option>
+            <option value="OAP">Orang Asli Papua (OAP)</option>
+          </select>
+        </label>
+        <label>
+          <span>Jenjang Pendidikan</span>
+          <select id="inJenjang">
+            <option value="S-1">S-1</option>
+            <option value="D-IV">D-IV</option>
+            <option value="D-III">D-III</option>
+            <option value="S-2">S-2</option>
+            <option value="SLTA">SLTA / Sederajat</option>
+          </select>
+        </label>
+      </div>
+
+      <label>
+        <span>Jabatan Dilamar (15 Jabatan Resmi)</span>
+        <select id="inJabatan"></select>
+      </label>
+
+      <label>
+        <span>Program Studi / Kualifikasi Pelamar</span>
+        <input id="inProdi" type="text" placeholder="Contoh: S-1 Hukum / Teknik Informatika / SMK" />
+      </label>
+
+      <div class="grid-2">
+        <label>
+          <span>Tgl Lahir KTP</span>
+          <input id="inTglKtp" type="date" />
+        </label>
+        <label>
+          <span>Tgl Lahir Ijazah (SSCASN)</span>
+          <input id="inTglIjazah" type="date" />
+        </label>
+      </div>
+
+      <div class="grid-2">
+        <label>
+          <span>IPK (Skala 4.00)</span>
+          <input id="inIpk" type="text" placeholder="Contoh: 3.45" />
+        </label>
+        <label id="wrapTglLulus" class="hidden">
+          <span>Tgl Lulus (Cum Laude)</span>
+          <input id="inTglLulus" type="date" />
+        </label>
+      </div>
+
+      <div id="wrapYoutube" class="hidden">
+        <label>
+          <span>Link Video YouTube (Disabilitas)</span>
+          <div class="inline-row">
+            <input id="inYoutube" type="text" placeholder="https://youtu.be/..." />
+            <button id="btnCheckYt" class="btn btn-secondary">Cek</button>
+          </div>
+        </label>
+        <div id="ytResult"></div>
+      </div>
+    </section>
+
+    <section class="section-header">Hasil Analisis Otomatis (Juknis 2026)</section>
+    <div id="verifResults" class="results-list"></div>
+
+    <section class="section-header">Checklist Dokumen Wajib Formasi</section>
+    <ul id="formasiChecklist" class="checklist"></ul>
+  </main>
+
+  <!-- TAB 2: SCAN PDF / OCR LOKAL -->
+  <main id="tab-ocr" class="tab-content">
+    <section class="card">
+      <div class="card-title">Scan Dokumen (100% Lokal & Offline)</div>
+      <div class="hint-text" style="margin-bottom:8px;">
+        Jalankan <code>./start.sh</code> di folder <code>ocr-server</code>. Semua file diproses di RAM laptopmu & tidak pernah dikirim ke internet.
+      </div>
+
+      <label>
+        <span>Jenis Dokumen yang Dicek</span>
+        <select id="ocrDocType">
+          <option value="auto">Auto-Deteksi</option>
+          <option value="ktp">e-KTP</option>
+          <option value="surat_lamaran">Surat Lamaran & Pernyataan</option>
+          <option value="transkrip_slta">Daftar Nilai / Transkrip SLTA</option>
+          <option value="transkrip">Transkrip / Daftar Nilai (+ Akreditasi)</option>
+          <option value="akreditasi">Dokumen Akreditasi PT & Prodi</option>
+          <option value="disabilitas">Surat Keterangan Disabilitas</option>
+          <option value="oap">Dokumen OAP (Suket OAP + Akta)</option>
+        </select>
+      </label>
+
+      <div id="dropZone" class="drop-zone">
+        <div>Drop file <b>PDF / JPG / PNG</b> di sini</div>
+        <div class="hint-text">atau klik untuk memilih file dari komputer</div>
+        <input id="fileInput" type="file" accept=".pdf,image/*" class="hidden" />
+      </div>
+
+      <div id="pageDocsSection" class="hidden" style="margin-top:10px;">
+        <div class="card-subtitle">Dokumen Terdeteksi di Halaman SSCASN:</div>
+        <div id="pageDocsList" class="docs-list"></div>
+      </div>
+    </section>
+
+    <div id="ocrLoader" class="ocr-loader hidden">
+      <div class="spinner"></div>
+      <span id="ocrLoaderText">Sedang memproses OCR...</span>
+    </div>
+    <div id="ocrStatus" class="hint-text"></div>
+    <div id="ocrResults" class="results-list"></div>
+  </main>
+
+  <!-- TAB 3: TEMPLATE ALASAN TMS -->
+  <main id="tab-tms" class="tab-content">
+    <section class="card">
+      <input id="tmsSearch" type="text" placeholder="Cari alasan TMS (misal: meterai, hitam putih, usia, ipk, prodi)..." />
+      <div id="tmsCategories" class="chip-row"></div>
+    </section>
+    <div id="tmsList" class="tms-list"></div>
+  </main>
+
+  <div id="toast" class="toast hidden">Tersalin ke clipboard!</div>
+
+  <script src="rules_engine.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

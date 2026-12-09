@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Verdok CPNS Kemenkum 2026 Co-Pilot",
+  "version": "1.0.0",
+  "description": "Asisten Verifikator CPNS Kementerian Hukum 2026 (100% Lokal, Read-Only, Tidak Auto-Submit).",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "https://*.bkn.go.id/*",
+    "http://*.bkn.go.id/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Buka Verdok Co-Pilot (Read-Only)"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.bkn.go.id/*",
+        "http://*.bkn.go.id/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

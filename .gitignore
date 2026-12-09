@@ -1,0 +1,21 @@
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Sensitive applicant data (PII) & runtime logs
+data/pelamar_index.json
+data/*.xlsx
+data/*.csv
+logs/
+*.jsonl
+
+# Archives & packaging artifacts
+*.tar.gz
+*.zip
+
+# OS / Editor files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,17 @@
+[project]
+name = "verdok-ocr-server"
+version = "0.1.0"
+description = "100% Local & Offline OCR and Document Inspector for CPNS Kemenkum 2026 Verifikator Co-Pilot"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "python-multipart>=0.0.12",
+    "pymupdf>=1.24.0",
+    "opencv-python-headless>=4.10.0",
+    "numpy>=1.26.0",
+    "rapidocr>=3.10.0",
+    "openvino>=2025.0.0",
+    "onnxruntime>=1.20.0",
+    "httpx>=0.27.0",
+]

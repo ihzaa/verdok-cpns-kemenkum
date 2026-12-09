@@ -1,0 +1,1850 @@
+"""
+S-1 Formasi Umum Transkrip Nilai + Dokumen Akreditasi Validator (CPNS Kemenkum 2026).
+
+Implements deterministic, fast (<10ms) checks strictly following:
+- Pengumuman SEK.2-KP.02.01-326 tanggal 27 November 2026
+- Juknis Verifikasi Dokumen CPNS Kemenkum 2026 (Bab III & IV)
+- Bahan Verdok CPNS 2026 v2 (Slide 12)
+- Template Penolakan TMS v2 (kode 3a–3q, 4a–4f)
+"""
+
+from __future__ import annotations
+
+import re
+from difflib import SequenceMatcher
+from typing import Any, Callable
+
+_BULAN_ALL = {
+    "januari": 1, "january": 1, "jan": 1,
+    "februari": 2, "february": 2, "feb": 2, "pebruari": 2,
+    "maret": 3, "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "mei": 5, "may": 5,
+    "juni": 6, "june": 6, "jun": 6,
+    "juli": 7, "july": 7, "jul": 7,
+    "agustus": 8, "august": 8, "agt": 8, "agu": 8, "aug": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "oktober": 10, "october": 10, "okt": 10, "oct": 10,
+    "november": 11, "nov": 11, "nopember": 11, "nop": 11,
+    "desember": 12, "december": 12, "des": 12, "dec": 12,
+}
+_BULAN_PAT = "|".join(sorted(_BULAN_ALL.keys(), key=len, reverse=True))
+_YEAR_TRANS = str.maketrans({"z": "2", "Z": "2", "o": "0", "O": "0", "l": "1", "I": "1", "S": "5"})
+_YEAR_FULL_RE = re.compile(r"(?:19|20)\d{2}")
+
+_DATE_TOKEN_RAW_PAT = (
+    rf"(?:"
+    rf"(?:19|20)\d{{2}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}"
+    rf"|\d{{1,2}}[-/.]\d{{1,2}}[-/.](?:19|20)\d{{2}}"
+    rf"|\d{{1,2}}[\s.\-/–—]*(?:{_BULAN_PAT})[\s.\-/–—]*[12zZlI][90oO][\doOzZlIS]{{2}}"
+    rf")"
+)
+_DATE_TOKEN_PAT = (
+    rf"(?:"
+    rf"(?P<iso_y>(?:19|20)\d{{2}})[-/.](?P<iso_m>\d{{1,2}})[-/.](?P<iso_d>\d{{1,2}})"
+    rf"|(?P<dmy_d>\d{{1,2}})[-/.](?P<dmy_m>\d{{1,2}})[-/.](?P<dmy_y>(?:19|20)\d{{2}})"
+    rf"|(?P<txt_d>\d{{1,2}})[\s.\-/–—]*(?P<txt_m>{_BULAN_PAT})[\s.\-/–—]*(?P<txt_y>[12zZlI][90oO][\doOzZlIS]{{2}})"
+    rf")"
+)
+_DATE_TOKEN_RE = re.compile(_DATE_TOKEN_PAT, re.IGNORECASE)
+
+_IPK_LABEL_CORE = (
+    r"[il1]ndeks\s+prestas[il1]\s+k(?:um|urn)ul[a4]t[il1ft]{1,2}f?|"
+    r"cumulative\s+grade\s+point\s+average|"
+    r"[il1]\.?p\.?\s+k(?:um|urn)ul[a4]t[il1ft]{1,2}f?|"
+    r"\bipk\b|\bcgpa\b|\bgpa\b"
+)
+
+_IPK_RES = [
+    re.compile(
+        rf"(?:{_IPK_LABEL_CORE})"
+        r"(?:[\s/]*(?:ipk|cgpa|gpa|\([^)\n]{0,24}\)))*"
+        r"[\s:=;\-–—/：]{0,18}(?:\n\s*[:=;\-：]?\s*)?([0-4][.,]\d{1,2})(?!\s*[.,/-]\s*\d|\d)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"[il1]ndeks\s+prestas[il1](?!\s+semester\b)"
+        r"(?:[\s/]*(?:\([^)\n]{0,24}\)))*"
+        r"[\s:=;\-–—：]{0,14}(?:\n\s*[:=;\-：]?\s*)?([0-4][.,]\d{1,2})(?!\s*[.,/-]\s*\d|\d)",
+        re.IGNORECASE,
+    ),
+]
+
+_IPK_LABEL_LINE_RE = re.compile(
+    rf"(?:{_IPK_LABEL_CORE}|[il1]ndeks\s+prestas[il1](?!\s+semester\b))",
+    re.IGNORECASE,
+)
+_IPS_ONLY_LINE_RE = re.compile(
+    r"(?:[il1]ndeks\s+prestas[il1]\s+semester|\bips\b)(?!.*(?:kumul|kurnul|ipk|cgpa))",
+    re.IGNORECASE,
+)
+_IPK_STOP_LINE_RE = re.compile(
+    r"^(?:jumlah\s+(?:mata\s+kuliah|sks|kredit|nilai)|total\s+(?:sks|credits?|courses?)|"
+    r"t(?:g[l!1i]|anggal)\.?\s*(?:lulus|kelulusan|yudisium)|yudisium|predikat|judul|"
+    r"[il1]ndeks\s+prestas[il1]\s+semester|\bips\b|skala\b)",
+    re.IGNORECASE,
+)
+_IPK_COMPETING_LABEL_RE = re.compile(
+    r"\b(?:[il1]ndeks\s+prestas[il1]\s+semester|ips|jumlah\s+mata\s+kuliah|jumlah\s+sks|total\s+sks|"
+    r"t(?:g[l!1i]|anggal)\.?\s*(?:lulus|kelulusan|yudisium)|yudisium|predikat|skala|"
+    r"bobot|nilai|mutu|kredit|sks|semester|tahun|no\.?|nomor|status)\b",
+    re.IGNORECASE,
+)
+_IPK_COURSE_ROW_RE = re.compile(r"^\s*\d{1,3}\s*[.)]\s+[A-Za-z0-9]", re.IGNORECASE)
+
+_PRODI_LABEL_RE = re.compile(
+    r"^(?:program\s+studi(?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\b",
+    re.IGNORECASE,
+)
+_PRODI_BLEED_RE = re.compile(
+    r"\b(?:fakultas|faculty|jenjang|strata|nim|npm|nomor\s+induk|no\.?\s*ijazah|tanggal\s+lulus|"
+    r"tahun\s+lulus|akreditasi|terakreditasi|peminatan|konsentrasi|tempat|ttl|ipk)\b",
+    re.IGNORECASE,
+)
+_PRODI_STOP_LINE_RE = re.compile(
+    r"^(?:nama|nik|nim|npm|tempat|t(?:g[l!1i]|anggal)|fakultas|jenjang|strata|nomor|no\.|ipk|sks|mata\s+kuliah)\b",
+    re.IGNORECASE,
+)
+
+_GRAD_LABEL_RE = re.compile(
+    r"(?:t(?:g[l!1i]|anggal)\.?\s*(?:lulus|kelulusan|yudisium)|lulus\s+tanggal|dinyatakan\s+lulus|"
+    r"date\s+of\s+graduation|yudisium)\b",
+    re.IGNORECASE,
+)
+
+_AKRED_PAGE_STRONG_RE = re.compile(
+    r"sertifikat\s+akreditasi|badan\s+akreditasi\s+nasional|keputusan\s+ban[\s\-]*pt|"
+    r"\bban[\s\-]*pt\b|bianglala|service\.banpt\.or\.id|direktori\s+hasil\s+akreditasi|"
+    r"\bpddikti\b|pangkalan\s+data\s+pendidikan\s+tinggi|akreditasi\s+institusi|status\s+akreditasi|"
+    r"\blam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b|lembaga\s+akreditasi\s+mandiri|"
+    r"tanggal\s+kedaluwarsa|tanggal\s+kadaluarsa|berlaku\s+sejak\s+tanggal|"
+    r"surat\s+keterangan\s+akreditasi|penyetaraan\s+akreditasi|peringkat\s+akreditasi|"
+    r"memenuhi\s+syarat\s+peringkat|\d+/sk/ban[\s\-]*pt/",
+    re.IGNORECASE,
+)
+# Unmistakable standalone accreditation proof markers (Bianglala/PDDIKTI screenshot or full certificate/letter),
+# required when a page ALSO contains core Transcript content so incidental transcript notes
+# (e.g. 'Status: TERAKREDITASI Berdasarkan Keputusan BAN-PT No. 2533/SK/BAN-PT/Akred/S/VII/2019') never pass as accreditation docs.
+_AKRED_STANDALONE_DOC_RE = re.compile(
+    r"bianglala|service\.banpt\.or\.id|direktori\s+hasil\s+akreditasi|pencarian\s+data\s+akreditasi|"
+    r"tanggal\s+kedaluwarsa|tanggal\s+kadaluarsa|tgl\.?\s*kedaluwarsa|tgl\.?\s*kadaluarsa|"
+    r"memenuhi\s+syarat\s+peringkat|penyetaraan\s+akreditasi|"
+    r"(?:^|\n)\s*sertifikat\s+akreditasi(?:\s+(?:perguruan\s+tinggi|program\s+studi|institusi))?\s*(?:\n|$)|"
+    r"(?:^|\n)\s*surat\s+keterangan\s+akreditasi\b|"
+    r"(?:pddikti|pangkalan\s+data\s+pendidikan\s+tinggi)[\s\S]{0,400}(?:profil\s+(?:perguruan\s+tinggi|program\s+studi)|riwayat\s+akreditasi|data\s+akreditasi)|"
+    r"(?:profil\s+(?:perguruan\s+tinggi|program\s+studi)|riwayat\s+akreditasi|data\s+akreditasi)[\s\S]{0,400}(?:pddikti|pangkalan\s+data\s+pendidikan\s+tinggi)",
+    re.IGNORECASE,
+)
+_TRANSKRIP_PAGE_STRONG_RE = re.compile(
+    r"tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:[nmh][il1]l[a4][il1]?|[a4]k[a4]dem[il1][ks]|hasil\s+studi)|"
+    r"d[a4]f?t[a4]r\s+(?:[nmh][il1]l[a4][il1]?|prestasi\s+akademik)|academic\s+transcript|official\s+transcript|"
+    r"indeks\s+prestasi(?!\s+semester\b)|\bipk\b|\bcgpa\b|\bmata\s*kuliah\b|\bkode\s*mk\b|"
+    r"\bjumlah\s+sks\b|\btotal\s+sks\b|\bsks\s+lulus\b|\bjudul\s+skripsi\b|\bjudul\s+tugas\s+akhir\b",
+    re.IGNORECASE,
+)
+_TRANSKRIP_PAGE_CONT_RE = re.compile(
+    r"t(?:g[l!1i]|anggal)\.?\s*lulus|\byudisium\b|predikat\s+kelulusan",
+    re.IGNORECASE,
+)
+_TRANSKRIP_GRADE_TABLE_RE = re.compile(
+    r"(?:mata\s*kuliah|kode\s*mk).{0,250}(?:\bsks\b|\bkredit\b|\bmutu\b|\bipk\b|\bnilai\b)|"
+    r"(?:daftar\s+nilai|transkrip).{0,250}(?:\bsks\b|\bkredit\b|\bmutu\b|\bipk\b)|"
+    r"\bsks\b.{0,40}\bnilai\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_TRANSKRIP_RESIDUAL_CLUE_RE = re.compile(
+    r"\btranskrip\b|\btranscript\b|\bsks\b|\bmutu\b|\bbobot\b|"
+    r"mata\s*kuliah|daftar\s+nilai|indeks\s+prestasi|\bipk\b|\bcgpa\b|"
+    r"nilai\s+akhir|angka\s+mutu|huruf\s+mutu|sangat\s+memuaskan",
+    re.IGNORECASE,
+)
+_IJAZAH_ONLY_CLUE_RE = re.compile(
+    r"berhak\s+(?:memakai|menyandang|menggunakan)\s+gelar|memberikan\s+gelar|(?:^|\n)\s*ijazah\b",
+    re.IGNORECASE,
+)
+
+_AKRED_SOURCE_RE = re.compile(
+    r"\bban[\s\-]*pt\b|badan\s+akreditasi\s+nasional|bianglala|service\.banpt\.or\.id|"
+    r"\bpddikti\b|pangkalan\s+data\s+pendidikan\s+tinggi|"
+    r"\blam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b|lembaga\s+akreditasi\s+mandiri|"
+    r"kemendiktisaintek|kemdiktisaintek|kemendikbud|kemenristekdikti|kementerian\s+(?:pendidikan|riset)|\bdikti\b",
+    re.IGNORECASE,
+)
+
+# PT (Institution) accreditation markers
+_AKRED_SK_PT_RE = re.compile(
+    r"(?:sk/ban[\s\-]*pt|ban[\s\-]*pt)[^\n]{0,45}/(?:pt|aipt|apt)(?:/|\b)",
+    re.IGNORECASE,
+)
+_AKRED_PT_PHRASE_RE = re.compile(
+    r"akreditasi\s+(?:institusi\s+)?perguruan\s+tinggi|akreditasi\s+institusi|\baipt\b|"
+    r"sertifikat\s+akreditasi\s+perguruan\s+tinggi|data\s+akreditasi\s+institusi|"
+    r"terhadap\s+perguruan\s+tinggi",
+    re.IGNORECASE,
+)
+_AKRED_PT_SUBJECT_RE = re.compile(
+    r"menyatakan\s+bahwa\s+(?:universitas|institut|sekolah\s+tinggi|politeknik|akademi)\b",
+    re.IGNORECASE,
+)
+
+# Prodi (Study Program) accreditation markers
+_AKRED_SK_PRODI_RE = re.compile(
+    r"(?:sk/ban[\s\-]*pt|ban[\s\-]*pt)[^\n]{0,45}/(?:s|s1|s-1|sarjana|aps)(?:/|\b)",
+    re.IGNORECASE,
+)
+_AKRED_LAM_RE = re.compile(
+    r"\blam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b|lembaga\s+akreditasi\s+mandiri",
+    re.IGNORECASE,
+)
+_AKRED_PRODI_PHRASE_RE = re.compile(
+    r"akreditasi\s+program\s+studi|program\s+studi[^\n]{0,90}(?:program\s+sarjana|strata\s*(?:satu|1|s-?1)|memenuhi\s+syarat|peringkat|terakreditasi|akreditasi)|"
+    r"sertifikat\s+akreditasi\s+program\s+studi",
+    re.IGNORECASE,
+)
+_LOST_DOC_POLICE_RE = re.compile(
+    r"(?:surat\s+(?:tanda\s+penerimaan\s+laporan|keterangan)\s+kehilangan|laporan\s+kehilangan|"
+    r"kepolisian\s+negara|\bpolres\b|\bpolsek\b|\bpolresta\b|\bpolda\b)",
+    re.IGNORECASE,
+)
+_LOST_DOC_REPLACEMENT_RE = re.compile(
+    r"(?:surat\s+keterangan\s+pengganti\s+(?:ijazah|sttb|skhun|skhu|shku|transkrip|daftar\s+nilai)|"
+    r"pengganti\s+(?:ijazah|transkrip)(?:\s+yang\s+(?:hilang|rusak))?)",
+    re.IGNORECASE,
+)
+
+# Validity date range patterns
+_RANGE_EXPLICIT_RE = re.compile(
+    rf"(?:sejak(?:\s+tanggal)?|mulai(?:\s+tanggal)?|berlaku(?:\s+sejak)?(?:\s+tanggal)?)\s*"
+    rf"(?P<d1>{_DATE_TOKEN_RAW_PAT})[^\n]{{0,55}}?(?:\n\s*)?"
+    rf"(?:sampai\s+dengan|sampai|s\.?\s*d\.?|hingga|\bto\b|[-–—])\s*(?:tanggal\s+)?"
+    rf"(?P<d2>{_DATE_TOKEN_RAW_PAT})",
+    re.IGNORECASE,
+)
+_RANGE_5Y_RE = re.compile(
+    rf"berlaku\s+(?:selama\s+)?5\s*(?:\(lima\)\s*)?tahun\s+(?:sejak|terhitung\s+sejak|mulai)\s*(?:tanggal\s+)?(?P<d1>{_DATE_TOKEN_RAW_PAT})",
+    re.IGNORECASE,
+)
+_EXPIRY_LINE_RE = re.compile(
+    r"kedaluwarsa|kadaluarsa|berlaku\s+s\.?\s*d\.?|masa\s+berlaku|valid\s+until|berakhir",
+    re.IGNORECASE,
+)
+
+_TTE_SIGN_KW_RE = re.compile(
+    r"ditandatangani\s+secara\s+elektronik|tanda\s+tangan\s+elektronik|\btte\b|\bbsre\b|"
+    r"balai\s+sertifikasi\s+elektronik|verifikasi\s+dokumen|dokumen\s+ini\s+telah\s+ditandatangani|"
+    r"\bdekan\b|\brektor\b|\bwakil\s+rektor\b|\bwakil\s+dekan\b|\bketua\b|\bdirektur\b|\bbaak\b",
+    re.IGNORECASE,
+)
+
+_PTLN_PENYETARAAN_RE = re.compile(
+    r"penyetaraan\s+ijazah|konversi\s+(?:nilai\s+)?ipk|penyetaraan\s+akreditasi|"
+    r"sk\s+penyetaraan|keputusan\s+direktur\s+jenderal.{0,60}penyetaraan",
+    re.IGNORECASE,
+)
+_PTLN_FOREIGN_RE = re.compile(
+    r"bachelor\s+of\s+(?:laws|science|arts|engineering|commerce|business|economics)|"
+    r"official\s+academic\s+transcript|cumulative\s+grade\s+point\s+average|"
+    r"\buniversity\s+of\b|\bcollege\s+of\b|perguruan\s+tinggi\s+luar\s+negeri",
+    re.IGNORECASE,
+)
+_INDO_PT_ANCHOR_RE = re.compile(
+    r"\buniversitas\b|\binstitut\b|sekolah\s+tinggi|\bpoliteknik\b|\bfakultas\b|"
+    r"mata\s+kuliah|\bsks\b|indeks\s+prestasi|republik\s+indonesia|kementerian|"
+    r"program\s+studi|transkrip\s+(?:nilai|akademik)",
+    re.IGNORECASE,
+)
+
+_OCR_CONFUSABLES = str.maketrans({"L": "I", "1": "I", "0": "O", "8": "B", "5": "S"})
+
+
+def _normalize_ocr_year(raw_year: str) -> int | None:
+    cleaned = (raw_year or "").translate(_YEAR_TRANS)
+    if _YEAR_FULL_RE.fullmatch(cleaned):
+        return int(cleaned)
+    return None
+
+
+def _match_to_iso(m: re.Match[str]) -> str:
+    if m.group("iso_y"):
+        y, mo, d = int(m.group("iso_y")), int(m.group("iso_m")), int(m.group("iso_d"))
+    elif m.group("dmy_y"):
+        d, mo, y = int(m.group("dmy_d")), int(m.group("dmy_m")), int(m.group("dmy_y"))
+    elif m.group("txt_y"):
+        d = int(m.group("txt_d"))
+        mo = _BULAN_ALL.get((m.group("txt_m") or "").lower(), 0)
+        y = _normalize_ocr_year(m.group("txt_y")) or 0
+    else:
+        return ""
+    if 1950 <= y <= 2035 and 1 <= mo <= 12 and 1 <= d <= 31:
+        return f"{y:04d}-{mo:02d}-{d:02d}"
+    return ""
+
+
+def _parse_date_iso(text: str) -> str:
+    m = _DATE_TOKEN_RE.search(text or "")
+    return _match_to_iso(m) if m else ""
+
+
+def _shift_iso_years(iso: str, delta_years: int) -> str:
+    if not iso or len(iso) < 10:
+        return ""
+    y = int(iso[:4]) + delta_years
+    mo = int(iso[5:7])
+    d = int(iso[8:10])
+    if mo == 2 and d == 29 and not (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)):
+        d = 28
+    return f"{y:04d}-{mo:02d}-{d:02d}"
+
+
+def _parse_ipk_float(raw: str) -> float | None:
+    cleaned = re.sub(r"\s+", "", (raw or "").replace(",", "."))
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    if 0.0 < val <= 4.0:
+        return round(val, 2)
+    return None
+
+
+def _extract_ipk_val_from_line(line: str, *, start_only: bool = False) -> float | None:
+    s = re.sub(
+        r"(?:\(\s*)?(?:skala|scale|dari|of|/)\s*4(?:[.,]0{1,2})?\s*\)?",
+        " ",
+        line or "",
+        flags=re.IGNORECASE,
+    )
+    s = _DATE_TOKEN_RE.sub(" ", s).strip()
+    if not s:
+        return None
+
+    m_full = re.fullmatch(r"[:;=\-–—/：]*\s*([0-4]\s*[.,]\s*\d{1,2})", s)
+    if m_full:
+        return _parse_ipk_float(m_full.group(1))
+
+    m_head = re.match(
+        r"^[:;=\-–—/：]*\s*([0-4][.,]\d{1,2})(?=\s|$)(?!\s*(?:sks\b|%|[.,/-]\s*\d|\d))",
+        s,
+        re.IGNORECASE,
+    )
+    if m_head:
+        return _parse_ipk_float(m_head.group(1))
+
+    if start_only:
+        return None
+
+    for m_kv in re.finditer(r"[:;=：]\s*([0-4]\s*[.,]\s*\d{1,2})(?!\s*[.,/-]\s*\d|\d)", s):
+        prefix = s[: m_kv.start()]
+        if _IPK_COMPETING_LABEL_RE.search(prefix):
+            continue
+        val = _parse_ipk_float(m_kv.group(1))
+        if val is not None:
+            return val
+    return None
+
+
+def extract_ipk_enhanced(text: str) -> float | None:
+    """Extract GPA/IPK (0.00 < val <= 4.00) from PT transcript text across common Indonesian/English formats."""
+    src = text or ""
+    for pat in _IPK_RES:
+        m = pat.search(src)
+        if m:
+            val = _parse_ipk_float(m.group(1))
+            if val is not None:
+                return val
+
+    # Fallback for two-column / bilingual-split OCR lines (e.g. "IP Kumulatif\n<garbled GPA>\n: 3.49  Tanggal Lulus ...")
+    lines = [ln.strip() for ln in src.splitlines() if ln.strip()]
+    for idx, line in enumerate(lines):
+        m_lbl = _IPK_LABEL_LINE_RE.search(line)
+        if not m_lbl or _IPS_ONLY_LINE_RE.search(line):
+            continue
+
+        tail = _IPK_COMPETING_LABEL_RE.split(line[m_lbl.end() :], maxsplit=1)[0]
+        val = _extract_ipk_val_from_line(tail, start_only=False)
+        if val is not None:
+            return val
+
+        for look in (1, 2):
+            if idx + look >= len(lines):
+                break
+            nxt = lines[idx + look]
+            if _IPS_ONLY_LINE_RE.search(nxt) or re.match(
+                r"^(?:jumlah\s+(?:mata\s+kuliah|sks|kredit|nilai)|total\s+(?:sks|credits?|courses?))\b",
+                nxt,
+                re.IGNORECASE,
+            ):
+                break
+            if _IPK_STOP_LINE_RE.match(nxt):
+                continue
+            val = _extract_ipk_val_from_line(nxt, start_only=False)
+            if val is not None:
+                return val
+
+        if idx > 0:
+            prev = lines[idx - 1]
+            if (
+                not _IPS_ONLY_LINE_RE.search(prev)
+                and not _IPK_COURSE_ROW_RE.match(prev)
+                and not _IPK_STOP_LINE_RE.match(prev)
+            ):
+                val = _extract_ipk_val_from_line(prev, start_only=True)
+                if val is not None:
+                    return val
+    return None
+
+
+def _clean_field(val: str) -> str:
+    val = re.sub(r"^[\s:;=\-–—.,/|：；，．·]+", "", val or "")
+    val = re.sub(r"\s+", " ", val).strip()
+    return val
+
+
+def extract_prodi_from_transkrip(text: str) -> str:
+    """Extract Program Studi name from PT transcript text, stripping bilingual/two-column bleed."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    raw = ""
+    for idx, line in enumerate(lines):
+        m = _PRODI_LABEL_RE.search(line)
+        if not m:
+            continue
+        rest = _clean_field(line[m.end() :])
+        if rest and not _PRODI_STOP_LINE_RE.match(rest):
+            raw = rest
+            break
+        for look in range(1, 3):
+            if idx + look >= len(lines):
+                break
+            nxt = _clean_field(lines[idx + look])
+            if not nxt:
+                continue
+            if _PRODI_STOP_LINE_RE.match(nxt):
+                break
+            raw = nxt
+            break
+        if raw:
+            break
+
+    if not raw:
+        return ""
+
+    # Strip right-column bleed (e.g. "Ilmu Hukum  Fakultas : Hukum")
+    raw = _PRODI_BLEED_RE.split(raw)[0]
+    # Strip English bilingual mirror after "/" (e.g. "Teknik Informatika / Informatics Engineering")
+    if "/" in raw:
+        left = raw.split("/", 1)[0].strip()
+        if len(re.findall(r"[A-Za-z]", left)) >= 3:
+            raw = left
+    # Strip parenthetical degree/strata suffix like "(S-1)" or "(Strata 1)"
+    raw = re.sub(r"\(\s*(?:s-?1|strata\s*1|sarjana|d-?iv|s-?2)[^)]*\)", "", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"[\s:;,\-–—.]+$", "", raw).strip()
+    if len(re.findall(r"[A-Za-z]", raw)) < 3:
+        return ""
+    return raw
+
+
+def _norm_prodi_core(s: str) -> str:
+    s = (s or "").upper()
+    s = re.sub(r"\b(?:S-?1|S-?2|D-?IV|D-?III|D4|D3|SARJANA|STRATA\s*[12]|PROGRAM\s+STUDI|PRODI)\b", " ", s)
+    s = s.replace("&", " DAN ")
+    s = re.sub(r"[^A-Z0-9\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def prodi_matches(doc_prodi: str, ref_prodi: str) -> bool:
+    """Compare OCR-extracted Program Studi from Transkrip against SSCASN Program Studi.
+
+    Allows minor OCR typos and merged/split spacing (e.g. 'TeknikInformatika' vs 'Teknik Informatika'),
+    while rejecting distinct Kompulir nomenclature variants that add/drop whole words
+    (e.g. 'Ilmu Administrasi Publik' vs 'Administrasi Publik' or 'Hukum Ekonomi Syariah' vs 'Hukum').
+    """
+    na = _norm_prodi_core(doc_prodi)
+    nb = _norm_prodi_core(ref_prodi)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    ca, cb = na.replace(" ", ""), nb.replace(" ", "")
+    if ca == cb:
+        return True
+    sa, sb = ca.translate(_OCR_CONFUSABLES), cb.translate(_OCR_CONFUSABLES)
+    if sa == sb:
+        return True
+    # Reject differing token counts when not a pure spacing/confusable match
+    # (prevents 'Ilmu Administrasi Publik' matching 'Administrasi Publik' via high char ratio!)
+    toks_a, toks_b = na.split(), nb.split()
+    if len(toks_a) != len(toks_b):
+        return False
+    if SequenceMatcher(None, na, nb).ratio() >= 0.88:
+        return True
+    return SequenceMatcher(None, sa, sb).ratio() >= 0.90
+
+
+def extract_graduation_date_from_transkrip(text: str) -> str:
+    """Extract Tanggal Lulus / Yudisium (YYYY-MM-DD) from Transkrip PT text."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    for idx, line in enumerate(lines):
+        m = _GRAD_LABEL_RE.search(line)
+        if not m:
+            continue
+        iso = _parse_date_iso(line[m.end() :])
+        if not iso and idx + 1 < len(lines):
+            iso = _parse_date_iso(lines[idx + 1])
+        if iso and 1990 <= int(iso[:4]) <= 2027:
+            return iso
+    return ""
+
+
+def classify_transkrip_pages(page_texts: list[str]) -> dict[str, list[int]]:
+    """Separate combined PDF pages into transkrip_pages vs akreditasi_pages."""
+    transkrip_pages: list[int] = []
+    akreditasi_pages: list[int] = []
+
+    for idx, txt in enumerate(page_texts):
+        t = txt or ""
+        has_akred = bool(_AKRED_PAGE_STRONG_RE.search(t))
+        has_akred_standalone = bool(_AKRED_STANDALONE_DOC_RE.search(t))
+        has_tr_core = bool(_TRANSKRIP_PAGE_STRONG_RE.search(t)) or bool(_TRANSKRIP_GRADE_TABLE_RE.search(t))
+        has_tr_cont = bool(_TRANSKRIP_PAGE_CONT_RE.search(t))
+
+        if has_akred and not has_tr_core:
+            akreditasi_pages.append(idx)
+        elif has_tr_core and not has_akred:
+            transkrip_pages.append(idx)
+        elif has_tr_core and has_akred:
+            transkrip_pages.append(idx)
+            # Only treat a Transcript page as ALSO holding an accreditation proof when an actual
+            # accreditation screenshot (Bianglala/PDDIKTI) or certificate was pasted onto the same page;
+            # inline status/SK notes printed inside a transcript do NOT satisfy the accreditation requirement.
+            if has_akred_standalone:
+                akreditasi_pages.append(idx)
+        elif has_tr_cont:
+            transkrip_pages.append(idx)
+        else:
+            # Continuation page of a multi-page transcript (e.g. Page 2 grade table + signature/stamp)
+            # or unreadable initial page: keep with transkrip_pages unless it follows accreditation pages only.
+            if not akreditasi_pages or transkrip_pages:
+                transkrip_pages.append(idx)
+
+    if not transkrip_pages and page_texts and len(akreditasi_pages) < len(page_texts):
+        transkrip_pages = [i for i in range(len(page_texts)) if i not in akreditasi_pages]
+
+    return {
+        "transkrip_pages": transkrip_pages,
+        "akreditasi_pages": akreditasi_pages,
+    }
+
+
+def _extract_ranges_from_text(text: str) -> list[tuple[str, str]]:
+    """Extract (start_iso, end_iso) validity ranges from accreditation text."""
+    ranges: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(s: str, e: str) -> None:
+        if not s or not e:
+            return
+        if s > e:
+            s, e = e, s
+        pair = (s, e)
+        if pair not in seen:
+            seen.add(pair)
+            ranges.append(pair)
+
+    for m in _RANGE_EXPLICIT_RE.finditer(text or ""):
+        d1 = _parse_date_iso(m.group("d1"))
+        d2 = _parse_date_iso(m.group("d2"))
+        _add(d1, d2)
+
+    for m in _RANGE_5Y_RE.finditer(text or ""):
+        d1 = _parse_date_iso(m.group("d1"))
+        if d1:
+            _add(d1, _shift_iso_years(d1, 5))
+
+    # Bianglala table / expiry-only fallback per line
+    if not ranges:
+        for line in (text or "").splitlines():
+            dates = [_match_to_iso(dm) for dm in _DATE_TOKEN_RE.finditer(line)]
+            dates = [d for d in dates if d]
+            if len(dates) >= 2:
+                _add(dates[0], dates[-1])
+            elif len(dates) == 1 and _EXPIRY_LINE_RE.search(line):
+                exp = dates[0]
+                # Look for an explicit SK year (e.g. 2020) 3-6 years before expiry
+                yrs = [int(y) for y in re.findall(r"\b(20\d{2}|199\d)\b", line) if int(y) < int(exp[:4])]
+                exp_y = int(exp[:4])
+                sk_yrs = [y for y in yrs if 2 <= (exp_y - y) <= 6]
+                start = f"{min(sk_yrs):04d}-01-01" if sk_yrs else _shift_iso_years(exp, -5)
+                _add(start, exp)
+
+    # Also support multi-line Bianglala rows where "Tanggal Kedaluwarsa" is header & rows below contain YYYY-MM-DD
+    if not ranges and _EXPIRY_LINE_RE.search(text or ""):
+        for line in (text or "").splitlines():
+            if not re.search(r"sk|ban[\s\-]*pt|unggul|baik|\b[abc]\b", line, re.IGNORECASE):
+                continue
+            dates = [_match_to_iso(dm) for dm in _DATE_TOKEN_RE.finditer(line)]
+            dates = [d for d in dates if d]
+            if len(dates) == 1:
+                exp = dates[0]
+                exp_y = int(exp[:4])
+                yrs = [int(y) for y in re.findall(r"\b(20\d{2}|199\d)\b", line) if int(y) < exp_y]
+                sk_yrs = [y for y in yrs if 2 <= (exp_y - y) <= 6]
+                start = f"{min(sk_yrs):04d}-01-01" if sk_yrs else _shift_iso_years(exp, -5)
+                _add(start, exp)
+
+    return sorted(ranges)
+
+
+def _page_has_pt_marker(txt: str) -> bool:
+    if _AKRED_SK_PT_RE.search(txt) or _AKRED_PT_PHRASE_RE.search(txt):
+        return True
+    if _AKRED_PT_SUBJECT_RE.search(txt) and not re.search(r"program\s+studi", txt, re.IGNORECASE):
+        return True
+    # Bianglala / PDDIKTI Institusi table (has Perguruan Tinggi + Kedaluwarsa/SK/Peringkat, WITHOUT Program Studi/Strata)
+    low = txt.lower()
+    if (
+        "perguruan tinggi" in low
+        and ("bianglala" in low or "pddikti" in low or "kedaluwarsa" in low or "ban-pt" in low or "peringkat" in low or "akreditasi" in low)
+        and "program studi" not in low
+        and "strata" not in low
+        and not _AKRED_LAM_RE.search(txt)
+    ):
+        return True
+    return False
+
+
+def _page_has_prodi_marker(txt: str) -> bool:
+    if _is_pt_only_akred_page(txt):
+        return False
+    if _AKRED_SK_PRODI_RE.search(txt) or _AKRED_LAM_RE.search(txt) or _AKRED_PRODI_PHRASE_RE.search(txt):
+        return True
+    low = txt.lower()
+    if "program studi" in low and (
+        "bianglala" in low or "pddikti" in low or "kedaluwarsa" in low or "peringkat" in low or "ban-pt" in low or "strata" in low or "akreditasi" in low
+    ):
+        return True
+    return False
+
+
+def _check_ranges_against_grad(
+    ranges: list[tuple[str, str]],
+    grad_iso: str,
+    grad_year: int | None,
+) -> str:
+    """Evaluate validity ranges against graduation date/year including Juknis Same-Year & Jeda tolerances."""
+    if not ranges or (not grad_iso and grad_year is None):
+        return "unverified"
+
+    ordered = sorted(ranges)
+
+    if grad_iso:
+        # 1. Direct exact-date coverage
+        for s, e in ordered:
+            if s <= grad_iso <= e:
+                return "valid"
+        # 2. Juknis Bab IV No. 4 Tolerance: Jeda Akreditasi (strictly between old SK & renewal SK within <=3 yrs)
+        if len(ordered) >= 2:
+            for i in range(len(ordered) - 1):
+                end_old = ordered[i][1]
+                for j in range(i + 1, len(ordered)):
+                    start_new = ordered[j][0]
+                    if end_old < grad_iso < start_new and (int(start_new[:4]) - int(end_old[:4])) <= 3:
+                        return "jeda"
+        # 3. Juknis Bab IV No. 4 Tolerance: Akreditasi masih pada tahun yang sama dengan tahun kelulusan
+        g_yr = int(grad_iso[:4])
+        for s, e in ordered:
+            if int(s[:4]) <= g_yr <= int(e[:4]):
+                return "same_year"
+        return "expired_or_mismatch"
+
+    # Year-only fallback
+    assert grad_year is not None
+    for s, e in ordered:
+        if int(s[:4]) <= grad_year <= int(e[:4]):
+            return "valid"
+    if len(ordered) >= 2:
+        for i in range(len(ordered) - 1):
+            end_y = int(ordered[i][1][:4])
+            for j in range(i + 1, len(ordered)):
+                start_y = int(ordered[j][0][:4])
+                if end_y < grad_year < start_y and (start_y - end_y) <= 3:
+                    return "jeda"
+    return "expired_or_mismatch"
+
+
+def _is_hukum_synonym(a: str, b: str) -> bool:
+    na = _norm_prodi_core(a)
+    nb = _norm_prodi_core(b)
+    return (na == "HUKUM" and nb == "ILMU HUKUM") or (na == "ILMU HUKUM" and nb == "HUKUM")
+
+
+_AKRED_PRODI_STOPWORD_RE = re.compile(
+    r"^(?:program|sarjana|strata|yang|ini|pada|di|dapat|dilihat|pencarian|data|institusi|"
+    r"perguruan|beranda|daftar|jenjang|terakreditasi|akreditasi|peringkat|laman|pddikti|"
+    r"kementerian|badan|lembaga|nasional|keputusan|sertifikat|berlaku|tanggal)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_pt_only_akred_page(txt: str) -> bool:
+    """Return True if page explicitly carries a Perguruan Tinggi SK/title without any Prodi SK/LAM-PT."""
+    if _AKRED_SK_PRODI_RE.search(txt or "") or _AKRED_LAM_RE.search(txt or ""):
+        return False
+    if re.search(r"(?:sertifikat\s+)?akreditasi\s+program\s+studi", txt or "", re.IGNORECASE):
+        return False
+    return bool(_AKRED_SK_PT_RE.search(txt or ""))
+
+
+_PT_SHARED_PREFIXES = (
+    "UNIVERSITAS ISLAM NEGERI ",
+    "UNIVERSITAS MUHAMMADIYAH ",
+    "UNIVERSITAS NEGERI ",
+    "UNIVERSITAS ISLAM ",
+    "UNIVERSITAS KRISTEN ",
+    "UNIVERSITAS KATOLIK ",
+    "UNIVERSITAS ",
+    "INSTITUT AGAMA ISLAM NEGERI ",
+    "INSTITUT AGAMA ISLAM ",
+    "INSTITUT TEKNOLOGI ",
+    "INSTITUT PERTANIAN ",
+    "INSTITUT SENI ",
+    "INSTITUT ",
+    "POLITEKNIK NEGERI ",
+    "POLITEKNIK KESEHATAN ",
+    "POLITEKNIK ",
+    "SEKOLAH TINGGI AGAMA ISLAM NEGERI ",
+    "SEKOLAH TINGGI AGAMA ISLAM ",
+    "SEKOLAH TINGGI KEGURUAN DAN ILMU PENDIDIKAN ",
+    "SEKOLAH TINGGI MANAJEMEN INFORMATIKA DAN KOMPUTER ",
+    "SEKOLAH TINGGI ILMU SOSIAL DAN ILMU POLITIK ",
+    "SEKOLAH TINGGI ILMU ",
+    "SEKOLAH TINGGI ",
+    "AKADEMI ",
+)
+
+_PT_NORM_REPLACEMENTS = (
+    (r"\bNEGRI\b", "NEGERI"),
+    (r"\bUNIV\b", "UNIVERSITAS"),
+    (r"\bINST\b", "INSTITUT"),
+    (r"\bPOLTEK\b", "POLITEKNIK"),
+    (r"\bUIN\b", "UNIVERSITAS ISLAM NEGERI"),
+    (r"\bIAIN\b", "INSTITUT AGAMA ISLAM NEGERI"),
+    (r"\bSTAIN\b", "SEKOLAH TINGGI AGAMA ISLAM NEGERI"),
+    (r"\bSTIE\b", "SEKOLAH TINGGI ILMU EKONOMI"),
+    (r"\bSTIH\b", "SEKOLAH TINGGI ILMU HUKUM"),
+    (r"\bSTIKES\b", "SEKOLAH TINGGI ILMU KESEHATAN"),
+    (r"\bSTMIK\b", "SEKOLAH TINGGI MANAJEMEN INFORMATIKA DAN KOMPUTER"),
+    (r"\bSTISIP\b", "SEKOLAH TINGGI ILMU SOSIAL DAN ILMU POLITIK"),
+    (r"\bSTIA\b", "SEKOLAH TINGGI ILMU ADMINISTRASI"),
+    (r"\bSTKIP\b", "SEKOLAH TINGGI KEGURUAN DAN ILMU PENDIDIKAN"),
+    (r"\bSTIKOM\b", "SEKOLAH TINGGI ILMU KOMPUTER"),
+)
+
+_PT_REGION_SUFFIX_RE = re.compile(
+    r"\s+(?:KABUPATEN|KAB|KOTA|PROVINSI|PROV|DKI|DI)\s+[A-Z]+(?:\s+[A-Z]+){0,3}$"
+)
+
+_PT_LABEL_LINE_RE = re.compile(
+    r"^\s*(?:nama\s+)?perguruan\s+tinggi(?:\s*/\s*institusi)?\s*[:\-]\s*(.+)$",
+    re.IGNORECASE,
+)
+
+_PT_MENYATAKAN_RE = re.compile(
+    r"menyatakan\s+bahwa[\s:,\-]*\n?\s*([^\n]{4,120})",
+    re.IGNORECASE,
+)
+
+_PT_ENTITY_RE = re.compile(
+    r"\b(?:"
+    r"Universitas|Institut|Sekolah\s+Tinggi|Politeknik|Akademi|"
+    r"UIN|IAIN|STAIN|STIE|STIH|STIKES|STMIK|STISIP|STIA|STKIP|STIKOM|IKIP|UPN"
+    r")\b[^\n|;]{2,95}",
+    re.IGNORECASE,
+)
+
+_PT_EN_ENTITY_RE = re.compile(
+    r"\b[A-Z][A-Za-z0-9.&'\-]+(?:\s+[A-Z][A-Za-z0-9.&'\-]+){0,3}\s+(?:University|Institute)\b",
+)
+
+_PT_TAIL_STOP_RE = re.compile(
+    r"\b(?:memenuhi|terakreditasi|peringkat|akreditasi|berlaku|program\s+studi|fakultas|"
+    r"strata|sarjana|jenjang|sk/ban|no\.?\s*sk|nomor\s+sk|kedaluwarsa|kadaluarsa|"
+    r"telah|dengan\s+peringkat|pada\s+program|dapat\s+dilihat)\b",
+    re.IGNORECASE,
+)
+
+_PT_GENERIC_STOP_RE = re.compile(
+    r"^(?:badan\s+akreditasi|perguruan\s+tinggi|institusi\s+perguruan\s+tinggi|"
+    r"program\s+studi|program\s+sarjana|sertifikat\s+akreditasi|berlaku|memenuhi|"
+    r"peringkat|status|negeri|swasta|ptn|pts|yang|ini|pada|di)\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_pt_core(val: str) -> str:
+    s = re.sub(r"[^A-Z0-9\s]", " ", (val or "").upper())
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return ""
+    for pat, repl in _PT_NORM_REPLACEMENTS:
+        s = re.sub(pat, repl, s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _pt_core_variants(val: str) -> list[str]:
+    """Return deduplicated normalized forms of a PT name (full, before-comma, and region-stripped)."""
+    raw = re.sub(r"\s+", " ", (val or "")).strip()
+    if not raw:
+        return []
+    out: list[str] = []
+
+    def _add(cand: str) -> None:
+        norm = _norm_pt_core(cand)
+        if norm and norm not in out:
+            out.append(norm)
+        stripped = _PT_REGION_SUFFIX_RE.sub("", norm).strip()
+        if stripped and len(stripped.split()) >= 2 and stripped not in out:
+            out.append(stripped)
+
+    _add(raw)
+    if "," in raw:
+        head = raw.split(",", 1)[0].strip()
+        if len(_norm_pt_core(head).split()) >= 2:
+            _add(head)
+    return out
+
+
+def _pt_inst_type(norm_pt: str) -> str:
+    for kind in ("UNIVERSITAS", "INSTITUT", "POLITEKNIK", "SEKOLAH TINGGI", "AKADEMI"):
+        if norm_pt.startswith(kind + " "):
+            return kind
+    return ""
+
+
+def pt_matches(doc_pt: str, ref_pt: str) -> bool:
+    """Compare a campus name (Perguruan Tinggi) from accreditation/transcript against SSCASN Perguruan Tinggi.
+
+    Tolerates BAN-PT location suffixes (e.g. ', Kabupaten Lampung Selatan', ', Kota Bandung'),
+    common official prefixes (UIN <-> Universitas Islam Negeri, Univ <-> Universitas), and minor OCR typos,
+    while rejecting distinct campuses sharing prefixes (e.g. Institut Teknologi Sumatera vs Bandung,
+    Universitas Muhammadiyah Yogyakarta vs Surakarta, Universitas Indonesia vs Universitas Islam Indonesia).
+    """
+    vars_a = _pt_core_variants(doc_pt)
+    vars_b = _pt_core_variants(ref_pt)
+    if not vars_a or not vars_b:
+        return False
+
+    for na in vars_a:
+        for nb in vars_b:
+            ta_kind, tb_kind = _pt_inst_type(na), _pt_inst_type(nb)
+            if ta_kind and tb_kind and ta_kind != tb_kind:
+                continue
+
+            nums_a, nums_b = re.findall(r"\d+", na), re.findall(r"\d+", nb)
+            if nums_a and nums_b and nums_a != nums_b:
+                continue
+
+            if na == nb:
+                return True
+            ca, cb = na.replace(" ", ""), nb.replace(" ", "")
+            if ca == cb:
+                return True
+            sa, sb = ca.translate(_OCR_CONFUSABLES), cb.translate(_OCR_CONFUSABLES)
+            if sa == sb:
+                return True
+
+            shared_handled = False
+            for pref in _PT_SHARED_PREFIXES:
+                if na.startswith(pref) and nb.startswith(pref):
+                    shared_handled = True
+                    rem_a = na[len(pref) :].strip()
+                    rem_b = nb[len(pref) :].strip()
+                    if rem_a and rem_b:
+                        if SequenceMatcher(None, rem_a, rem_b).ratio() >= 0.84:
+                            return True
+                        ra_s = rem_a.replace(" ", "").translate(_OCR_CONFUSABLES)
+                        rb_s = rem_b.replace(" ", "").translate(_OCR_CONFUSABLES)
+                        if SequenceMatcher(None, ra_s, rb_s).ratio() >= 0.87:
+                            return True
+                        toks_a, toks_b = rem_a.split(), rem_b.split()
+                        shorter, longer = (toks_a, set(toks_b)) if len(toks_a) <= len(toks_b) else (toks_b, set(toks_a))
+                        if len(shorter) >= 2 and all(t in longer for t in shorter):
+                            return True
+                    break
+            if shared_handled:
+                continue
+
+            if SequenceMatcher(None, na, nb).ratio() >= 0.88 or SequenceMatcher(None, sa, sb).ratio() >= 0.90:
+                return True
+
+    return False
+
+
+def _clean_pt_candidate(raw: str) -> str:
+    val = _PT_TAIL_STOP_RE.split(raw or "")[0]
+    val = re.sub(r"^[\s:;=\-–—.,/|：；]+", "", val)
+    val = re.sub(r"[\s:;=\-–—.,/|：；]+$", "", val)
+    val = re.sub(r"\s+", " ", val).strip()
+    if not val or _PT_GENERIC_STOP_RE.match(val):
+        return ""
+    norm = _norm_pt_core(val)
+    toks = norm.split()
+    if len(toks) < 2:
+        return ""
+    if norm in ("PERGURUAN TINGGI", "SEKOLAH TINGGI", "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI"):
+        return ""
+    return val
+
+
+def _extract_akred_pt_candidates(txt: str) -> list[str]:
+    """Extract candidate Perguruan Tinggi names from an accreditation page."""
+    src = txt or ""
+    cands: list[str] = []
+    seen_norm: set[str] = set()
+
+    def _add(raw: str) -> None:
+        c = _clean_pt_candidate(raw)
+        if not c:
+            return
+        nk = _norm_pt_core(c)
+        if nk and nk not in seen_norm:
+            seen_norm.add(nk)
+            cands.append(c)
+
+    # 1. Explicit "Perguruan Tinggi : ..." label lines
+    for ln in src.splitlines():
+        m_lbl = _PT_LABEL_LINE_RE.match(ln)
+        if m_lbl:
+            _add(m_lbl.group(1))
+
+    # 2. Subject right after "menyatakan bahwa" (BAN-PT / LAM-PT certs)
+    for m_subj in _PT_MENYATAKAN_RE.finditer(src):
+        subj = (m_subj.group(1) or "").strip()
+        if subj and not re.match(r"^(?:program\s+studi|program\s+sarjana|prodi)\b", subj, re.IGNORECASE):
+            _add(subj)
+
+    # 3. Indonesian PT institution phrases anywhere in the page (BAN-PT Prodi cert, Bianglala rows, etc.)
+    for m_ent in _PT_ENTITY_RE.finditer(src):
+        _add(m_ent.group(0))
+
+    # 4. English-styled Indonesian private PT names (e.g. Telkom University, Binus University, Perbanas Institute)
+    for m_en in _PT_EN_ENTITY_RE.finditer(src):
+        _add(m_en.group(0))
+
+    return cands
+
+
+def _extract_akred_prodi_single(txt: str) -> str:
+    """Extract Prodi name from a single-prodi accreditation page (returns '' for PT-only or multi-row tables)."""
+    if _is_pt_only_akred_page(txt):
+        return ""
+    lines = [ln.strip() for ln in (txt or "").splitlines() if ln.strip()]
+    pipe_rows = sum(1 for ln in lines if ln.count("|") >= 2)
+    sk_hits = len(re.findall(r"\d+/(?:sk/)?(?:ban[\s\-]*pt|lam[\s\-]*\w+)/", txt or "", re.IGNORECASE))
+    if pipe_rows >= 2 or sk_hits >= 2:
+        return ""
+    cand = extract_prodi_from_transkrip(txt)
+    if cand:
+        cand = re.split(
+            r"\s+(?:pada\s+program|pada\s+jenjang|pada\b|di\b|universitas|institut|sekolah\s+tinggi|"
+            r"politeknik|akademi|program\s+sarjana|memenuhi|terakreditasi|peringkat|dapat|dilihat)\b",
+            cand,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        cand = re.sub(r"[\s:;,\-–—.]+$", "", cand).strip()
+        if len(re.findall(r"[A-Za-z]", cand)) >= 3 and not _AKRED_PRODI_STOPWORD_RE.match(cand):
+            return cand
+    m = re.search(
+        r"program\s+studi\s*(?::\s*|(?:sarjana\s+|strata\s*(?:1|satu)\s+)?)"
+        r"([A-Za-z][A-Za-z\s&\-]{2,48}?)"
+        r"(?:\s+(?:pada|di|universitas|institut|sekolah\s+tinggi|politeknik|fakultas|program\s+sarjana|strata|memenuhi|terakreditasi|peringkat|dapat|dilihat)|\s*[,.\n]|$)",
+        txt or "",
+        re.IGNORECASE,
+    )
+    if m:
+        raw = re.sub(r"\s+", " ", m.group(1)).strip()
+        if len(re.findall(r"[A-Za-z]", raw)) >= 3 and not _AKRED_PRODI_STOPWORD_RE.match(raw):
+            return raw
+    return ""
+
+
+def _extract_akred_grades(txt: str) -> list[str]:
+    grades: list[str] = []
+    for pat, label in (
+        (r"\bunggul\b", "Unggul"),
+        (r"\bbaik\s+sekali\b", "Baik Sekali"),
+        (r"(?:peringkat|terakreditasi|akreditasi)\s*[:\-]?\s*a\b|\|\s*a\s*\|", "A"),
+        (r"(?:peringkat|terakreditasi|akreditasi)\s*[:\-]?\s*b\b|\|\s*b\s*\|", "B"),
+        (r"(?:peringkat|terakreditasi|akreditasi)\s*[:\-]?\s*baik\b(?!\s+sekali)|\|\s*baik\s*\|", "Baik"),
+        (r"(?:peringkat|terakreditasi|akreditasi)\s*[:\-]?\s*c\b|\|\s*c\s*\|", "C"),
+    ):
+        if re.search(pat, txt or "", re.IGNORECASE) and label not in grades:
+            grades.append(label)
+    return grades
+
+
+def _extract_akred_sources(txt: str) -> list[str]:
+    sources: list[str] = []
+    for pat, label in (
+        (r"bianglala|service\.banpt\.or\.id", "Bianglala BAN-PT"),
+        (r"\bban[\s\-]*pt\b|badan\s+akreditasi\s+nasional", "BAN-PT"),
+        (r"\blam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b|lembaga\s+akreditasi\s+mandiri", "LAM-PT"),
+        (r"\bpddikti\b|pangkalan\s+data\s+pendidikan\s+tinggi", "PDDIKTI"),
+        (r"kemendiktisaintek|kemdiktisaintek|kemendikbud|kemenristekdikti|kementerian\s+(?:pendidikan|riset)|\bdikti\b", "Kementerian/Dikti"),
+    ):
+        if re.search(pat, txt or "", re.IGNORECASE) and label not in sources:
+            sources.append(label)
+    return sources
+
+
+def analyze_accreditation(
+    akred_texts: list[str],
+    full_text: str,
+    page_count: int,
+    tgl_lulus: str = "",
+    tahun_lulus: str = "",
+    ref_prodi: str = "",
+    ref_pt: str = "",
+) -> dict[str, Any]:
+    """Analyze accreditation pages for PT & Prodi presence, official source, PT/Prodi match, and validity vs graduation."""
+    non_empty = [t for t in (akred_texts or []) if (t or "").strip()]
+    has_akred_doc = len(non_empty) > 0
+
+    has_pt = False
+    has_prodi = False
+    source_ok = False
+    pt_ranges: list[tuple[str, str]] = []
+    prodi_ranges: list[tuple[str, str]] = []
+    generic_ranges: list[tuple[str, str]] = []
+    akred_grades: list[str] = []
+    akred_sources_found: list[str] = []
+    akred_prodi_candidates: list[str] = []
+    akred_prodi_page_texts: list[str] = []
+
+    ref_pt_clean = (ref_pt or "").strip()
+    ref_pt_variants = _pt_core_variants(ref_pt_clean) if ref_pt_clean else []
+    akred_pt_all_cands: list[str] = []
+    pt_matched_cand = ""
+    pt_mismatch_cand = ""
+
+    for txt in non_empty:
+        if _AKRED_SOURCE_RE.search(txt):
+            source_ok = True
+        for g in _extract_akred_grades(txt):
+            if g not in akred_grades:
+                akred_grades.append(g)
+        for s_lbl in _extract_akred_sources(txt):
+            if s_lbl not in akred_sources_found:
+                akred_sources_found.append(s_lbl)
+        p_pt = _page_has_pt_marker(txt)
+        p_prodi = _page_has_prodi_marker(txt)
+        if p_pt:
+            has_pt = True
+        if p_prodi:
+            has_prodi = True
+            akred_prodi_page_texts.append(txt)
+            cand = _extract_akred_prodi_single(txt)
+            if cand and cand not in akred_prodi_candidates:
+                akred_prodi_candidates.append(cand)
+
+        # Per-page campus (Perguruan Tinggi) extraction & cross-check
+        page_pt_cands = _extract_akred_pt_candidates(txt)
+        for pc in page_pt_cands:
+            if pc not in akred_pt_all_cands:
+                akred_pt_all_cands.append(pc)
+        if ref_pt_clean:
+            matched_on_page = next((pc for pc in page_pt_cands if pt_matches(pc, ref_pt_clean)), None)
+            if matched_on_page:
+                if not pt_matched_cand:
+                    pt_matched_cand = matched_on_page
+            else:
+                # Fallback: check whether ref_pt appears directly in normalized page text (excluding BAN-PT header)
+                page_pt_norm = _norm_pt_core(
+                    re.sub(r"badan\s+akreditasi\s+nasional\s+perguruan\s+tinggi", " ", txt, flags=re.IGNORECASE)
+                )
+                if any(len(rv) >= 5 and re.search(rf"\b{re.escape(rv)}\b", page_pt_norm) for rv in ref_pt_variants):
+                    if not pt_matched_cand:
+                        pt_matched_cand = ref_pt_clean
+                elif page_pt_cands and not pt_mismatch_cand:
+                    pt_mismatch_cand = page_pt_cands[0]
+
+        if p_pt and p_prodi:
+            # Combined page (e.g. Bianglala screenshot showing both PT and Prodi rows)
+            for line in txt.splitlines():
+                lr = _extract_ranges_from_text(line)
+                if not lr:
+                    continue
+                if _AKRED_SK_PT_RE.search(line) or _AKRED_PT_PHRASE_RE.search(line):
+                    pt_ranges.extend(lr)
+                elif _AKRED_SK_PRODI_RE.search(line) or _AKRED_LAM_RE.search(line) or re.search(r"program\s+studi", line, re.IGNORECASE):
+                    prodi_ranges.extend(lr)
+                else:
+                    generic_ranges.extend(lr)
+            # If ranges spanned multiple lines rather than single lines
+            if not pt_ranges and not prodi_ranges and not generic_ranges:
+                generic_ranges.extend(_extract_ranges_from_text(txt))
+        elif p_pt:
+            pt_ranges.extend(_extract_ranges_from_text(txt))
+        elif p_prodi:
+            prodi_ranges.extend(_extract_ranges_from_text(txt))
+        else:
+            generic_ranges.extend(_extract_ranges_from_text(txt))
+
+    # Aggregate PT (campus) match across all accreditation pages
+    akred_pt_checked = bool(ref_pt_clean and has_akred_doc)
+    akred_pt_matches_ref: bool | None = None
+    akred_pt_found = akred_pt_all_cands[0] if akred_pt_all_cands else ""
+    if akred_pt_checked:
+        if pt_mismatch_cand:
+            akred_pt_matches_ref = False
+            akred_pt_found = pt_mismatch_cand
+        elif pt_matched_cand:
+            akred_pt_matches_ref = True
+            akred_pt_found = pt_matched_cand
+
+    # Cross-check Prodi on accreditation pages against applicant ref_prodi (skip false alarms on multi-row Bianglala!)
+    akred_prodi_found = akred_prodi_candidates[0] if akred_prodi_candidates else ""
+    akred_prodi_matches_ref: bool | None = None
+    ref_p_clean = (ref_prodi or "").strip()
+    akred_prodi_checked = bool(ref_p_clean and akred_prodi_page_texts)
+    if akred_prodi_checked:
+        ref_core = _norm_prodi_core(ref_p_clean)
+        # First check if any single-prodi candidate matches
+        if akred_prodi_candidates:
+            matched_cand = next(
+                (c for c in akred_prodi_candidates if prodi_matches(c, ref_p_clean) or _is_hukum_synonym(c, ref_p_clean)),
+                None,
+            )
+            if matched_cand:
+                akred_prodi_found = matched_cand
+                akred_prodi_matches_ref = True
+            else:
+                # Double-check whether ref_prodi appears directly inside any accreditation prodi page (e.g. combined cert)
+                joined_norm = _norm_prodi_core("\n".join(akred_prodi_page_texts))
+                alt_cores = [ref_core]
+                if ref_core == "ILMU HUKUM":
+                    alt_cores.append("HUKUM")
+                elif ref_core == "HUKUM":
+                    alt_cores.append("ILMU HUKUM")
+                if any(ac and re.search(rf"\b{re.escape(ac)}\b", joined_norm) for ac in alt_cores):
+                    akred_prodi_matches_ref = True
+                else:
+                    akred_prodi_matches_ref = False
+        else:
+            # Multi-row Bianglala table or unlabeled page: mark True if ref_prodi appears in table, else None (unverified)
+            joined_norm = _norm_prodi_core("\n".join(akred_prodi_page_texts))
+            alt_cores = [ref_core]
+            if ref_core == "ILMU HUKUM":
+                alt_cores.append("HUKUM")
+            elif ref_core == "HUKUM":
+                alt_cores.append("ILMU HUKUM")
+            if any(ac and re.search(rf"\b{re.escape(ac)}\b", joined_norm) for ac in alt_cores):
+                akred_prodi_found = ref_p_clean
+                akred_prodi_matches_ref = True
+
+    grad_iso = (tgl_lulus or "").strip()
+    if grad_iso and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", grad_iso):
+        grad_iso = _parse_date_iso(grad_iso)
+    grad_year: int | None = None
+    if grad_iso:
+        grad_year = int(grad_iso[:4])
+    elif (tahun_lulus or "").strip():
+        ym = re.search(r"(19|20)\d{2}", tahun_lulus)
+        if ym:
+            grad_year = int(ym.group(0))
+
+    all_ranges = sorted(set(pt_ranges + prodi_ranges + generic_ranges))
+
+    # Evaluate each attached entity's ranges independently:
+    # 1. Prevents false cross-entity Jeda Akreditasi (old PT SK 2015-2020 + new Prodi SK 2023-2028 != jeda for 2021)
+    # 2. When BOTH PT & Prodi are attached, BOTH must have readable & valid ranges (never skip an unreadable side!)
+    pt_validity: str | None = None
+    prodi_validity: str | None = None
+    statuses: list[str] = []
+    used_generic = False
+
+    if has_pt:
+        if pt_ranges:
+            pt_validity = _check_ranges_against_grad(pt_ranges, grad_iso, grad_year)
+        elif generic_ranges:
+            pt_validity = _check_ranges_against_grad(generic_ranges, grad_iso, grad_year)
+            used_generic = True
+        else:
+            pt_validity = "unverified"
+        statuses.append(pt_validity)
+
+    if has_prodi:
+        if prodi_ranges:
+            prodi_validity = _check_ranges_against_grad(prodi_ranges, grad_iso, grad_year)
+        elif generic_ranges:
+            prodi_validity = _check_ranges_against_grad(generic_ranges, grad_iso, grad_year)
+            used_generic = True
+        else:
+            prodi_validity = "unverified"
+        statuses.append(prodi_validity)
+
+    if generic_ranges and not used_generic:
+        statuses.append(_check_ranges_against_grad(generic_ranges, grad_iso, grad_year))
+
+    if not statuses:
+        validity_status = "unverified"
+    elif "expired_or_mismatch" in statuses:
+        validity_status = "expired_or_mismatch"
+    elif "same_year" in statuses:
+        validity_status = "same_year"
+    elif "unverified" in statuses:
+        validity_status = "unverified"
+    elif "jeda" in statuses:
+        validity_status = "jeda"
+    else:
+        validity_status = "valid"
+
+    return {
+        "has_akred_doc": has_akred_doc,
+        "has_pt": has_pt,
+        "has_prodi": has_prodi,
+        "source_ok": source_ok,
+        "validity_status": validity_status,
+        "pt_validity": pt_validity,
+        "prodi_validity": prodi_validity,
+        "ranges": [list(r) for r in all_ranges],
+        "grad_used": grad_iso or (str(grad_year) if grad_year else ""),
+        "akred_pt_found": akred_pt_found,
+        "akred_pt_matches_ref": akred_pt_matches_ref,
+        "akred_pt_checked": akred_pt_checked,
+        "akred_prodi_found": akred_prodi_found,
+        "akred_prodi_matches_ref": akred_prodi_matches_ref,
+        "akred_prodi_checked": akred_prodi_checked,
+        "akred_grades": akred_grades,
+        "akred_sources_found": akred_sources_found,
+    }
+
+
+_CAP_BASAH_EXEMPT_PT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("Universitas Trisakti", re.compile(r"\b(?:universitas\s+trisakti|trisakti\s+university)\b", re.IGNORECASE)),
+    ("Universitas Simalungun", re.compile(r"\buniversitas\s+simalungun\b", re.IGNORECASE)),
+    (
+        "Universitas Kristen Indonesia (UKI)",
+        re.compile(
+            r"\buniversitas\s+kristen\s+indonesia\b(?!\s+(?:maluku|paulus|tomohon|toraja))",
+            re.IGNORECASE,
+        ),
+    ),
+    ("Universitas Padjadjaran", re.compile(r"\buniversitas\s+padjadj?aran\b", re.IGNORECASE)),
+    (
+        "Universitas Pelita Harapan (UPH)",
+        re.compile(r"\b(?:universitas\s+pelita\s+harapan|pelita\s+harapan\s+university)\b", re.IGNORECASE),
+    ),
+    ("Universitas Telkom", re.compile(r"\b(?:universitas\s+telkom|telkom\s+university)\b", re.IGNORECASE)),
+]
+
+_CAP_BASAH_EXEMPT_EXACT_REF_ALIASES: dict[str, str] = {
+    "uki": "Universitas Kristen Indonesia (UKI)",
+    "uph": "Universitas Pelita Harapan (UPH)",
+    "unpad": "Universitas Padjadjaran",
+}
+
+
+def detect_cap_basah_exempt_pt(ref_pt: str = "", tr_text: str = "") -> str:
+    """Return canonical university name if exempt from wet stamp on Transkrip per Juknis Bab V Poin 8."""
+    src_ref = re.sub(r"\s+", " ", (ref_pt or "").strip())
+    if src_ref:
+        alias_hit = _CAP_BASAH_EXEMPT_EXACT_REF_ALIASES.get(src_ref.lower())
+        if alias_hit:
+            return alias_hit
+        for label, pat in _CAP_BASAH_EXEMPT_PT_PATTERNS:
+            if pat.search(src_ref):
+                return label
+        return ""
+    src_tr = re.sub(r"\s+", " ", (tr_text or "").strip())
+    if src_tr:
+        for label, pat in _CAP_BASAH_EXEMPT_PT_PATTERNS:
+            if pat.search(src_tr):
+                return label
+    return ""
+
+
+def detect_ptln_indication(full_text: str) -> dict[str, bool]:
+    """Detect whether transcript appears to be from a foreign university (PTLN) and whether penyetaraan is present."""
+    src = full_text or ""
+    has_penyetaraan = bool(_PTLN_PENYETARAAN_RE.search(src))
+    if has_penyetaraan:
+        return {"is_ptln": True, "has_penyetaraan": True}
+    is_foreign = bool(_PTLN_FOREIGN_RE.search(src)) and not bool(_INDO_PT_ANCHOR_RE.search(src))
+    return {"is_ptln": is_foreign, "has_penyetaraan": False}
+
+
+def evaluate_s1_transkrip_document(
+    *,
+    full_text: str,
+    page_texts: list[str],
+    pages_info: list[dict[str, Any]],
+    page_count: int,
+    quality_summary: dict[str, Any],
+    formasi: str,
+    reference: dict[str, str] | None,
+    pdf_sig_info: dict[str, Any] | None,
+    detect_title_fn: Callable[[str, str, int], tuple[bool, str]],
+    detect_qr_fn: Callable[[Any], list[str]] | None,
+    skl_re: re.Pattern[str],
+    legalisir_re: re.Pattern[str],
+) -> tuple[list[dict[str, str]], dict[str, Any], float | None]:
+    """Run complete S-1/PT Transkrip + Akreditasi validation and return (findings, checks, ipk_found)."""
+    ref = reference or {}
+    findings: list[dict[str, str]] = []
+
+    p_texts = page_texts if page_texts else ([full_text] if full_text else [])
+    cls = classify_transkrip_pages(p_texts)
+    tr_idxs = cls["transkrip_pages"]
+    ak_idxs = cls["akreditasi_pages"]
+
+    transkrip_missing = bool(
+        p_texts
+        and not tr_idxs
+        and ak_idxs
+        and len(ak_idxs) == len(p_texts)
+        and not _TRANSKRIP_RESIDUAL_CLUE_RE.search(full_text or "")
+        and not _IJAZAH_ONLY_CLUE_RE.search(full_text or "")
+    )
+
+    tr_text = "" if transkrip_missing else ("\n\n".join(p_texts[i] for i in tr_idxs if i < len(p_texts)).strip() or full_text)
+    tr_lower = tr_text.lower()
+    ak_texts = [p_texts[i] for i in ak_idxs if i < len(p_texts)]
+
+    ref_prodi = (ref.get("prodi") or "").strip()
+    ref_pt = (ref.get("perguruan_tinggi") or "").strip()
+
+    tr_is_color: bool | None = None
+    tr_bottom_stamp = False
+    tr_grayscale_bottom_stamp = False
+    lost_doc_exception = False
+    ipk_found: float | None = None
+    ipk_matches_ref: bool | None = None
+    prodi_found = ""
+    prodi_matches_ref: bool | None = None
+    legalisir_detected = False
+    title_ok = False
+    title_matched = ""
+    transkrip_tte = False
+    cap_basah_exempt_pt = ""
+    ptln_info: dict[str, bool] = {"is_ptln": False, "has_penyetaraan": False}
+
+    if transkrip_missing:
+        akred_only_lbl = ", ".join(str(i + 1) for i in ak_idxs)
+        findings.append({
+            "severity": "TMS",
+            "title": "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)",
+            "detail": (
+                f"PDF berisi {page_count} halaman yang seluruhnya merupakan dokumen/tangkapan layar Akreditasi "
+                f"(hal {akred_only_lbl}) tanpa halaman Transkrip Nilai. "
+                "Transkrip Nilai asli wajib diunggah bersama bukti Akreditasi (TMS 2m)."
+            ),
+            "tms_id": "2m",
+        })
+    else:
+        # 1. Color & blur specifically on Transkrip pages (prevents B&W Transkrip hiding behind colored BAN-PT cert!)
+        tr_qualities = [
+            pages_info[i]["quality"]
+            for i in tr_idxs
+            if i < len(pages_info) and pages_info[i].get("quality") is not None
+        ]
+        if tr_qualities:
+            tr_is_color = any(q["is_color"] for q in tr_qualities)
+            tr_color_ratio = max(q["color_ratio"] for q in tr_qualities)
+            tr_all_blurry = all(q["is_blurry"] for q in tr_qualities)
+            tr_min_blur = min(q["blur_score"] for q in tr_qualities)
+            tr_bottom_stamp = any(q.get("bottom_stamp") for q in tr_qualities)
+            tr_grayscale_bottom_stamp = any(q.get("grayscale_bottom_stamp") for q in tr_qualities)
+        else:
+            tr_is_color = bool(quality_summary.get("any_color"))
+            tr_color_ratio = float(quality_summary.get("max_color_ratio") or 0.0)
+            tr_all_blurry = bool(quality_summary.get("all_blurry"))
+            tr_min_blur = float(quality_summary.get("min_blur_score") or 0.0)
+            tr_bottom_stamp = bool(quality_summary.get("any_bottom_stamp"))
+            tr_grayscale_bottom_stamp = bool(quality_summary.get("any_grayscale_bottom_stamp"))
+
+        lost_doc_exception = bool(
+            _LOST_DOC_REPLACEMENT_RE.search(full_text or "")
+            or (_LOST_DOC_POLICE_RE.search(full_text or "") and legalisir_re.search(full_text or ""))
+        )
+
+        if not tr_is_color:
+            if lost_doc_exception:
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Indikasi Berkas Hilang/Rusak (Fotokopi Legalisir + Kehilangan/Pengganti)",
+                    "detail": (
+                        "Sesuai Juknis Bab IV No. 3, kondisi hilang/rusak diperbolehkan bila lengkap: "
+                        "(1) fotokopi dilegalisasi, (2) surat keterangan kehilangan dari kepolisian, "
+                        "dan (3) surat keterangan pengganti ber-kop resmi & TTD pejabat/Kepala Sekolah. Cek visual!"
+                    ),
+                    "tms_id": "",
+                })
+            else:
+                findings.append({
+                    "severity": "TMS",
+                    "title": "Transkrip Terdeteksi Scan Hitam-Putih / Fotokopi",
+                    "detail": f"Halaman Transkrip memiliki rasio warna sangat rendah ({tr_color_ratio*100:.2f}%). Meski halaman akreditasi berwarna, Transkrip wajib scan asli berwarna (TMS 3d).",
+                    "tms_id": "3d",
+                })
+        else:
+            findings.append({
+                "severity": "MS",
+                "title": "Scan Berwarna Terdeteksi pada Transkrip",
+                "detail": f"Rasio piksel berwarna halaman Transkrip {tr_color_ratio*100:.2f}%.",
+                "tms_id": "",
+            })
+
+        if tr_all_blurry:
+            findings.append({
+                "severity": "WARN",
+                "title": "Potensi Transkrip Buram",
+                "detail": f"Skor ketajaman halaman Transkrip rendah ({tr_min_blur}). Cek keterbacaan secara visual.",
+                "tms_id": "3a",
+            })
+
+        # 2. IPK check (Transkrip OCR + cross-check vs SSCASN IPK)
+        ipk_found = extract_ipk_enhanced(tr_text)
+        if ipk_found is None and tr_text != full_text:
+            ipk_found = extract_ipk_enhanced(full_text)
+
+        ref_ipk_val: float | None = None
+        ref_ipk_raw = (ref.get("ipk") or "").strip().replace(",", ".")
+        if ref_ipk_raw:
+            try:
+                v = float(ref_ipk_raw)
+                if 0.0 < v <= 4.0:
+                    ref_ipk_val = round(v, 2)
+            except ValueError:
+                ref_ipk_val = None
+
+        if ipk_found is not None:
+            if ipk_found < 2.75:
+                findings.append({
+                    "severity": "TMS",
+                    "title": f"IPK Transkrip TMS: {ipk_found:.2f} (< 2,75)",
+                    "detail": "IPK pada Transkrip Nilai di bawah batas minimal 2,75 (skala 4,00).",
+                    "tms_id": "3j",
+                })
+            elif ref_ipk_val is not None:
+                if abs(ipk_found - ref_ipk_val) < 0.005:
+                    ipk_matches_ref = True
+                    findings.append({
+                        "severity": "MS",
+                        "title": f"IPK Transkrip Cocok dengan SSCASN ({ipk_found:.2f} ≥ 2,75)",
+                        "detail": f"IPK Transkrip ({ipk_found:.2f}) sama dengan inputan SSCASN ({ref_ipk_val:.2f}).",
+                        "tms_id": "",
+                    })
+                else:
+                    ipk_matches_ref = False
+                    findings.append({
+                        "severity": "WARN",
+                        "title": f"Beda IPK: Transkrip {ipk_found:.2f} ≠ SSCASN {ref_ipk_val:.2f}",
+                        "detail": f"Cek visual angka IPK di Transkrip ({ipk_found:.2f}) vs SSCASN/PDDIKTI ({ref_ipk_val:.2f}) — TMS 3k jika benar berbeda.",
+                        "tms_id": "3k",
+                    })
+            else:
+                findings.append({
+                    "severity": "MS",
+                    "title": f"IPK Terbaca: {ipk_found:.2f} (≥ 2,75)",
+                    "detail": "Memenuhi syarat minimal IPK 2,75.",
+                    "tms_id": "",
+                })
+        else:
+            findings.append({
+                "severity": "WARN",
+                "title": "IPK Tidak Terbaca Otomatis pada Transkrip",
+                "detail": "Cek visual angka IPK pada dokumen Transkrip & cocokkan dengan SSCASN (minimal 2,75).",
+                "tms_id": "",
+            })
+
+        # 3. Prodi extraction & cross-check vs SSCASN Prodi
+        prodi_found = extract_prodi_from_transkrip(tr_text)
+        if prodi_found and ref_prodi:
+            if prodi_matches(prodi_found, ref_prodi):
+                prodi_matches_ref = True
+                findings.append({
+                    "severity": "MS",
+                    "title": f"Prodi di Transkrip Cocok ({prodi_found})",
+                    "detail": f"Program Studi Transkrip \"{prodi_found}\" sesuai dengan SSCASN \"{ref_prodi}\".",
+                    "tms_id": "",
+                })
+            else:
+                prodi_matches_ref = False
+                findings.append({
+                    "severity": "WARN",
+                    "title": f"Beda Prodi: Transkrip \"{prodi_found}\" vs SSCASN \"{ref_prodi}\"",
+                    "detail": "Periksa nomenklatur Program Studi pada Transkrip asli vs SSCASN & Kompulir Kualdik (TMS 3l jika tidak sesuai jabatan).",
+                    "tms_id": "3l",
+                })
+
+        # 4. SKL / Legalisir / Title / Pengesahan (Cap Basah OR TTE/QR OR 6 PT Toleransi) on Transkrip pages
+        if skl_re.search(tr_lower):
+            findings.append({
+                "severity": "TMS",
+                "title": "Terdeteksi 'Transkrip Sementara / SKL'",
+                "detail": "Juknis mensyaratkan Transkrip Nilai asli resmi, bukan Transkrip Sementara atau SKL.",
+                "tms_id": "3f",
+            })
+        else:
+            legalisir_detected = bool(legalisir_re.search(tr_text))
+            if legalisir_detected:
+                if lost_doc_exception:
+                    findings.append({
+                        "severity": "WARN",
+                        "title": "Indikasi Berkas Hilang/Rusak (Fotokopi Legalisir + Kehilangan/Pengganti)",
+                        "detail": (
+                            "Sesuai Juknis Bab IV No. 3, cek kelengkapan 3 dokumen wajib: fotokopi dilegalisasi, "
+                            "surat keterangan kehilangan kepolisian, dan surat keterangan pengganti ber-kop resmi."
+                        ),
+                        "tms_id": "",
+                    })
+                else:
+                    findings.append({
+                        "severity": "WARN",
+                        "title": "Terdeteksi Indikasi Legalisir / Fotokopi pada Transkrip",
+                        "detail": "Terbaca kata legalisir/fotokopi/sesuai aslinya. Pastikan dokumen adalah scan asli berwarna (TMS 3d), kecuali kondisi hilang/rusak dengan suket kehilangan & pengganti.",
+                        "tms_id": "3d",
+                    })
+
+            title_ok, title_matched = detect_title_fn(tr_text, "transkrip", max(1, len(tr_idxs)))
+            if title_ok:
+                findings.append({
+                    "severity": "MS",
+                    "title": f"Judul Dokumen Sesuai ({title_matched})",
+                    "detail": f"Judul '{title_matched}' terbaca pada halaman Transkrip.",
+                    "tms_id": "",
+                })
+            else:
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Judul 'Transkrip Nilai / Transkrip Akademik' Tidak Terbaca",
+                    "detail": "Pastikan dokumen yang diunggah merupakan Transkrip Nilai / Transkrip Akademik asli (bukan Ijazah saja).",
+                    "tms_id": "",
+                })
+
+            # Check pengesahan: colored bottom stamp on Transkrip OR TTE (PDF /Sig or QR + official signing keywords)
+            if not tr_bottom_stamp:
+                has_pdf_sig = bool(
+                    (pdf_sig_info or {}).get("has_tte_sig")
+                    or (pdf_sig_info or {}).get("sig_field_count", 0) > 0
+                    or (pdf_sig_info or {}).get("has_sig_field")
+                )
+                has_tte_kw = bool(_TTE_SIGN_KW_RE.search(tr_text))
+                has_tr_qr = False
+                if has_tte_kw and detect_qr_fn is not None:
+                    for i in tr_idxs:
+                        if i < len(pages_info) and pages_info[i].get("bgr") is not None:
+                            q_obj = pages_info[i].get("quality") or {}
+                            if q_obj.get("qr_detected"):
+                                has_tr_qr = True
+                                break
+                            vals = detect_qr_fn(pages_info[i]["bgr"])
+                            if vals:
+                                has_tr_qr = True
+                                if pages_info[i].get("quality") is not None:
+                                    pages_info[i]["quality"]["qr_detected"] = True
+                                    pages_info[i]["quality"]["qr_values"] = vals
+                                break
+                if (has_pdf_sig and has_tte_kw) or (has_tr_qr and has_tte_kw):
+                    transkrip_tte = True
+                else:
+                    cap_basah_exempt_pt = detect_cap_basah_exempt_pt(ref_pt, tr_text)
+
+            if tr_bottom_stamp:
+                findings.append({
+                    "severity": "MS",
+                    "title": "Cap Stempel Pengesahan Transkrip Terdeteksi",
+                    "detail": "Terdeteksi cap stempel berwarna di bagian bawah halaman Transkrip.",
+                    "tms_id": "",
+                })
+            elif transkrip_tte:
+                findings.append({
+                    "severity": "MS",
+                    "title": "Pengesahan TTE / QR Digital Transkrip Terdeteksi",
+                    "detail": "Terdeteksi tanda tangan elektronik / QR verifikasi pejabat pada halaman Transkrip.",
+                    "tms_id": "",
+                })
+            elif cap_basah_exempt_pt:
+                findings.append({
+                    "severity": "MS",
+                    "title": f"Toleransi Tanpa Cap Basah ({cap_basah_exempt_pt})",
+                    "detail": (
+                        f"Sesuai Juknis Bab V Poin 8 (Toleransi), Transkrip/Daftar Nilai lulusan "
+                        f"{cap_basah_exempt_pt} tidak memiliki cap basah dinyatakan Memenuhi Syarat (MS)."
+                    ),
+                    "tms_id": "",
+                })
+            else:
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Cap Stempel / TTE pada Halaman Transkrip Tidak Terdeteksi",
+                    "detail": "Cek visual apakah terdapat cap stempel basah / TTE & TTD pejabat berwenang pada halaman Transkrip (TMS 3e/3g).",
+                    "tms_id": "3g",
+                })
+
+        # 5. Foreign University (PTLN) guard
+        ptln_info = detect_ptln_indication(full_text)
+        if ptln_info["is_ptln"]:
+            if ptln_info["has_penyetaraan"]:
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Lulusan PT Luar Negeri (Ada Dokumen Penyetaraan — Cek Visual)",
+                    "detail": "Pastikan penyetaraan ijazah, konversi IPK, dan penyetaraan akreditasi dari Kemendiktisaintek lengkap.",
+                    "tms_id": "",
+                })
+            else:
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Indikasi Lulusan PT Luar Negeri Tanpa Penyetaraan!",
+                    "detail": "Pelamar PTLN wajib melampirkan Penyetaraan Ijazah & Konversi IPK (TMS 3q) serta Penyetaraan Akreditasi (TMS 4f).",
+                    "tms_id": "3q",
+                })
+
+    # 6. Graduation date & Accreditation check (Formasi Umum / Disabilitas / OAP vs Cum Laude)
+    grad_date_found = extract_graduation_date_from_transkrip(tr_text)
+    eff_tgl_lulus = grad_date_found or (ref.get("tgl_lulus") or "").strip()
+    eff_tahun_lulus = (ref.get("tahun_lulus") or "").strip() or (eff_tgl_lulus[:4] if len(eff_tgl_lulus) >= 4 else "")
+
+    akred_info = analyze_accreditation(
+        akred_texts=ak_texts,
+        full_text=full_text,
+        page_count=page_count,
+        tgl_lulus=eff_tgl_lulus,
+        tahun_lulus=eff_tahun_lulus,
+        ref_prodi=ref_prodi,
+        ref_pt=ref_pt,
+    )
+
+    if formasi == "Cum Laude" and not transkrip_missing:
+        has_cumlaude = bool(re.search(r"dengan\s+pujian|cum\s*laude", tr_lower))
+        findings.append({
+            "severity": "MS" if has_cumlaude else "TMS",
+            "title": "Predikat 'Dengan Pujian / Cum Laude' Terbaca" if has_cumlaude else "Predikat 'Dengan Pujian / Cum Laude' TIDAK Terbaca",
+            "detail": "Untuk lulusan mulai 28 Agt 2025, pastikan juga melampirkan dokumen kriteria predikat kelulusan PT (Permendiktisaintek 39/2025).",
+            "tms_id": "" if has_cumlaude else "5a",
+        })
+    elif formasi != "Cum Laude":
+        ak_warn_4a = "" if transkrip_missing else "4a"
+        ak_warn_4b = "" if transkrip_missing else "4b"
+        ak_warn_4c = "" if transkrip_missing else "4c"
+        ak_warn_4d = "" if transkrip_missing else "4d"
+        if not akred_info["has_akred_doc"]:
+            tr_has_inline_akred = bool(_AKRED_PAGE_STRONG_RE.search(tr_text))
+            if page_count <= 1:
+                detail_4a = (
+                    "Hanya 1 halaman Transkrip. Keterangan status/SK akreditasi yang tercetak di dalam halaman Transkrip "
+                    "tidak menggantikan bukti akreditasi terpisah berupa tangkapan layar Bianglala BAN-PT/PDDIKTI atau "
+                    "sertifikat/surat akreditasi resmi (TMS 4a)."
+                    if tr_has_inline_akred
+                    else "Untuk jenjang PT Formasi Umum, Dokumen Akreditasi PT & Prodi WAJIB digabung dalam 1 PDF bersama Transkrip Nilai (TMS 4a)."
+                )
+                findings.append({
+                    "severity": "TMS",
+                    "title": "Bukti Akreditasi PT & Prodi Tidak Terlampir (Hanya 1 Halaman Transkrip)",
+                    "detail": detail_4a,
+                    "tms_id": "4a",
+                })
+            else:
+                detail_4a_multi = (
+                    f"PDF berisi {page_count} halaman, tetapi dokumen/tangkapan layar akreditasi resmi tidak terdeteksi "
+                    "(keterangan akreditasi yang tercetak di dalam halaman Transkrip tidak menggantikan tangkapan layar "
+                    "Bianglala BAN-PT/PDDIKTI atau sertifikat/surat akreditasi). Cek visual seluruh halaman (TMS 4a jika tidak ada)."
+                    if tr_has_inline_akred
+                    else f"PDF berisi {page_count} halaman, tetapi bukti akreditasi BAN-PT/LAM-PT/Bianglala tidak terbaca OCR. Cek visual seluruh halaman (TMS 4a jika tidak ada)."
+                )
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis",
+                    "detail": detail_4a_multi,
+                    "tms_id": ak_warn_4a,
+                })
+        else:
+            # PT & Prodi completeness (Juknis Bab IV No. 4: Toleransi hanya melampirkan salah satu PT / Prodi utk Umum/Disab/OAP)
+            akred_pages_lbl = ", ".join(str(i + 1) for i in ak_idxs)
+            if akred_info["has_pt"] and akred_info["has_prodi"]:
+                findings.append({
+                    "severity": "MS",
+                    "title": "Bukti Akreditasi PT & Prodi Terdeteksi dalam PDF",
+                    "detail": f"Terdeteksi dokumen akreditasi Perguruan Tinggi & Program Studi (hal {akred_pages_lbl}).",
+                    "tms_id": "",
+                })
+            elif akred_info["has_pt"] and not akred_info["has_prodi"]:
+                findings.append({
+                    "severity": "MS",
+                    "title": "Bukti Akreditasi PT Terdeteksi (MS — Toleransi Salah Satu PT/Prodi)",
+                    "detail": f"Sesuai Juknis Bab IV No. 4, melampirkan salah satu Akreditasi PT atau Prodi diperbolehkan untuk Formasi {formasi} (hal {akred_pages_lbl}).",
+                    "tms_id": "",
+                })
+            elif akred_info["has_prodi"] and not akred_info["has_pt"]:
+                findings.append({
+                    "severity": "MS",
+                    "title": "Bukti Akreditasi Prodi Terdeteksi (MS — Toleransi Salah Satu PT/Prodi)",
+                    "detail": f"Sesuai Juknis Bab IV No. 4, melampirkan salah satu Akreditasi PT atau Prodi diperbolehkan untuk Formasi {formasi} (hal {akred_pages_lbl}).",
+                    "tms_id": "",
+                })
+            else:
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Bukti Akreditasi Terdeteksi — Cek Kelengkapan PT / Prodi",
+                    "detail": "Pastikan bukti Akreditasi Perguruan Tinggi atau Program Studi tercantum jelas.",
+                    "tms_id": ak_warn_4a,
+                })
+
+            # Campus (Perguruan Tinggi) consistency on Akreditasi pages vs applicant SSCASN Perguruan Tinggi
+            if akred_info.get("akred_pt_checked"):
+                pt_m = akred_info.get("akred_pt_matches_ref")
+                pt_f = akred_info.get("akred_pt_found", "")
+                if pt_m is True:
+                    findings.append({
+                        "severity": "MS",
+                        "title": f"Nama Kampus Akreditasi Cocok ({pt_f or ref_pt})",
+                        "detail": f"Perguruan Tinggi pada bukti akreditasi (\"{pt_f or ref_pt}\") sesuai dengan riwayat pendidikan SSCASN (\"{ref_pt}\").",
+                        "tms_id": "",
+                    })
+                elif pt_m is False:
+                    findings.append({
+                        "severity": "WARN",
+                        "title": f"Kampus pada Akreditasi Berbeda: \"{pt_f or '-'}\" vs SSCASN \"{ref_pt}\"",
+                        "detail": "Pastikan sertifikat/bukti Akreditasi yang dilampirkan memang untuk Perguruan Tinggi asal pelamar (bukan kampus lain — cek TMS 4a).",
+                        "tms_id": ak_warn_4a,
+                    })
+                else:
+                    findings.append({
+                        "severity": "WARN",
+                        "title": f"Nama Kampus pada Akreditasi Tidak Terbaca Otomatis (SSCASN: \"{ref_pt}\")",
+                        "detail": "Cek visual nama Perguruan Tinggi pada bukti akreditasi agar sesuai dengan riwayat pendidikan SSCASN (cek TMS 4a).",
+                        "tms_id": ak_warn_4a,
+                    })
+
+            # Prodi consistency on Akreditasi Prodi page vs applicant SSCASN Prodi
+            if akred_info.get("akred_prodi_checked"):
+                pr_m = akred_info.get("akred_prodi_matches_ref")
+                pr_f = akred_info.get("akred_prodi_found", "")
+                if pr_m is True:
+                    findings.append({
+                        "severity": "MS",
+                        "title": f"Prodi pada Akreditasi Cocok ({pr_f or ref_prodi})",
+                        "detail": f"Program Studi pada bukti akreditasi (\"{pr_f or ref_prodi}\") sesuai dengan Program Studi SSCASN (\"{ref_prodi}\").",
+                        "tms_id": "",
+                    })
+                elif pr_m is False:
+                    findings.append({
+                        "severity": "WARN",
+                        "title": f"Prodi pada Akreditasi Berbeda: \"{pr_f or '-'}\" vs SSCASN \"{ref_prodi}\"",
+                        "detail": "Pastikan sertifikat/bukti Akreditasi Program Studi yang dilampirkan memang untuk Program Studi pelamar (bukan prodi lain — cek TMS 4d).",
+                        "tms_id": ak_warn_4d,
+                    })
+                else:
+                    findings.append({
+                        "severity": "WARN",
+                        "title": f"Program Studi pada Akreditasi Tidak Terbaca Otomatis (SSCASN: \"{ref_prodi}\")",
+                        "detail": "Cek visual nama Program Studi pada bukti akreditasi agar sesuai dengan Program Studi yang dilamar (cek TMS 4d).",
+                        "tms_id": ak_warn_4d,
+                    })
+
+            # Official source (4c — Juknis Bab IV No. 4b: BAN-PT / LAM-PT / PDDIKTI / Kementerian)
+            if akred_info["source_ok"]:
+                findings.append({
+                    "severity": "MS",
+                    "title": "Sumber Resmi Akreditasi Terdeteksi (BAN-PT / LAM-PT / PDDIKTI / Kementerian)",
+                    "detail": "Sesuai ketentuan sumber resmi Juknis Bab IV No. 4 (Bianglala BAN-PT, sertifikat/SK BAN-PT/LAM-PT, PDDIKTI, atau surat Kementerian).",
+                    "tms_id": "",
+                })
+            else:
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Sumber Resmi BAN-PT / Bianglala / LAM-PT / PDDIKTI Tidak Terbaca",
+                    "detail": "Pastikan tangkapan layar berasal dari Bianglala BAN-PT, PDDIKTI, LAM-PT, atau surat akreditasi resmi (TMS 4c).",
+                    "tms_id": ak_warn_4c,
+                })
+
+            # Validity period vs graduation date (4b) + Same-Year & Jeda Akreditasi tolerances
+            grad_lbl = akred_info["grad_used"] or "-"
+            ranges_lbl = ", ".join(f"{r[0]} s.d. {r[1]}" for r in akred_info["ranges"][:4]) or "-"
+            v_status = akred_info["validity_status"]
+            pt_val = akred_info.get("pt_validity")
+            prodi_val = akred_info.get("prodi_validity")
+            if v_status == "valid":
+                findings.append({
+                    "severity": "MS",
+                    "title": f"Masa Berlaku Akreditasi Mencakup Kelulusan ({grad_lbl})",
+                    "detail": f"Rentang terbaca: {ranges_lbl}.",
+                    "tms_id": "",
+                })
+            elif v_status == "same_year":
+                findings.append({
+                    "severity": "WARN",
+                    "title": f"Masa Berlaku Akreditasi Hanya Sama Tahun — Cek Visual ({grad_lbl})",
+                    "detail": (
+                        f"Rentang terbaca ({ranges_lbl}) hanya berada pada tahun yang sama dan tidak mencakup tanggal kelulusan {grad_lbl} "
+                        "(toleransi tahun yang sama sudah dihapus pada Juknis 9 Des 2026). Cek visual apakah termasuk jeda akreditasi atau TMS 4b!"
+                    ),
+                    "tms_id": ak_warn_4b,
+                })
+            elif v_status == "jeda":
+                findings.append({
+                    "severity": "MS",
+                    "title": f"Masa Berlaku Akreditasi Valid via Toleransi Jeda Akreditasi ({grad_lbl})",
+                    "detail": f"Tanggal lulus berada pada masa jeda antar SK akreditasi ({ranges_lbl}) — diperbolehkan sesuai Juknis & Slide 12.",
+                    "tms_id": "",
+                })
+            elif v_status == "expired_or_mismatch":
+                findings.append({
+                    "severity": "WARN",
+                    "title": f"Masa Berlaku Akreditasi Perlu Dicek vs Kelulusan ({grad_lbl})",
+                    "detail": f"Rentang terbaca ({ranges_lbl}) tidak mencakup tahun/tanggal {grad_lbl}. Cek visual apakah termasuk masa jeda akreditasi atau TMS 4b!",
+                    "tms_id": ak_warn_4b,
+                })
+            else:
+                missing_parts = []
+                if akred_info["has_pt"] and pt_val == "unverified":
+                    missing_parts.append("PT")
+                if akred_info["has_prodi"] and prodi_val == "unverified":
+                    missing_parts.append("Prodi")
+                part_hint = f" ({' & '.join(missing_parts)})" if missing_parts else ""
+                findings.append({
+                    "severity": "WARN",
+                    "title": f"Masa Berlaku Akreditasi{part_hint} Tidak Terbaca Otomatis (Lulus: {grad_lbl})",
+                    "detail": "Cek visual tanggal mulai & berakhir akreditasi PT/Prodi mencakup tanggal kelulusan (ingat toleransi jeda akreditasi).",
+                    "tms_id": ak_warn_4b,
+                })
+
+    checks: dict[str, Any] = {
+        "transkrip_missing": transkrip_missing,
+        "title_ok": title_ok,
+        "title_matched": title_matched,
+        "bottom_stamp": tr_bottom_stamp,
+        "grayscale_bottom_stamp": tr_grayscale_bottom_stamp,
+        "transkrip_tte": transkrip_tte,
+        "cap_basah_exempt_pt": cap_basah_exempt_pt,
+        "transkrip_color": tr_is_color,
+        "legalisir_detected": legalisir_detected,
+        "lost_doc_exception": lost_doc_exception,
+        "ipk_found": ipk_found,
+        "ipk_matches_ref": ipk_matches_ref,
+        "prodi_found": prodi_found,
+        "prodi_matches_ref": prodi_matches_ref,
+        "grad_date_found": grad_date_found,
+        "is_ptln": ptln_info["is_ptln"],
+        "akred_present": akred_info["has_akred_doc"],
+        "akred_pt_ok": akred_info["has_pt"],
+        "akred_prodi_ok": akred_info["has_prodi"],
+        "akred_any_ok": bool(akred_info["has_pt"] or akred_info["has_prodi"]),
+        "akred_source_ok": akred_info["source_ok"],
+        "akred_validity": akred_info["validity_status"],
+        "akred_pt_validity": akred_info.get("pt_validity"),
+        "akred_prodi_validity": akred_info.get("prodi_validity"),
+        "akred_ranges": akred_info["ranges"],
+        "akred_pt_found": akred_info.get("akred_pt_found", ""),
+        "akred_pt_matches_ref": akred_info.get("akred_pt_matches_ref"),
+        "akred_pt_checked": bool(akred_info.get("akred_pt_checked")),
+        "akred_prodi_found": akred_info.get("akred_prodi_found", ""),
+        "akred_prodi_matches_ref": akred_info.get("akred_prodi_matches_ref"),
+        "akred_prodi_checked": bool(akred_info.get("akred_prodi_checked")),
+        "akred_grades": akred_info.get("akred_grades") or [],
+        "akred_sources_found": akred_info.get("akred_sources_found") or [],
+        "transkrip_pages": tr_idxs,
+        "akreditasi_pages": ak_idxs,
+    }
+    return findings, checks, ipk_found

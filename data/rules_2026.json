@@ -1,0 +1,1147 @@
+{
+  "meta": {
+    "instansi": "Kementerian Hukum Republik Indonesia",
+    "tahun": 2026,
+    "pengumuman": "SEK.2-KP.02.01-326 tanggal 27 November 2026",
+    "cutoff_usia": "2026-11-27",
+    "cutoff_cumlaude_permendiktisaintek": "2025-08-28",
+    "ipk_minimal": 2.75
+  },
+  "batas_usia": {
+    "SLTA": {
+      "label": "SLTA / Sederajat (SMA, SMK, STM, MA, MAK, Paket C)",
+      "min_tahun": 18,
+      "max_tahun": 28,
+      "min_tgl_lahir": "1998-11-27",
+      "max_tgl_lahir": "2008-11-27",
+      "tms_template_id": "3n"
+    },
+    "D-III": {
+      "label": "Diploma III (D-III)",
+      "min_tahun": 18,
+      "max_tahun": 30,
+      "min_tgl_lahir": "1996-11-27",
+      "max_tgl_lahir": "2008-11-27",
+      "tms_template_id": "3o"
+    },
+    "D-IV": {
+      "label": "Diploma IV (D-IV)",
+      "min_tahun": 18,
+      "max_tahun": 35,
+      "min_tgl_lahir": "1991-11-27",
+      "max_tgl_lahir": "2008-11-27",
+      "tms_template_id": "3p"
+    },
+    "S-1": {
+      "label": "Strata 1 (S-1)",
+      "min_tahun": 18,
+      "max_tahun": 35,
+      "min_tgl_lahir": "1991-11-27",
+      "max_tgl_lahir": "2008-11-27",
+      "tms_template_id": "3p"
+    },
+    "S-2": {
+      "label": "Strata 2 (S-2)",
+      "min_tahun": 18,
+      "max_tahun": 35,
+      "min_tgl_lahir": "1991-11-27",
+      "max_tgl_lahir": "2008-11-27",
+      "tms_template_id": "3p"
+    }
+  },
+  "formasi_checklist": {
+    "Umum": [
+      "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
+      "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
+      "Transkrip / Daftar Nilai Asli Berwarna (SLTA: toleransi SKHUN/SKHU MS & kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi toleransi salah satu & jeda akreditasi dari BAN-PT/LAM-PT/PDDIKTI)"
+    ],
+    "Cum Laude": [
+      "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
+      "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
+      "Transkrip Nilai Asli Berwarna (S-2/S-1/D-IV, predikat 'Dengan Pujian / Cum Laude'; toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom]; jika lulus ≥ 28 Agt 2025 wajib dokumen kriteria predikat PT)",
+      "Dokumen Akreditasi PT & Prodi TERPISAH dari Transkrip (KEDUANYA wajib A atau Unggul pada tahun kelulusan)"
+    ],
+    "Disabilitas": [
+      "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
+      "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
+      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; toleransi tanpa cap basah 6 PT, akreditasi salah satu & jeda akreditasi; SLTA toleransi SKHUN/SKHU MS)",
+      "Surat Keterangan Dokter RS/Faskes Pemerintah (termasuk Puskesmas) atau RS TNI-Polri (Disabilitas Fisik UU 8/2016, mandiri tanpa alat bantu/orang lain)",
+      "Link Video YouTube di Biodata Diri Profil SSCASN (publik/bisa dibuka, bukan GDrive, tunjukkan kondisi fisik & aktivitas)"
+    ],
+    "OAP": [
+      "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
+      "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
+      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; toleransi tanpa cap basah 6 PT, akreditasi salah satu & jeda akreditasi; SLTA toleransi SKHUN/SKHU MS)",
+      "Surat Keterangan OAP (Lurah/Kades/Kepala Kampung/Kepala Suku/Ketua MRP) + Akta Kelahiran/Suket Lahir Disdukcapil (1 PDF, nama pelamar & ortu konsisten)"
+    ]
+  },
+  "jabatan": [
+    {
+      "jabatan": "Dosen Asisten Ahli",
+      "prodi_ms": [
+        "S-2 Ilmu Hukum",
+        "S-2 Hukum"
+      ],
+      "prodi_ms_equivalents": {},
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-2 Kenotariatan"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Widyaiswara Ahli Pertama",
+      "prodi_ms": [
+        "S-2 Sistem Informasi",
+        "S-2 Magister Manajemen Sistem Informasi (MMSI)",
+        "S-2 Kebijakan Publik",
+        "S-2 Manajemen dan Kebijakan Publik",
+        "S-2 Hukum",
+        "S-2 Ilmu Hukum",
+        "S-2 Ilmu Politik",
+        "S-2 Politik dan Pemerintahan",
+        "S-2 Psikologi",
+        "S-2 Ilmu Informatika",
+        "S-2 Sistem Informasi Manajemen",
+        "S-2 Manajemen Sistem Informasi",
+        "S-2 Ilmu Komputer",
+        "S-2 Teknologi Informasi",
+        "S-2 Ilmu Manajemen",
+        "S-2 Magister Manajemen (M.M.)",
+        "S-2 Manajemen",
+        "S-2 Ilmu atau Sains Manajemen",
+        "S-2 Teknik Komputer",
+        "S-2 Sistem Komputer",
+        "S-2 Teknik Informatika"
+      ],
+      "prodi_ms_equivalents": {
+        "S-2 Sistem Informasi": [
+          "S-2 Magister Manajemen Sistem Informasi (MMSI)"
+        ],
+        "S-2 Kebijakan Publik": [
+          "S-2 Manajemen dan Kebijakan Publik"
+        ],
+        "S-2 Hukum": [
+          "S-2 Ilmu Hukum"
+        ],
+        "S-2 Ilmu Politik": [
+          "S-2 Politik dan Pemerintahan"
+        ],
+        "S-2 Sistem Informasi Manajemen": [
+          "S-2 Manajemen Sistem Informasi"
+        ],
+        "S-2 Ilmu Manajemen": [
+          "S-2 Magister Manajemen (M.M.)",
+          "S-2 Manajemen",
+          "S-2 Ilmu atau Sains Manajemen"
+        ],
+        "S-2 Teknik Komputer": [
+          "S-2 Sistem Komputer",
+          "S-2 Teknik Informatika"
+        ]
+      },
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-2 Kenotariatan",
+        "S-2 PSIKOLOGI PROFESI (M.Psi.Psikolog)",
+        "S-2 PSIKOLOGI TERAPAN (cek kembali)",
+        "S-2 PSIKOLOGI SAINS (cek kembali)",
+        "S-2 Bisnis Administrasi / Master Bussiness Administration - di Kampus UGM",
+        "S-2 Magister Manajemen Perguruan Tinggi (M.M.P.T.)"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Perancang Peraturan Perundang-undangan Ahli Pertama",
+      "prodi_ms": [
+        "S-1 Ilmu Hukum",
+        "S-1 Hukum"
+      ],
+      "prodi_ms_equivalents": {},
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
+        "S-1 Hukum Pidana Islam (Jinayah)",
+        "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
+        "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Ilmu Falak",
+        "S-1 Hukum Administrasi Negara",
+        "S-1 Hukum Bisnis, Sekolah Bisnis dan Ekonomi/ Hukum Bisnis"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Analis Hukum Ahli Pertama",
+      "prodi_ms": [
+        "S-1 Ilmu Hukum",
+        "S-1 Hukum"
+      ],
+      "prodi_ms_equivalents": {},
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
+        "S-1 Hukum Pidana Islam (Jinayah)",
+        "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
+        "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Ilmu Falak",
+        "S-1 Hukum Administrasi Negara",
+        "S-1 Hukum Bisnis, Sekolah Bisnis dan Ekonomi/ Hukum Bisnis"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Penyuluh Hukum Ahli Pertama",
+      "prodi_ms": [
+        "S-1 Ilmu Hukum",
+        "S-1 Hukum"
+      ],
+      "prodi_ms_equivalents": {},
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
+        "S-1 Hukum Pidana Islam (Jinayah)",
+        "S-1 Hukum Ekonomi Syariah",
+        "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Ilmu Falak",
+        "S-1 Hukum Administrasi Negara",
+        "S-1 Hukum Bisnis, Sekolah Bisnis dan Ekonomi"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Analis Kekayaan Intelektual Ahli Pertama",
+      "prodi_ms": [
+        "S-1 Hukum",
+        "S-1 Ilmu Hukum",
+        "S-1 Teknik Mesin",
+        "S-1 Teknik Perancangan dan Konstruksi Mesin",
+        "S-1 Ekonomi Pembangunan",
+        "S-1 Manajemen",
+        "S-1 Manajemen Ekonomi",
+        "S-1 Teknik Elektro",
+        "S-1 Rekayasa Elektro",
+        "S-1 Elektro Mekanika",
+        "S-1 Kimia",
+        "S-1 Ekonomi",
+        "S-1 Ilmu Ekonomi",
+        "S-1 Desain Produk Industri",
+        "S-1 Desain Produk",
+        "S-1 Desain Komunikasi Visual",
+        "S-1 Ilmu Komunikasi",
+        "S-1 Komunikasi",
+        "S-1 Biologi",
+        "S-1 Musik",
+        "S-1 Penciptaan Musik",
+        "S-1 Seni Musik",
+        "S-1 Sains Komunikasi",
+        "S-1 Seni Murni",
+        "S-1 Farmasi",
+        "S-1 Ilmu Komputer",
+        "S-1 Teknik Komputer",
+        "S-1 Sistem Komputer",
+        "S-1 Bahasa Inggris",
+        "S-1 Bahasa dan Sastra Inggris",
+        "S-1 Ilmu Informatika",
+        "S-1 Informatika",
+        "S-1 Sastra Inggris",
+        "S-1 Bahasa dan Kebudayaan Inggris",
+        "S-1 Sastra dan Bahasa Inggris",
+        "S-1 Statistika"
+      ],
+      "prodi_ms_equivalents": {
+        "S-1 Hukum": [
+          "S-1 Ilmu Hukum"
+        ],
+        "S-1 Teknik Mesin": [
+          "S-1 Teknik Perancangan dan Konstruksi Mesin"
+        ],
+        "S-1 Manajemen": [
+          "S-1 Manajemen Ekonomi"
+        ],
+        "S-1 Teknik Elektro": [
+          "S-1 Rekayasa Elektro",
+          "S-1 Elektro Mekanika"
+        ],
+        "S-1 Ekonomi": [
+          "S-1 Ilmu Ekonomi"
+        ],
+        "S-1 Desain Produk Industri": [
+          "S-1 Desain Produk"
+        ],
+        "S-1 Ilmu Komunikasi": [
+          "S-1 Komunikasi"
+        ],
+        "S-1 Musik": [
+          "S-1 Penciptaan Musik",
+          "S-1 Seni Musik"
+        ],
+        "S-1 Ilmu Komputer": [
+          "S-1 Teknik Komputer",
+          "S-1 Sistem Komputer"
+        ],
+        "S-1 Bahasa Inggris": [
+          "S-1 Bahasa dan Sastra Inggris"
+        ],
+        "S-1 Ilmu Informatika": [
+          "S-1 Informatika"
+        ],
+        "S-1 Sastra Inggris": [
+          "S-1 Bahasa dan Kebudayaan Inggris",
+          "S-1 Sastra dan Bahasa Inggris"
+        ]
+      },
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
+        "S-1 Hukum Pidana Islam (Jinayah)",
+        "S-1 Hukum Ekonomi Syariah",
+        "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Ilmu Falak",
+        "S-1 Hukum Administrasi Negara",
+        "S-1 Pendidikan Vokasional Teknik Mesin",
+        "D-IV Teknik Pembangkit Energi (Jurusan Teknik Mesin)",
+        "S-1 Manajemen Bisnis Syariah",
+        "S-1 Manajemen Perusahaan",
+        "S-1 Manajemen Bisnis",
+        "S-1 Manajemen Pembangunan",
+        "S-1 Manajemen Pemasaran",
+        "S-1 Teknik Tenaga Listrik",
+        "S-1 Teknik Telekomunikasi",
+        "S-1 Pendidikan Teknik Elektro",
+        "S-1 Fisika",
+        "S-1 Ekonomi Syariah (S.E.)",
+        "S-1 Ekonomi Sumber Daya & Lingkungan (S.E.)",
+        "S-1 Ekonomi Keuangan dan Perbankan",
+        "S-1 Teknik/Teknologi Industri Pertanian",
+        "S-1 Agroteknologi",
+        "S-1 Komunikasi & Penyiaran Islam (KPI)",
+        "S-1 Farmasi Klinis dan Komunitas",
+        "S-1 Farmasi Klinis",
+        "S-1 Pendidikan Bahasa Inggris (S.Pd.)",
+        "S-1 Bahasa Inggris Vokasi",
+        "S-1 Tadris Bahasa Inggris"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Pemeriksa Merek Ahli Pertama",
+      "prodi_ms": [
+        "S-1 Ilmu Hukum",
+        "S-1 Hukum"
+      ],
+      "prodi_ms_equivalents": {},
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
+        "S-1 Hukum Pidana Islam (Jinayah)",
+        "S-1 Hukum Ekonomi Syariah",
+        "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Ilmu Falak",
+        "S-1 Hukum Administrasi Negara"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Pemeriksa Paten Ahli Pertama",
+      "prodi_ms": [
+        "S-1 Teknik Mesin",
+        "S-1 Teknik Industri",
+        "S-1 Teknik Sipil",
+        "S-1 Teknik Biomedis",
+        "S-1 Teknik Biomedik",
+        "S-1 Biologi",
+        "S-1 Teknik Material",
+        "S-1 Teknik Material dan Metalurgi",
+        "S-1 Teknik Pertambangan",
+        "S-1 Bioteknologi",
+        "S-1 Teknobiologi",
+        "S-1 Teknik Dirgantara",
+        "S-1 Teknik Penerbangan",
+        "S-1 Farmasi",
+        "S-1 Teknik Perminyakan",
+        "S-1 Bioinformatika",
+        "S-1 Peternakan",
+        "S-1 Ilmu dan Industri Peternakan",
+        "S-1 Teknologi Produksi Ternak",
+        "S-1 Teknologi Pertanian",
+        "S-1 Teknik/Teknologi Industri Pertanian",
+        "S-1 Teknologi Hasil Pertanian (THP)",
+        "S-1 Teknik Pertanian dan Biosistem",
+        "S-1 Teknologi Hasil Pertanian",
+        "S-1 Agroteknologi",
+        "S-1 Teknologi Pangan",
+        "S-1 Teknologi Pangan dan Hasil Pertanian",
+        "S-1 Ilmu Teknologi Pangan",
+        "S-1 Ilmu dan Teknologi Pangan",
+        "S-1 Teknik Metalurgi",
+        "S-1 Teknik Metalurgi dan Material",
+        "S-1 Teknik Tekstil",
+        "S-1 Rekayasa Tekstil",
+        "S-1 Teknik Geologi",
+        "S-1 Teknik Sistem Perkapalan",
+        "S-1 Biomedik",
+        "S-1 Biomedis",
+        "S-1 Teknik Nuklir",
+        "S-1 Teknik Lingkungan",
+        "S-1 Teknik Energi Terbarukan",
+        "S-1 Teknik Bioproses",
+        "S-1 Teknologi Bioproses",
+        "S-1 Teknik Kelautan",
+        "S-1 Perikanan",
+        "S-1 Ilmu Perikanan",
+        "S-1 Teknik Perkapalan",
+        "S-1 Teknik Pertanian",
+        "S-1 Biokimia"
+      ],
+      "prodi_ms_equivalents": {
+        "S-1 Teknik Biomedis": [
+          "S-1 Teknik Biomedik"
+        ],
+        "S-1 Teknik Material": [
+          "S-1 Teknik Material dan Metalurgi"
+        ],
+        "S-1 Bioteknologi": [
+          "S-1 Teknobiologi"
+        ],
+        "S-1 Teknik Dirgantara": [
+          "S-1 Teknik Penerbangan"
+        ],
+        "S-1 Peternakan": [
+          "S-1 Ilmu dan Industri Peternakan",
+          "S-1 Teknologi Produksi Ternak"
+        ],
+        "S-1 Teknologi Pertanian": [
+          "S-1 Teknik/Teknologi Industri Pertanian",
+          "S-1 Teknologi Hasil Pertanian (THP)",
+          "S-1 Teknik Pertanian dan Biosistem",
+          "S-1 Teknologi Hasil Pertanian",
+          "S-1 Agroteknologi"
+        ],
+        "S-1 Teknologi Pangan": [
+          "S-1 Teknologi Pangan dan Hasil Pertanian",
+          "S-1 Ilmu Teknologi Pangan",
+          "S-1 Ilmu dan Teknologi Pangan"
+        ],
+        "S-1 Teknik Tekstil": [
+          "S-1 Rekayasa Tekstil"
+        ],
+        "S-1 Biomedik": [
+          "S-1 Biomedis"
+        ],
+        "S-1 Teknik Bioproses": [
+          "S-1 Teknologi Bioproses"
+        ],
+        "S-1 Perikanan": [
+          "S-1 Ilmu Perikanan"
+        ],
+        "S-1 Teknik Pertanian": [
+          "S-1 Teknik/Teknologi Industri Pertanian",
+          "S-1 Teknik Pertanian dan Biosistem"
+        ]
+      },
+      "prodi_dibahas": [
+        "D-IV Teknik Tekstil",
+        "D-IV Rekayasa Tekstil"
+      ],
+      "prodi_tms": [
+        "S-1 Pendidikan Vokasional Teknik Mesin",
+        "S-1 Sains dan Teknologi Farmasi",
+        "S-1 Farmasi Klinis dan Komunitas",
+        "S-1 Farmasi Klinis",
+        "S-1 Elektro Mekanika",
+        "S-1 Teknik Sistem Energi",
+        "S-1 Budidaya Perairan",
+        "S-1 Teknologi Hasil Perairan/Perikanan",
+        "S-1 Manajemen Sumber Daya Perairan",
+        "S-1 Akuakultur",
+        "S-1 Pemanfaatan Sumberdaya Perikanan",
+        "S-1 Pendidikan Kelautan dan Perikanan (S.Pd)"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Pemeriksa Desain Industri Ahli Pertama",
+      "prodi_ms": [
+        "S-1 Desain Komunikasi Visual",
+        "S-1 Seni Rupa",
+        "S-1 Kriya",
+        "S-1 Desain Produk",
+        "S-1 Desain Produk Industri",
+        "S-1 Seni Kriya",
+        "S-1 Kriya Seni",
+        "S-1 Seni Rupa Murni"
+      ],
+      "prodi_ms_equivalents": {
+        "S-1 Desain Produk": [
+          "S-1 Desain Produk Industri"
+        ],
+        "S-1 Seni Kriya": [
+          "S-1 Kriya Seni"
+        ]
+      },
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-1 Komunikasi & Penyiaran Islam (KPI)",
+        "S-1 Pendidikan Seni Rupa"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Penerjemah Ahli Pertama",
+      "prodi_ms": [
+        "S-1 Bahasa Inggris",
+        "S-1 Sastra Inggris",
+        "S-1 Bahasa dan Kebudayaan Inggris",
+        "S-1 Bahasa dan Sastra Inggris"
+      ],
+      "prodi_ms_equivalents": {
+        "S-1 Bahasa dan Kebudayaan Inggris": [
+          "S-1 Bahasa dan Sastra Inggris"
+        ]
+      },
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-1 Bahasa Inggris Vokasi",
+        "S-1 Pendidikan Bahasa Inggris (S.Pd.)"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Pranata Komputer Ahli Pertama",
+      "prodi_ms": [
+        "D-IV Sistem Informasi",
+        "D-IV Ilmu Komputer",
+        "D-IV Teknologi Informasi",
+        "D-IV Teknik Komputer",
+        "D-IV Teknologi Rekayasa Komputer",
+        "D-IV Rekayasa Perangkat Lunak",
+        "D-IV Teknik Informatika",
+        "D-IV Teknik Multimedia dan Jaringan",
+        "D-IV Teknologi Informatika Multimedia Digital",
+        "D-IV Teknologi Rekayasa Internet",
+        "D-IV Teknologi Rekayasa Komputer dan Jaringan",
+        "D-IV Ilmu Informatika",
+        "D-IV Teknik Komputer dan Informatika",
+        "S-1 Teknologi Informasi",
+        "S-1 Teknik Informatika",
+        "S-1 PJJ Teknik Informatika",
+        "S-1 Ilmu Komputer",
+        "S-1 Sistem Komputer",
+        "S-1 Informatika",
+        "S-1 Teknik Komputer",
+        "S-1 Ilmu Informatika",
+        "S-1 Sistem Informasi"
+      ],
+      "prodi_ms_equivalents": {
+        "D-IV Teknik Komputer": [
+          "D-IV Teknologi Rekayasa Komputer",
+          "D-IV Rekayasa Perangkat Lunak"
+        ],
+        "D-IV Teknik Informatika": [
+          "D-IV Teknik Multimedia dan Jaringan",
+          "D-IV Teknologi Informatika Multimedia Digital",
+          "D-IV Teknologi Rekayasa Internet",
+          "D-IV Teknologi Rekayasa Komputer dan Jaringan",
+          "D-IV Teknologi Rekayasa Komputer"
+        ],
+        "S-1 Teknik Informatika": [
+          "S-1 PJJ Teknik Informatika"
+        ],
+        "S-1 Ilmu Komputer": [
+          "S-1 Sistem Komputer"
+        ]
+      },
+      "prodi_dibahas": [
+        "D-IV TEKNOLOGI REKAYASA PERANGKAT LUNAK"
+      ],
+      "prodi_tms": [
+        "D-IV Sistem Informasi Industri Otomotif",
+        "S-1 Sistem Informasi Kelautan"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama",
+      "prodi_ms": [
+        "D-IV Sistem Informasi",
+        "D-IV Ilmu Informatika",
+        "D-IV Ilmu Komputer",
+        "D-IV Teknologi Informasi",
+        "D-IV Teknik Komputer",
+        "D-IV Teknik Informatika",
+        "D-IV Teknologi Informatika Multimedia Digital",
+        "D-IV Teknik Multimedia dan Jaringan",
+        "D-IV Teknologi Rekayasa Internet",
+        "S-1 Teknologi Informasi",
+        "S-1 Teknik Informatika",
+        "S-1 PJJ Teknik Informatika",
+        "S-1 Ilmu Komputer",
+        "S-1 Sistem Komputer",
+        "S-1 Teknik Komputer",
+        "S-1 Ilmu Informatika",
+        "S-1 Informatika",
+        "S-1 Sistem Informasi"
+      ],
+      "prodi_ms_equivalents": {
+        "D-IV Teknik Informatika": [
+          "D-IV Teknologi Informatika Multimedia Digital",
+          "D-IV Teknik Multimedia dan Jaringan",
+          "D-IV Teknologi Rekayasa Internet"
+        ],
+        "S-1 Teknik Informatika": [
+          "S-1 PJJ Teknik Informatika"
+        ],
+        "S-1 Ilmu Komputer": [
+          "S-1 Sistem Komputer"
+        ],
+        "S-1 Ilmu Informatika": [
+          "S-1 Informatika"
+        ]
+      },
+      "prodi_dibahas": [],
+      "prodi_tms": [],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Penelaah Teknis Kebijakan",
+      "prodi_ms": [
+        "D-IV Akuntansi Sektor Publik",
+        "D-IV Akuntansi Keuangan",
+        "S-1 Hukum",
+        "S-1 Manajemen",
+        "S-1 Ekonomi Manajemen",
+        "S-1 Ekonomi",
+        "S-1 Ekonomi Pembangunan",
+        "S-1 Ilmu Ekonomi",
+        "S-1 Ilmu Politik",
+        "S-1 Politik dan Pemerintahan",
+        "S-1 Ilmu Pemerintahan",
+        "S-1 Hubungan Internasional",
+        "S-1 Ilmu Hubungan internasional",
+        "S-1 Ilmu Komunikasi",
+        "S-1 Komunikasi",
+        "S-1 Akuntansi",
+        "S-1 Administrasi Publik",
+        "S-1 Administrasi Negara",
+        "S-1 Ilmu Administrasi Negara",
+        "S-1 Ilmu Administrasi Publik"
+      ],
+      "prodi_ms_equivalents": {
+        "D-IV Akuntansi Sektor Publik": [
+          "D-IV Akuntansi Keuangan"
+        ],
+        "S-1 Manajemen": [
+          "S-1 Ekonomi Manajemen"
+        ],
+        "S-1 Ekonomi": [
+          "S-1 Ekonomi Pembangunan",
+          "S-1 Ilmu Ekonomi"
+        ],
+        "S-1 Ilmu Politik": [
+          "S-1 Politik dan Pemerintahan"
+        ],
+        "S-1 Hubungan Internasional": [
+          "S-1 Ilmu Hubungan internasional"
+        ],
+        "S-1 Ilmu Komunikasi": [
+          "S-1 Komunikasi"
+        ],
+        "S-1 Administrasi Publik": [
+          "S-1 Administrasi Negara",
+          "S-1 Ilmu Administrasi Negara",
+          "S-1 Ilmu Administrasi Publik"
+        ]
+      },
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "S-1 Manajemen Bisnis Syariah",
+        "S-1 Manajemen Bisnis",
+        "S-1 Manajemen Pemasaran",
+        "S-1 Ekonomi Sumber Daya & Lingkungan (S.E.)",
+        "S-1 Ekonomi Syari'ah"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Pengolah Data dan Informasi",
+      "prodi_ms": [
+        "D-III Administrasi Tata Perkantoran",
+        "D-III Administrasi Keuangan",
+        "D-III Manajemen Perkantoran",
+        "D-III Manajemen Kepegawaian",
+        "D-III Administrasi Perkantoran",
+        "D-III Administrasi Bisnis",
+        "D-III Administrasi Negara",
+        "D-III Administrasi Publik",
+        "D-III Administrasi",
+        "D-III Manajemen Administrasi",
+        "D-III Administrasi Niaga",
+        "D-III Ilmu Administrasi Niaga",
+        "D-III Administrasi Pemerintahan",
+        "D-III Akuntansi",
+        "D-III Komputerisasi Akuntansi",
+        "D-III Manajemen Sistem Informasi",
+        "D-III Administrasi Pembangunan",
+        "D-III Manajemen Akuntansi",
+        "D-III Manajemen",
+        "D-III Manajemen Bisnis",
+        "D-III Manajemen Keuangan",
+        "D-III Manajemen Informasi",
+        "D-III Keuangan",
+        "D-III Keuangan & Perbankan",
+        "D-III Administrasi Kesekretariatan",
+        "D-III Kesekretariatan",
+        "D-III Manajemen Teknik Informatika",
+        "D-III Manajemen Informatika",
+        "D-III Teknik Informatika",
+        "D-III Sistem Informasi",
+        "D-III Teknik Komputer"
+      ],
+      "prodi_ms_equivalents": {
+        "D-III Administrasi": [
+          "D-III Manajemen Administrasi"
+        ],
+        "D-III Administrasi Niaga": [
+          "D-III Ilmu Administrasi Niaga"
+        ],
+        "D-III Akuntansi": [
+          "D-III Komputerisasi Akuntansi"
+        ],
+        "D-III Manajemen Akuntansi": [
+          "D-III Manajemen"
+        ],
+        "D-III Keuangan": [
+          "D-III Keuangan & Perbankan"
+        ],
+        "D-III Administrasi Kesekretariatan": [
+          "D-III Kesekretariatan"
+        ],
+        "D-III Manajemen Teknik Informatika": [
+          "D-III Manajemen Informatika",
+          "D-III Teknik Informatika",
+          "D-III Sistem Informasi",
+          "D-III Teknik Komputer"
+        ]
+      },
+      "prodi_dibahas": [],
+      "prodi_tms": [
+        "D-III Manajemen Record dan Arsip",
+        "D-III Administrasi Peradilan",
+        "D-III Administrasi Perpajakan",
+        "D-III Ketatalaksanaan Pelayaran Niaga",
+        "D-III Administrasi Logistik",
+        "D-III Akuntansi Perpajakan",
+        "D-III Perpajakan",
+        "D-III Manajemen Perusahaan",
+        "D-III Manajemen Pemasaran",
+        "D-III Manajemen Bisnis Konversi dan Perhelatan",
+        "D-III Perbankan Syari'ah"
+      ],
+      "prodi_bpk_ref": []
+    },
+    {
+      "jabatan": "Pengadministrasi Perkantoran",
+      "prodi_ms": [
+        "SLTA/sederajat"
+      ],
+      "prodi_ms_equivalents": {},
+      "prodi_dibahas": [],
+      "prodi_tms": [],
+      "prodi_bpk_ref": []
+    }
+  ],
+  "tms_templates": [
+    {
+      "id": "2a",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: DOKUMEN TIDAK DIUNGGAH",
+      "catatan": ""
+    },
+    {
+      "id": "2b",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: DOKUMEN SAMA SEKALI TIDAK TERBACA / BURAM",
+      "catatan": ""
+    },
+    {
+      "id": "2c",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: TIDAK DAPAT TERBUKA KARENA FILE CORRUPT",
+      "catatan": ""
+    },
+    {
+      "id": "2d",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: HASIL SCAN DOKUMEN TIDAK BERWARNA / FOTOKOPI HITAM PUTIH",
+      "catatan": ""
+    },
+    {
+      "id": "2e",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: HALAMAN TERPOTONG / BUTIR-BUTIR PERNYATAAN TIDAK LENGKAP",
+      "catatan": ""
+    },
+    {
+      "id": "2f",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: TIDAK SESUAI DENGAN FORMAT BAKU DARI AKUN SSCASN 2026 / REDAKSIONAL DIUBAH",
+      "catatan": ""
+    },
+    {
+      "id": "2g",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: TIDAK DITUJUKAN KEPADA MENTERI HUKUM RI / NOMENKLATUR KEMENTERIAN HUKUM RI TIDAK SESUAI",
+      "catatan": ""
+    },
+    {
+      "id": "2h",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: DOKUMEN TIDAK DITANDATANGANI OLEH PELAMAR",
+      "catatan": ""
+    },
+    {
+      "id": "2i",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: BUKAN MENGGUNAKAN PENA BERTINTA HITAM",
+      "catatan": ""
+    },
+    {
+      "id": "2j",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: TIDAK DIBUBUHI METERAI TEMPEL ATAU E-METERAI Rp10.000,-",
+      "catatan": ""
+    },
+    {
+      "id": "2k",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN (METERAI)",
+      "alasan": "METERAI: MENGGUNAKAN METERAI PALSU / BEKAS PAKAI / DUPLIKASI PADA LEBIH DARI 1 DOKUMEN / KODE QR E-METERAI TIDAK VALID",
+      "catatan": ""
+    },
+    {
+      "id": "2m",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: DOKUMEN YANG DIPERSYARATKAN TIDAK DIUNGGAH",
+      "catatan": ""
+    },
+    {
+      "id": "3a",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: DOKUMEN SAMA SEKALI TIDAK TERBACA / BURAM",
+      "catatan": ""
+    },
+    {
+      "id": "3b",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: TIDAK DAPAT TERBUKA KARENA FILE CORRUPT",
+      "catatan": ""
+    },
+    {
+      "id": "3c",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: HASIL SCAN TERPOTONG / TIDAK UTUH",
+      "catatan": ""
+    },
+    {
+      "id": "3d",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: DOKUMEN YANG DIUNGGAH BUKAN SCAN ASLI BERWARNA (FOTOKOPI / FOTOKOPI LEGALISIR / HITAM PUTIH)",
+      "catatan": ""
+    },
+    {
+      "id": "3e",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: TIDAK ADA PENGESAHAN / TANDA TANGAN PEJABAT YANG BERWENANG",
+      "catatan": ""
+    },
+    {
+      "id": "3f",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: DOKUMEN YANG DIUNGGAH TIDAK SESUAI PERSYARATAN (MENGGUNAKAN SKL / TRANSKIP NILAI SEMENTARA)",
+      "catatan": ""
+    },
+    {
+      "id": "3g",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: TIDAK ADA PENGESAHAN / TIDAK ADA CAP BASAH",
+      "catatan": ""
+    },
+    {
+      "id": "3i",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: NAMA YANG TERTERA DI DOKUMEN TIDAK SAMA DENGAN PELAMAR / DOKUMEN ORANG LAIN (TANPA PENETAPAN PENGADILAN / SURAT KETERANGAN BEDA NAMA)",
+      "catatan": ""
+    },
+    {
+      "id": "3j",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP NILAI: INDEKS PRESTASI KUMULATIF (IPK) PELAMAR LULUSAN S-2/S-1/D-IV/D-III KURANG DARI 2,75 (SKALA 4,00)",
+      "catatan": ""
+    },
+    {
+      "id": "3k",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP NILAI: TERDAPAT KETIDAKSESUAIAN DATA IPK PADA SSCASN/PDDIKTI DENGAN DOKUMEN TRANSKRIP NILAI RESMI YANG DIUNGGAH",
+      "catatan": ""
+    },
+    {
+      "id": "3l",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: KUALIFIKASI PENDIDIKAN / NOMENKLATUR PROGRAM STUDI TIDAK SESUAI DENGAN PERSYARATAN JABATAN YANG DILAMAR PADA PENGUMUMAN NOMOR SEK.2-KP.02.01-326",
+      "catatan": ""
+    },
+    {
+      "id": "3m",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: JENJANG PENDIDIKAN TIDAK SESUAI PERSYARATAN JABATAN (MISAL D-IV MELAMAR FORMASI YANG HANYA MENSYARATKAN S-1)",
+      "catatan": ""
+    },
+    {
+      "id": "3n",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG SLTA/SEDERAJAT (MAKSIMAL 28 TAHUN)",
+      "catatan": ""
+    },
+    {
+      "id": "3o",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG DIPLOMA III/D-III (MAKSIMAL 30 TAHUN)",
+      "catatan": ""
+    },
+    {
+      "id": "3p",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG S-1, D-IV dan S-2 (MAKSIMAL 35 TAHUN)",
+      "catatan": ""
+    },
+    {
+      "id": "3q",
+      "group": "3",
+      "dokumen": "TRANSKRIP NILAI LULUSAN PT LUAR NEGERI",
+      "alasan": "TRANSKRIP NILAI LULUSAN PERGURUAN TINGGI LUAR NEGERI: TIDAK MELAMPIRKAN DOKUMEN PENYETARAAN IJAZAH DAN/ATAU KONVERSI NILAI IPK DARI KEMENTERIAN BIDANG PENDIDIKAN TINGGI",
+      "catatan": ""
+    },
+    {
+      "id": "3r",
+      "group": "3",
+      "dokumen": "DAFTAR NILAI LULUSAN SEKOLAH LUAR NEGERI (SLTA)",
+      "alasan": "DAFTAR NILAI LULUSAN SEKOLAH LUAR NEGERI (SLTA): TIDAK MELAMPIRKAN DOKUMEN PENYETARAAN IJAZAH DARI KEMENTERIAN BIDANG PENDIDIKAN DASAR DAN MENENGAH",
+      "catatan": ""
+    },
+    {
+      "id": "3s",
+      "group": "3",
+      "dokumen": "DAFTAR NILAI SLTA / SEDERAJAT",
+      "alasan": "DAFTAR NILAI SLTA/SEDERAJAT: DOKUMEN YANG DIUNGGAH BUKAN DAFTAR NILAI KELULUSAN MELAINKAN HANYA NILAI RAPOR",
+      "catatan": ""
+    },
+    {
+      "id": "3t",
+      "group": "3",
+      "dokumen": "DAFTAR NILAI SLTA / SEDERAJAT",
+      "alasan": "DAFTAR NILAI SLTA/SEDERAJAT: DOKUMEN TRANSKRIP YANG DIUNGGAH TIDAK DALAM BAHASA INDONESIA, DAN TIDAK MELAMPIRKAN DOKUMEN HASIL TERJEMAHAN KE DALAM BAHASA INDONESIA OLEH PENERJEMAH TERSUMPAH",
+      "catatan": ""
+    },
+    {
+      "id": "4a",
+      "group": "4",
+      "dokumen": "DOKUMEN AKREDITASI PT & PRODI",
+      "alasan": "AKREDITASI: TIDAK MELAMPIRKAN BUKTI AKREDITASI PERGURUAN TINGGI DAN/ATAU PROGRAM STUDI PADA TAHUN KELULUSAN (HANYA MENGUNGGAH TRANSKRIP NILAI SAJA)",
+      "catatan": ""
+    },
+    {
+      "id": "4b",
+      "group": "4",
+      "dokumen": "DOKUMEN AKREDITASI PT & PRODI",
+      "alasan": "AKREDITASI: MASA BERLAKU AKREDITASI PERGURUAN TINGGI DAN/ATAU PROGRAM STUDI TIDAK MENCAKUP TAHUN/TANGGAL KELULUSAN PELAMAR",
+      "catatan": ""
+    },
+    {
+      "id": "4c",
+      "group": "4",
+      "dokumen": "DOKUMEN AKREDITASI PT & PRODI",
+      "alasan": "AKREDITASI: SUMBER TANGKAPAN LAYAR BUKAN DARI PANGKALAN DATA RESMI BAN-PT (BIANGLALA) ATAU TIDAK DISERTAI SURAT AKREDITASI RESMI KEMENTERIAN/PEJABAT BERWENANG",
+      "catatan": ""
+    },
+    {
+      "id": "4d",
+      "group": "4",
+      "dokumen": "DOKUMEN AKREDITASI PT & PRODI",
+      "alasan": "AKREDITASI: PROGRAM STUDI ANTARA AKREDITASI DENGAN DAFTAR NILAI/TRANSKRIP NILAI BERBEDA",
+      "catatan": ""
+    },
+    {
+      "id": "4e",
+      "group": "4",
+      "dokumen": "DOKUMEN AKREDITASI PT & PRODI",
+      "alasan": "AKREDITASI: DOKUMEN TIDAK TERBACA / BURAM / FILE CORRUPT",
+      "catatan": ""
+    },
+    {
+      "id": "4f",
+      "group": "4",
+      "dokumen": "DOKUMEN AKREDITASI LULUSAN PT LUAR NEGERI",
+      "alasan": "AKREDITASI LULUSAN PERGURUAN TINGGI LUAR NEGERI: TIDAK MENYERTAKAN DOKUMEN PENYETARAAN AKREDITASI DARI KEMENTERIAN BIDANG PENDIDIKAN TINGGI",
+      "catatan": ""
+    },
+    {
+      "id": "5a",
+      "group": "5",
+      "dokumen": "PERSYARATAN KHUSUS CUM LAUDE",
+      "alasan": "CUM LAUDE: PREDIKAT KELULUSAN BUKAN 'DENGAN PUJIAN (CUM LAUDE)' ATAU TIDAK TERCANTUM SECARA JELAS PADA TRANSKRIP NILAI",
+      "catatan": ""
+    },
+    {
+      "id": "5b",
+      "group": "5",
+      "dokumen": "PERSYARATAN KHUSUS CUM LAUDE",
+      "alasan": "CUM LAUDE: PELAMAR LULUS MULAI 28 AGUSTUS 2025 TETAPI TIDAK MENYERTAKAN DOKUMEN KRITERIA PREDIKAT KELULUSAN YANG DITETAPKAN PERGURUAN TINGGI (PERMENDIKTISAINTEK NO. 39/2025)",
+      "catatan": ""
+    },
+    {
+      "id": "5c",
+      "group": "5",
+      "dokumen": "PERSYARATAN KHUSUS CUM LAUDE",
+      "alasan": "CUM LAUDE: SALAH SATU ATAU KEDUA AKREDITASI (PERGURUAN TINGGI ATAU PROGRAM STUDI) PADA TAHUN KELULUSAN BUKAN A ATAU UNGGUL",
+      "catatan": ""
+    },
+    {
+      "id": "5d",
+      "group": "5",
+      "dokumen": "PERSYARATAN KHUSUS CUM LAUDE (PT LUAR NEGERI)",
+      "alasan": "CUM LAUDE LULUSAN PT LUAR NEGERI: TIDAK MELAMPIRKAN SURAT PENYETARAAN SETARA CUM LAUDE DAN/ATAU SETARA AKREDITASI A/UNGGUL",
+      "catatan": ""
+    },
+    {
+      "id": "5e",
+      "group": "5",
+      "dokumen": "PERSYARATAN KHUSUS CUM LAUDE",
+      "alasan": "CUM LAUDE: DOKUMEN BURAM, TIDAK BERWARNA, FILE CORRUPT, ATAU TIDAK TERBACA JELAS",
+      "catatan": ""
+    },
+    {
+      "id": "6a",
+      "group": "6",
+      "dokumen": "SURAT KETERANGAN DISABILITAS",
+      "alasan": "SURAT KETERANGAN DISABILITAS: DOKUMEN TIDAK DIUNGGAH / TIDAK TERBACA / FILE CORRUPT / HASIL SCAN HITAM PUTIH",
+      "catatan": ""
+    },
+    {
+      "id": "6b",
+      "group": "6",
+      "dokumen": "SURAT KETERANGAN DISABILITAS",
+      "alasan": "SURAT KETERANGAN DISABILITAS: DITERBITKAN BUKAN OLEH RUMAH SAKIT/FASILITAS KESEHATAN PEMERINTAH ATAU RUMAH SAKIT TNI/POLRI",
+      "catatan": ""
+    },
+    {
+      "id": "6c",
+      "group": "6",
+      "dokumen": "SURAT KETERANGAN DISABILITAS",
+      "alasan": "SURAT KETERANGAN DISABILITAS: PERSYARATAN DISABILITAS YANG DITENTUKAN ADALAH DISABILITAS FISIK (UU NO. 8/2016), BERDASARKAN PEMERIKSAAN MEDIS SAUDARA BUKAN MERUPAKAN PENYANDANG DISABILITAS FISIK",
+      "catatan": ""
+    },
+    {
+      "id": "6d",
+      "group": "6",
+      "dokumen": "SURAT KETERANGAN DISABILITAS",
+      "alasan": "SURAT KETERANGAN DISABILITAS: KONDISI DISABILITAS FISIK TIDAK SESUAI KRITERIA KEMANDIRIAN PELAKSANAAN PEKERJAAN (MASIH MEMERLUKAN BANTUAN ORANG LAIN ATAU ALAT BANTU KHUSUS SEPERTI TONGKAT)",
+      "catatan": ""
+    },
+    {
+      "id": "6e",
+      "group": "6",
+      "dokumen": "SURAT KETERANGAN DISABILITAS",
+      "alasan": "SURAT KETERANGAN DISABILITAS: TIDAK MENERANGKAN SECARA JELAS JENIS KEDISABILITASAN PELAMAR",
+      "catatan": ""
+    },
+    {
+      "id": "7a",
+      "group": "7",
+      "dokumen": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS)",
+      "alasan": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS): TIDAK MENCANTUMKAN TAUTAN (LINK) YOUTUBE VIDEO DI SUB-MENU BIODATA DIRI PADA PROFIL SSCASN",
+      "catatan": ""
+    },
+    {
+      "id": "7b",
+      "group": "7",
+      "dokumen": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS)",
+      "alasan": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS): TAUTAN VIDEO TIDAK MENGGUNAKAN YOUTUBE (MISAL MENGGUNAKAN GOOGLE DRIVE) SEHINGGA TIDAK SESUAI KETENTUAN",
+      "catatan": ""
+    },
+    {
+      "id": "7c",
+      "group": "7",
+      "dokumen": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS)",
+      "alasan": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS): VIDEO TIDAK DAPAT DIAKSES / TAUTAN RUSAK / VIDEO BERSTATUS PRIVATE (DIKUNCI)",
+      "catatan": ""
+    },
+    {
+      "id": "7d",
+      "group": "7",
+      "dokumen": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS)",
+      "alasan": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS): VIDEO TIDAK MEMPERLIHATKAN KONDISI FISIK PELAMAR SECARA VISUAL ATAU TIDAK MENGGAMBARKAN AKTIVITAS SESUAI JABATAN YANG DILAMAR",
+      "catatan": ""
+    },
+    {
+      "id": "8a",
+      "group": "8",
+      "dokumen": "SURAT KETERANGAN OAP",
+      "alasan": "SURAT KETERANGAN OAP: DOKUMEN TIDAK DIUNGGAH / TIDAK TERBACA / FILE CORRUPT / HASIL SCAN TIDAK BERWARNA",
+      "catatan": ""
+    },
+    {
+      "id": "8b",
+      "group": "8",
+      "dokumen": "SURAT KETERANGAN OAP",
+      "alasan": "SURAT KETERANGAN OAP: TIDAK DITERBITKAN OLEH PEJABAT BERWENANG (LURAH / KEPALA DESA / KEPALA SUKU / KETUA MAJELIS RAKYAT PAPUA) ATAU TIDAK MENERANGKAN GARIS KETURUNAN AYAH/IBU SUKU ASLI PAPUA",
+      "catatan": ""
+    },
+    {
+      "id": "8c",
+      "group": "8",
+      "dokumen": "AKTA KELAHIRAN / SURAT KETERANGAN LAHIR (OAP)",
+      "alasan": "AKTA KELAHIRAN / SURAT KETERANGAN LAHIR: DOKUMEN TIDAK DIUNGGAH / TIDAK TERBACA / FILE CORRUPT / BUKAN SCAN ASLI BERWARNA (FOTOKOPI HITAM PUTIH)",
+      "catatan": ""
+    },
+    {
+      "id": "8d",
+      "group": "8",
+      "dokumen": "AKTA KELAHIRAN / SURAT KETERANGAN LAHIR (OAP)",
+      "alasan": "AKTA KELAHIRAN / SURAT KETERANGAN LAHIR: TIDAK DIKELUARKAN OLEH DISDUKCAPIL (MISAL HANYA SURAT LAHIR DARI BIDAN/PUSKESMAS/RS) ATAU BARCODE/QR CODE FORMAT BARU TIDAK VALID",
+      "catatan": ""
+    },
+    {
+      "id": "8e",
+      "group": "8",
+      "dokumen": "PERSYARATAN KHUSUS OAP",
+      "alasan": "PERSYARATAN KHUSUS OAP: TERDAPAT KETIDAKSESUAIAN NAMA PELAMAR DAN/ATAU NAMA ORANG TUA ANTARA AKTA KELAHIRAN DENGAN SURAT KETERANGAN OAP",
+      "catatan": ""
+    }
+  ]
+}

@@ -115,7 +115,6 @@ function matchesSingle(el, sel) {
   if (s === "iframe[src]") return el.tagName === "IFRAME" && el.getAttribute("src") !== null;
   if (s === "embed[src]") return el.tagName === "EMBED" && el.getAttribute("src") !== null;
   if (s === "object[data]") return el.tagName === "OBJECT" && el.getAttribute("data") !== null;
-  if (s.startsWith(".")) return el.classList.contains(s.slice(1));
   return false;
 }
 
@@ -335,11 +334,18 @@ test("OPEN_AND_FETCH_DOC_BUTTON auto-frames Transkrip (full page Fit + height) a
     "blob:https://verifikasi-sscasn.bkn.go.id/transkrip-1#navpanes=0&page=1&view=Fit",
   ]);
   assert.equal(iframe1.classList.contains("verdok-pdf-transkrip-viewer"), true);
+  assert.equal(iframe1.classList.contains("verdok-pdf-tall-viewer"), true);
   assert.equal(wrap1.classList.contains("verdok-pdf-transkrip-wrap"), true);
+  assert.equal(wrap1.classList.contains("verdok-pdf-tall-wrap"), true);
   assert.equal(card1.classList.contains("verdok-pdf-transkrip-wrap"), false, "must NOT style outer card");
-  assert.ok(head.children.some((el) => el.id === "verdok-copilot-styles"), "must inject PDF styles");
+  assert.equal(card1.classList.contains("verdok-pdf-tall-wrap"), false, "must NOT style outer card");
+  const styleEl = head.children.find((el) => el.id === "verdok-copilot-styles");
+  assert.ok(styleEl, "must inject PDF styles");
+  assert.match(styleEl.textContent, /min-height:\s*900px\s*!important/);
+  assert.match(styleEl.textContent, /height:\s*auto\s*!important/);
+  assert.match(styleEl.textContent, /max-height:\s*none\s*!important/);
 
-  // Surat Lamaran checks: last-page bottom-right FitH,9999 without Transkrip height class
+  // Surat Lamaran checks: last-page bottom-right FitH,9999 + tall viewer class without Transkrip-only class
   assert.equal(
     iframe2.getAttribute("src"),
     "blob:https://verifikasi-sscasn.bkn.go.id/lamaran-2#navpanes=0&page=999&view=FitH,9999"
@@ -349,6 +355,9 @@ test("OPEN_AND_FETCH_DOC_BUTTON auto-frames Transkrip (full page Fit + height) a
     "about:blank",
     "blob:https://verifikasi-sscasn.bkn.go.id/lamaran-2#navpanes=0&page=999&view=FitH,9999",
   ]);
+  assert.equal(iframe2.classList.contains("verdok-pdf-tall-viewer"), true);
+  assert.equal(wrap2.classList.contains("verdok-pdf-tall-wrap"), true);
+  assert.equal(card2.classList.contains("verdok-pdf-tall-wrap"), false, "must NOT style outer Surat Lamaran card");
   assert.equal(iframe2.classList.contains("verdok-pdf-transkrip-viewer"), false);
   assert.equal(wrap2.classList.contains("verdok-pdf-transkrip-wrap"), false);
 });
@@ -495,61 +504,49 @@ test("autoClose: true does NOT reload viewer before closing, and non-detail page
   assert.equal(listIframe.getAttribute("src"), "blob:https://verifikasi-sscasn.bkn.go.id/list-iframe");
 });
 
-test("Full-card PDF viewer expansion widens viewer, tight wrappers, and doc row for all doc types (incl. Ijazah) and cleans up on close", async () => {
+test("Tall PDF height applies across nested wrappers (up to 4) and other PDF docs (e.g. Ijazah), while ignoring non-PDF iframes", async () => {
   const body = new StubElement("body");
 
-  // Realistic SSCASN card structure: card > [header(Valid switch), bodyOuter > bodyRow([btnGroup, viewerOuter > viewerInner > iframe])]
-  const card = new StubElement("div");
-  const header = new StubElement("div");
-  header.appendChild(new StubElement("input", { type: "checkbox" }));
-  card.appendChild(header);
-
-  const bodyOuter = new StubElement("div");
+  const cardIjazah = new StubElement("div");
+  const cardHeader = new StubElement("div");
+  cardHeader.appendChild(new StubElement("input", { type: "checkbox" }));
+  cardIjazah.appendChild(cardHeader);
   const bodyRow = new StubElement("div");
-  const btnGroup = new StubElement("div");
-  btnGroup.appendChild(new StubElement("button", { innerText: "Ijazah Asli sesuai Kualifikasi Pendidikan" }));
-  const extBtn = new StubElement("button");
-  extBtn.appendChild(new StubElement("svg"));
-  btnGroup.appendChild(extBtn);
-  bodyRow.appendChild(btnGroup);
-
-  const viewerOuter = new StubElement("div");
-  const viewerInner = new StubElement("div");
-  const closeBtn = new StubElement("button");
-  closeBtn.appendChild(new StubElement("svg"));
-  const iframe = new StubElement("iframe", {
-    src: "blob:https://verifikasi-sscasn.bkn.go.id/ijazah-full-card",
+  bodyRow.appendChild(new StubElement("button", { innerText: "Ijazah Asli" }));
+  const w1 = new StubElement("div");
+  const w2 = new StubElement("div");
+  const w3 = new StubElement("div");
+  const hlBar = new StubElement("div", { className: "verdok-hl-bar" });
+  hlBar.appendChild(new StubElement("button", { innerText: "Arsir: ON (4)" }));
+  const ijazahIframe = new StubElement("iframe", {
+    src: "blob:https://verifikasi-sscasn.bkn.go.id/ijazah-pdf",
   });
-  viewerInner.appendChild(closeBtn);
-  viewerInner.appendChild(iframe);
-  viewerOuter.appendChild(viewerInner);
-  bodyRow.appendChild(viewerOuter);
+  w3.appendChild(hlBar);
+  w3.appendChild(ijazahIframe);
+  w2.appendChild(w3);
+  w1.appendChild(w2);
+  bodyRow.appendChild(w1);
+  cardIjazah.appendChild(bodyRow);
+  body.appendChild(cardIjazah);
 
-  bodyOuter.appendChild(bodyRow);
-  card.appendChild(bodyOuter);
-  body.appendChild(card);
+  const nonPdfWrap = new StubElement("div");
+  const nonPdfIframe = new StubElement("iframe", {
+    src: "https://example.com/widget",
+  });
+  nonPdfWrap.appendChild(nonPdfIframe);
+  body.appendChild(nonPdfWrap);
 
-  const { emitMutation, head } = createHarness(body);
-  emitMutation({ type: "childList", addedNodes: [viewerOuter] });
+  const { emitMutation } = createHarness(body);
+  emitMutation({ type: "childList", addedNodes: [w1, nonPdfWrap] });
   await sleep(170);
 
-  assert.equal(iframe.classList.contains("verdok-pdf-full-viewer"), true);
-  assert.equal(viewerInner.classList.contains("verdok-pdf-full-wrap"), true);
-  assert.equal(viewerOuter.classList.contains("verdok-pdf-full-wrap"), true);
-  assert.equal(bodyRow.classList.contains("verdok-pdf-full-row"), true);
-  assert.equal(bodyOuter.classList.contains("verdok-pdf-full-ancestor"), true);
-  assert.equal(card.classList.contains("verdok-pdf-full-row"), false, "must NOT mutate outer card with switch");
-  assert.equal(card.classList.contains("verdok-pdf-full-wrap"), false, "must NOT mutate outer card with switch");
-  assert.equal(card.classList.contains("verdok-pdf-full-ancestor"), false, "must NOT mutate outer card with switch");
+  assert.equal(ijazahIframe.classList.contains("verdok-pdf-tall-viewer"), true);
+  assert.equal(w3.classList.contains("verdok-pdf-tall-wrap"), true);
+  assert.equal(w2.classList.contains("verdok-pdf-tall-wrap"), true);
+  assert.equal(w1.classList.contains("verdok-pdf-tall-wrap"), true);
+  assert.equal(bodyRow.classList.contains("verdok-pdf-tall-wrap"), false, "must NOT style bodyRow containing doc button");
+  assert.equal(cardIjazah.classList.contains("verdok-pdf-tall-wrap"), false, "must NOT style outer card");
 
-  const styleEl = head.children.find((el) => el.id === "verdok-copilot-styles");
-  assert.ok(styleEl && styleEl.textContent.includes(".verdok-pdf-full-viewer"), "must inject full-card CSS");
-
-  // Simulate user closing PDF viewer via [X]
-  bodyRow.removeChild(viewerOuter);
-  emitMutation({ type: "childList", removedNodes: [viewerOuter] });
-  await sleep(170);
-
-  assert.equal(bodyRow.classList.contains("verdok-pdf-full-row"), false, "must clean up row class when viewer closes");
-  assert.equal(bodyOuter.classList.contains("verdok-pdf-full-ancestor"), false, "must clean up ancestor class when viewer closes");
+  assert.equal(nonPdfIframe.classList.contains("verdok-pdf-tall-viewer"), false, "must ignore non-PDF iframe");
+  assert.equal(nonPdfWrap.classList.contains("verdok-pdf-tall-wrap"), false, "must ignore non-PDF wrapper");
 });

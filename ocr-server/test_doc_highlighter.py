@@ -581,6 +581,61 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         self.assertEqual(ipk_hl["severity"], "MS")
         self.assertEqual(ipk_hl["label"], "OK IPK 3.49")
 
+    def test_shun_smp_highlights_red_banner_and_red_jenjang_box_without_ok_judul(self):
+        smp_lines = [
+            "KEMENTERIAN PENDIDIKAN DAN KEBUDAYAAN",
+            "REPUBLIK INDONESIA",
+            "SERTIFIKAT HASIL UJIAN NASIONAL",
+            "SEKOLAH MENENGAH PERTAMA",
+            "TAHUN PELAJARAN 2015/2016",
+            "Nama : MAY WATI",
+            "Tempat dan Tanggal Lahir : Tangerang, 09 April 2000",
+        ]
+        pdf_bytes = _make_pdf([{"lines": smp_lines, "color_stamp": True}])
+        res = inspector.analyze_bytes(
+            pdf_bytes,
+            "shun_smp.pdf",
+            "transkrip_slta",
+            "Umum",
+            8,
+            {"nama": "MAY WATI", "tgl_lahir": "2000-04-09", "tahun_lulus": "2019"},
+        )
+        self.assertTrue(res["ok"])
+        hls = res.get("highlights") or []
+        banner = next((h for h in hls if h["category"] == "page_banner" and h["severity"] == "TMS"), None)
+        self.assertIsNotNone(banner, hls)
+        self.assertIn("BUKAN SLTA", banner["label"])
+        self.assertIn("SMP", banner["label"])
+
+        jenjang_hl = next((h for h in hls if h["category"] == "jenjang" and h["severity"] == "TMS"), None)
+        self.assertIsNotNone(jenjang_hl, hls)
+        self.assertIn("PERTAMA", jenjang_hl["text"].upper())
+        self.assertFalse(any(h["category"] == "judul" and h["severity"] == "MS" for h in hls), hls)
+        self.assertIn(1, res.get("highlight_alert_pages") or [])
+
+        # Genuine SMA SHUN must highlight green OK Judul and have NO BUKAN SLTA banner
+        sma_lines = [
+            "KEMENTERIAN PENDIDIKAN DAN KEBUDAYAAN",
+            "SERTIFIKAT HASIL UJIAN NASIONAL",
+            "SEKOLAH MENENGAH ATAS",
+            "TAHUN PELAJARAN 2018/2019",
+            "Nama : MAY WATI",
+            "Tempat dan Tanggal Lahir : Tangerang, 09 April 2000",
+        ]
+        sma_pdf = _make_pdf([{"lines": sma_lines, "color_stamp": True}])
+        res_sma = inspector.analyze_bytes(
+            sma_pdf,
+            "shun_sma.pdf",
+            "transkrip_slta",
+            "Umum",
+            8,
+            {"nama": "MAY WATI", "tgl_lahir": "2000-04-09", "tahun_lulus": "2019"},
+        )
+        self.assertTrue(res_sma["ok"])
+        sma_hls = res_sma.get("highlights") or []
+        self.assertTrue(any(h["category"] == "judul" and h["severity"] == "MS" for h in sma_hls), sma_hls)
+        self.assertFalse(any(h["category"] == "jenjang" for h in sma_hls), sma_hls)
+
 
 if __name__ == "__main__":
     unittest.main()

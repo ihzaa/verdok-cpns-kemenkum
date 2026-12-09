@@ -100,16 +100,22 @@ window.VerdokRulesEngine = (function () {
     return (str || "")
       .toLowerCase()
       .replace(/['’]/g, "")
+      .replace(/\bprogram\s+studi\b/g, " ")
+      .replace(/\bprodi\b/g, " ")
+      .replace(/\bprogram\s+(?=(?:sarjana|magister|diploma|strata|s-?[12]|d-?(?:iii|iv|3|4))\b)/g, " ")
+      .replace(/\bsarjana\s+terapan\b/g, "d-iv")
+      .replace(/\bsarjana\b/g, "s-1")
+      .replace(/\bmagister\b/g, "s-2")
       .replace(/\bs1\b/g, "s-1")
       .replace(/\bs2\b/g, "s-2")
       .replace(/\bd3\b/g, "d-iii")
       .replace(/\bd-3\b/g, "d-iii")
       .replace(/\bd4\b/g, "d-iv")
       .replace(/\bd-4\b/g, "d-iv")
-      .replace(/\bstrata\s*1\b/g, "s-1")
-      .replace(/\bstrata\s*2\b/g, "s-2")
-      .replace(/\bdiploma\s*iii\b/g, "d-iii")
-      .replace(/\bdiploma\s*iv\b/g, "d-iv")
+      .replace(/\bstrata\s*(?:1|satu)\b/g, "s-1")
+      .replace(/\bstrata\s*(?:2|dua)\b/g, "s-2")
+      .replace(/\bdiploma\s*(?:iii|3|tiga)\b/g, "d-iii")
+      .replace(/\bdiploma\s*(?:iv|4|empat)\b/g, "d-iv")
       .replace(/&/g, " dan ")
       .replace(/\bsumber\s+daya\b/g, "sumberdaya")
       .replace(/[().,/"-]/g, " ")
@@ -118,22 +124,21 @@ window.VerdokRulesEngine = (function () {
   }
 
   function stripJenjangPrefix(normStr) {
-    return normStr.replace(/^(s 1|s 2|d iii|d iv|slta)\s+/, "").trim();
+    return normStr.replace(/^(?:(?:s 1|s 2|d iii|d iv|slta)(?:\s+|$))+/, "").trim();
   }
 
   function extractReqJenjang(p) {
-    const m = String(p || "")
+    const s = String(p || "")
       .trim()
-      .match(/^(S-?1|S-?2|D-?III|D-?IV|D3|D4|SLTA)\b/i);
-    if (!m) return "";
-    return m[1]
-      .toUpperCase()
-      .replace(/^S1$/, "S-1")
-      .replace(/^S2$/, "S-2")
-      .replace(/^D3$/, "D-III")
-      .replace(/^D4$/, "D-IV")
-      .replace(/^DIII$/, "D-III")
-      .replace(/^DIV$/, "D-IV");
+      .replace(/^(?:program\s+studi|prodi)\s+/i, "")
+      .replace(/^program\s+(?=(?:sarjana|magister|diploma|strata|s-?[12]|d-?(?:iii|iv|3|4))\b)/i, "");
+    if (/^sarjana\s+terapan\b/i.test(s)) return "D-IV";
+    if (/^(?:s-?1|strata\s*(?:1|satu)|sarjana)\b/i.test(s)) return "S-1";
+    if (/^(?:s-?2|strata\s*(?:2|dua)|magister)\b/i.test(s)) return "S-2";
+    if (/^(?:d-?iii|d-?3|diploma\s*(?:iii|3|tiga))\b/i.test(s)) return "D-III";
+    if (/^(?:d-?iv|d-?4|diploma\s*(?:iv|4|empat))\b/i.test(s)) return "D-IV";
+    if (/^slta\b/i.test(s)) return "SLTA";
+    return "";
   }
 
   const NON_ALT_PAREN_RE = /^(?:cek\b|s\.?[a-z.]+|m\.?[a-z.]+|thp|kpi|mmsi|m\.?m\.?p?\.?t?\.?|[a-z]\.[a-z.]+)$/i;
@@ -211,7 +216,8 @@ window.VerdokRulesEngine = (function () {
       }
     }
 
-    // 5. TMS-specific Excel quirks (comma-appended school name, missing slash before Siyasah in R34/R41)
+    // 5. TMS-specific Excel quirks (comma-appended school name, missing slash before Siyasah in R34/R41,
+    //    campus note "- di ...", and known typos Bussiness->Business / Konversi->Konvensi)
     const expanded4 = [...expanded3];
     if (mode === "tms") {
       for (const f of expanded3) {
@@ -225,6 +231,21 @@ window.VerdokRulesEngine = (function () {
         if (mHtn) {
           addUnique(expanded4, mHtn[1]);
           addUnique(expanded4, mHtn[2]);
+        }
+        if (/\s+-\s+di\b/i.test(f)) {
+          addUnique(expanded4, f.replace(/\s+-\s+di\b.*$/i, "").trim());
+        }
+      }
+      for (const f of [...expanded4]) {
+        if (/\bbussiness\b/i.test(f)) {
+          const fixedBiz = f.replace(/\bbussiness\b/gi, "Business");
+          addUnique(expanded4, fixedBiz);
+          if (/\bmaster\s+business\s+administration\b/i.test(fixedBiz)) {
+            addUnique(expanded4, fixedBiz.replace(/\bmaster\s+business\s+administration\b/gi, "Master of Business Administration"));
+          }
+        }
+        if (/\bkonversi\b/i.test(f)) {
+          addUnique(expanded4, f.replace(/\bkonversi\b/gi, "Konvensi"));
         }
       }
     }
@@ -273,11 +294,11 @@ window.VerdokRulesEngine = (function () {
   function inferJenjangFromProdi(pendidikan) {
     const s = String(pendidikan || "").toUpperCase();
     if (!s.trim()) return "";
-    if (/\bS-?2\b|MAGISTER/.test(s)) return "S-2";
-    if (/\bD-?IV\b|\bD4\b|DIPLOMA\s*IV/.test(s)) return "D-IV";
-    if (/\bD-?III\b|\bD3\b|DIPLOMA\s*III/.test(s)) return "D-III";
+    if (/\bS-?2\b|MAGISTER|STRATA\s*(?:2|DUA)/.test(s)) return "S-2";
+    if (/\bD-?IV\b|\bD-?4\b|DIPLOMA\s*(?:IV|4|EMPAT)|SARJANA\s+TERAPAN/.test(s)) return "D-IV";
+    if (/\bD-?III\b|\bD-?3\b|DIPLOMA\s*(?:III|3|TIGA)/.test(s)) return "D-III";
     if (/\bSMA\b|\bSMK\b|\bSTM\b|\bSMU\b|\bMA\b|\bMAK\b|MADRASAH\s+ALIYAH|SEKOLAH\s+MENENGAH|\bPAKET\s*C\b|\bSLTA\b/.test(s)) return "SLTA";
-    if (/\bS-?1\b|SARJANA|STRATA\s*1/.test(s)) return "S-1";
+    if (/\bS-?1\b|SARJANA|STRATA\s*(?:1|SATU)/.test(s)) return "S-1";
     return "";
   }
 
@@ -396,7 +417,8 @@ window.VerdokRulesEngine = (function () {
       };
     }
 
-    const withJenjang = prodiInput.match(/^(s-?[12]|d-?(iii|iv|3|4)|slta)/i)
+    const reqJenjangIn = extractReqJenjang(prodiInput);
+    const withJenjang = reqJenjangIn
       ? prodiInput
       : `${jenjang} ${prodiInput}`;
     const normInput = normalizeProdi(withJenjang);
@@ -405,7 +427,7 @@ window.VerdokRulesEngine = (function () {
       normalizeProdi(String(withJenjang || "").replace(/\s*\([^()]*\)/g, ""))
     );
     const effJenjang =
-      extractReqJenjang(prodiInput) ||
+      reqJenjangIn ||
       String(jenjang || "").trim().toUpperCase() ||
       inferJenjangFromProdi(prodiInput);
 
@@ -615,6 +637,12 @@ window.VerdokRulesEngine = (function () {
     }
 
     const checks = transkripData.checks || {};
+    if (checks.non_slta_level) {
+      return {
+        allow: false,
+        reason: `Dokumen bukan jenjang SLTA — terdeteksi ${checks.non_slta_level} (TMS 3m).`,
+      };
+    }
     if (checks.legalisir_detected) {
       return { allow: false, reason: "Terdeteksi indikasi legalisir / fotokopi." };
     }
@@ -974,10 +1002,10 @@ window.VerdokRulesEngine = (function () {
     "3f",
     "3s",
     "3t",
+    "3m",
     "3d",
     "3j",
     "3l",
-    "3m",
     "5a",
     "3n",
     "3o",

@@ -1441,3 +1441,264 @@ test("Audit I7 & I9: unchecking Hunt restores hunt-skipped cards for normal S-1 
   assert.equal(verifClicks, 0, "must NOT lock/claim an applicant on SSCASN when both sub-targets are unchecked");
   assert.equal(hI9.getEl("btnToggleAutoSlta").className.includes("btn-auto-off"), true);
 });
+
+test("Auto S-1 stability: auto-skips non-S1 detail (Hunt ON & normal + delayed SPA nav), retries transient S-1 filter failure, while manual non-S1 and Auto SLTA remain untouched", async () => {
+  // 1) Auto S-1 with Hunt ON: Card 1 is D-IV (isS1Detail=false) -> auto-exits, excludes NIK, opens Card 2 (S-1)
+  const cardDiv = { nik: "3273011910990601", reg: "3038000000000601", isS1: false };
+  const cardS1 = { nik: "3273011910990602", reg: "3038000000000602", isS1: true };
+  let current = null;
+  let pendingClose = null;
+  const exitCalls = [];
+  const clickedNiks = [];
+
+  const hHunt = buildSidepanelHuntHarness({
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: true,
+    },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        if (current) {
+          return {
+            ok: true,
+            state: {
+              pageType: "detail",
+              detailReady: true,
+              applicantKey: current.nik,
+              isS1Detail: current.isS1,
+              pageData: makeS1DetailData({
+                nik: current.nik,
+                no_register: current.reg,
+                prodi: current.isS1 ? "S-1 ILMU HUKUM" : "D-IV TEKNIK INFORMATIKA",
+                jabatan: "Pranata Komputer Ahli Pertama",
+              }),
+            },
+          };
+        }
+        const excl = new Set(msg.excludeNiks || []);
+        const avail = [cardDiv, cardS1].filter((c) => !excl.has(c.nik));
+        return {
+          ok: true,
+          state: {
+            pageType: "list",
+            filterActive: true,
+            totalS1CardCount: 2,
+            s1CardCount: avail.length,
+            topApplicantNik: avail[0]?.nik || "",
+            visibleNiks: avail.map((c) => c.nik),
+            allVisibleNiks: [cardDiv.nik, cardS1.nik],
+            pendingDetailClose: pendingClose,
+          },
+        };
+      }
+      if (msg.type === "CLEAR_PENDING_DETAIL_CLOSE") { pendingClose = null; return { ok: true }; }
+      if (msg.type === "CLICK_TOP_S1_VERIFIKASI") {
+        const excl = new Set(msg.excludeNiks || []);
+        const next = [cardDiv, cardS1].find((c) => !excl.has(c.nik));
+        if (!next) return { ok: false, error: "empty" };
+        clickedNiks.push(next.nik);
+        current = next;
+        return { ok: true, nik: next.nik, noRegister: next.reg };
+      }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") {
+        exitCalls.push(msg);
+        pendingClose = {
+          nik: current.nik,
+          noRegister: current.reg,
+          source: msg.source || "hunt",
+          confirmedExit: true,
+          clickedAt: Date.now(),
+        };
+        current = null;
+        return { ok: true, method: "close", nik: pendingClose.nik, noRegister: pendingClose.noRegister };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_1_PAGE_B64, contentType: "application/pdf", sourceUrl: "blob:https://sscasn/tr602" };
+      }
+      return { ok: true };
+    },
+    onFetch: async (url) => {
+      if (url.endsWith("/pdf-page-count")) return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, is_pdf: true }) };
+      if (url.endsWith("/analyze")) return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, text: "TRANSKRIP", doc_type: "transkrip" }) };
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+
+  await hHunt.waitInit();
+  await hHunt.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(clickedNiks, [cardDiv.nik]);
+
+  hHunt.advanceMs(200);
+  await hHunt.tick();
+  assert.equal(hHunt.getEl("btnToggleAutoSlta").className.includes("btn-auto-on"), true, "Auto S-1 must stay ON after skipping D-IV detail");
+  assert.equal(exitCalls.length, 1, "must auto-exit non-S1 detail page");
+
+  hHunt.advanceMs(200);
+  await hHunt.tick();
+  hHunt.advanceMs(200);
+  await hHunt.tick();
+  assert.deepEqual(clickedNiks, [cardDiv.nik, cardS1.nik], "must exclude D-IV card and open next S-1 card");
+
+  // 2) Normal Auto S-1 (Hunt OFF) with delayed SPA navigation (intermediate list poll tick) -> must still auto-exit D-IV!
+  let navState = "list";
+  let normalExitCalls = 0;
+  const hNormalDelayed = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: false },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        if (navState === "detail") {
+          return {
+            ok: true,
+            state: {
+              pageType: "detail",
+              detailReady: true,
+              applicantKey: cardDiv.nik,
+              isS1Detail: false,
+              pageData: makeS1DetailData({
+                nik: cardDiv.nik,
+                no_register: cardDiv.reg,
+                prodi: "D-IV TEKNIK INFORMATIKA",
+                jabatan: "Pranata Komputer Ahli Pertama",
+              }),
+            },
+          };
+        }
+        return {
+          ok: true,
+          state: {
+            pageType: "list",
+            filterActive: true,
+            totalS1CardCount: 1,
+            s1CardCount: 1,
+            topApplicantNik: cardDiv.nik,
+            visibleNiks: [cardDiv.nik],
+            allVisibleNiks: [cardDiv.nik],
+          },
+        };
+      }
+      if (msg.type === "CLICK_TOP_S1_VERIFIKASI") {
+        navState = "navigating";
+        return { ok: true, nik: cardDiv.nik, noRegister: cardDiv.reg };
+      }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") {
+        normalExitCalls += 1;
+        navState = "list";
+        return { ok: true, method: "close", nik: cardDiv.nik, noRegister: cardDiv.reg };
+      }
+      return { ok: true };
+    },
+  });
+  await hNormalDelayed.waitInit();
+  await hNormalDelayed.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 15));
+  hNormalDelayed.advanceMs(120);
+  await hNormalDelayed.tick();
+  navState = "detail";
+  hNormalDelayed.advanceMs(150);
+  await hNormalDelayed.tick();
+  assert.equal(normalExitCalls, 1, "normal Auto S-1 must auto-exit D-IV even after intermediate list poll");
+  assert.equal(hNormalDelayed.getEl("btnToggleAutoSlta").className.includes("btn-auto-on"), true);
+
+  // 3) Auto S-1 filter retry: APPLY_S1_UMUM_FILTER returns ok:false while list DOM is hydrating -> retries & succeeds instead of pausing!
+  let filterApplyAttempts = 0;
+  let filterNowActive = false;
+  const hFilterRetry = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        return {
+          ok: true,
+          state: {
+            pageType: "list",
+            filterActive: filterNowActive,
+            totalS1CardCount: filterNowActive ? 1 : 0,
+            s1CardCount: filterNowActive ? 1 : 0,
+            topApplicantNik: filterNowActive ? cardS1.nik : "",
+            visibleNiks: filterNowActive ? [cardS1.nik] : [],
+            allVisibleNiks: filterNowActive ? [cardS1.nik] : [],
+          },
+        };
+      }
+      if (msg.type === "APPLY_S1_UMUM_FILTER") {
+        filterApplyAttempts += 1;
+        if (filterApplyAttempts === 1) {
+          return { ok: false, message: "Dropdown Jenis Formasi tidak ditemukan" };
+        }
+        filterNowActive = true;
+        return { ok: true, message: "Formasi: UMUM ✓" };
+      }
+      if (msg.type === "CLICK_TOP_S1_VERIFIKASI") {
+        return { ok: true, nik: cardS1.nik, noRegister: cardS1.reg };
+      }
+      return { ok: true };
+    },
+  });
+  await hFilterRetry.waitInit();
+  await hFilterRetry.clickBtn("btnToggleAutoSlta"); // attempt 1 -> ok:false
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(filterApplyAttempts, 1);
+  assert.equal(hFilterRetry.getEl("btnToggleAutoSlta").className.includes("btn-auto-on"), true);
+  hFilterRetry.advanceMs(500);
+  await hFilterRetry.tick(); // attempt 2 -> ok:true
+  assert.equal(filterApplyAttempts, 2, "Auto S-1 must retry APPLY_S1_UMUM_FILTER after transient ok:false");
+  assert.equal(hFilterRetry.getEl("btnToggleAutoSlta").className.includes("btn-auto-on"), true);
+
+  // 4) Manual start on non-S1 detail (Hunt OFF) still pauses cleanly
+  let manualExitCalls = 0;
+  const hManualNonS1 = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: false },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: "3273011910990699",
+            isS1Detail: false,
+            pageData: makeS1DetailData({ nik: "3273011910990699", jabatan: "Pengadministrasi Perkantoran", prodi: "SLTA" }),
+          },
+        };
+      }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { manualExitCalls += 1; return { ok: true }; }
+      return { ok: true };
+    },
+  });
+  await hManualNonS1.waitInit();
+  await hManualNonS1.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(manualExitCalls, 0);
+  assert.equal(hManualNonS1.getEl("btnToggleAutoSlta").className.includes("btn-auto-off"), true);
+
+  // 5) Auto SLTA regression guard: non-SLTA detail MUST STILL pause immediately and NEVER call EXIT_DETAIL_TO_LIST
+  let sltaExitCalls = 0;
+  const hSlta = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "slta", s1TmsHuntEnabled: true },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: "3273011910990688",
+            isSltaDetail: false,
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: "3273011910990688" }),
+          },
+        };
+      }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { sltaExitCalls += 1; return { ok: true }; }
+      return { ok: true };
+    },
+  });
+  await hSlta.waitInit();
+  await hSlta.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sltaExitCalls, 0, "Auto SLTA must NEVER call EXIT_DETAIL_TO_LIST");
+  assert.equal(hSlta.getEl("btnToggleAutoSlta").className.includes("btn-auto-off"), true);
+  assert.match(hSlta.getEl("autoSltaStatus").textContent, /Auto SLTA dijeda: halaman detail ini bukan SLTA/i);
+});

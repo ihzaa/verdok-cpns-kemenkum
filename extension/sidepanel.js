@@ -335,7 +335,11 @@ function buildDocQuoteSummary(ocrData) {
       parts.push(`Peringkat: ${checks.akred_grades.slice(0, 2).join("/")}`);
     }
   } else if (dt === "transkrip_slta") {
-    if (checks.title_matched) parts.push(`Judul: "${clip(checks.title_matched, 28)}"`);
+    if (checks.non_slta_level) {
+      parts.push(`Jenjang: "BUKAN SLTA (${clip(checks.non_slta_level, 24)})"`);
+    } else if (checks.title_matched) {
+      parts.push(`Judul: "${clip(checks.title_matched, 28)}"`);
+    }
     if (typeof checks.bottom_stamp === "boolean") parts.push(`Cap: ${checks.bottom_stamp ? "Ada" : "Tidak"}`);
   } else if (dt === "ktp") {
     if (id.nik) parts.push(`NIK: ${id.nik}`);
@@ -2020,6 +2024,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     const elapsedSec = ((performance.now() - tStart) / 1000).toFixed(2);
 
     const usiaTmsBanner = usiaChecks.some((u) => u.severity === "TMS");
+    const nonSltaLevel = transkripData?.checks?.non_slta_level || "";
 
     // Final Verdict Banner
     out.prepend(
@@ -2027,6 +2032,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
         severity: hasTms ? "TMS" : hasWarn ? "WARN" : "MS",
         title: usiaTmsBanner
           ? "⛔ TAHAN! USIA TMS — JANGAN VALIDKAN TRANSKRIP / JANGAN SUBMIT MS!"
+          : nonSltaLevel
+          ? `⛔ TAHAN! BUKAN SLTA (${nonSltaLevel}) — JANGAN VALIDKAN TRANSKRIP / JANGAN SUBMIT MS!`
           : hasTms
           ? "⛔ REKOMENDASI: POTENSI TMS — Cek detail di bawah!"
           : hasWarn
@@ -2879,6 +2886,9 @@ async function runQuickSltaCheck(prefetchedData = null) {
   const S1_HUNT_STUCK_EXIT_MS = 4000;
   let s1HuntSkippedNiks = new Set();
   let s1HuntSkippedRegs = new Set();
+  let s1NonTargetSkippedNiks = new Set();
+  let s1NonTargetSkippedRegs = new Set();
+  let autoS1OpenedDetailFromList = false;
   let s1HuntSkippedCount = 0;
   let s1HuntPendingExit = null; // { key, since }
   let s1HuntUnchangedRefreshCount = 0;
@@ -3142,7 +3152,12 @@ async function runQuickSltaCheck(prefetchedData = null) {
       ? window.VerdokRulesEngine.isS1UmumApplicant({ formasi, jenjang, jabatan, prodi }, RULES)
       : { ok: formasi === "Umum" && jenjang === "S-1", reason: "" };
     if (!s1Eligibility.ok) {
-      return { action: "pause", error: s1Eligibility.reason || "Bukan pelamar S-1 Formasi Umum." };
+      return {
+        action: "skip_non_s1",
+        error: s1Eligibility.reason || "Bukan pelamar S-1 Formasi Umum.",
+        nik: CURRENT_SSCASN_IDENTITY.nik || st.pageData?.nik || "",
+        noRegister: st.pageData?.no_register || "",
+      };
     }
 
     const { want1Page, wantBiodata } = getS1TmsHuntTargets();
@@ -3360,6 +3375,10 @@ async function runQuickSltaCheck(prefetchedData = null) {
       for (const n of s1HuntSkippedNiks) if (n) nikSet.add(n);
       for (const r of s1HuntSkippedRegs) if (r) regSet.add(r);
     }
+    if (autoMode === "s1") {
+      for (const n of s1NonTargetSkippedNiks) if (n) nikSet.add(n);
+      for (const r of s1NonTargetSkippedRegs) if (r) regSet.add(r);
+    }
     return {
       excludeNiks: Array.from(nikSet),
       excludeRegs: Array.from(regSet),
@@ -3441,6 +3460,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       autoSltaSameNikAttemptCount = nik ? 1 : 0;
     }
     autoAuditLastClickAt = Date.now();
+    if (autoMode === "s1") autoS1OpenedDetailFromList = true;
     autoSltaAwaitingRefreshUntil = 0;
     autoSltaButtonWaitStartedAt = 0;
     autoSltaListEmptySince = 0;
@@ -3515,6 +3535,11 @@ async function runQuickSltaCheck(prefetchedData = null) {
       }
       if (isS1TmsHuntActive()) {
         for (const n of s1HuntSkippedNiks) {
+          if (n) persistentExcludeNiks.add(n);
+        }
+      }
+      if (autoMode === "s1") {
+        for (const n of s1NonTargetSkippedNiks) {
           if (n) persistentExcludeNiks.add(n);
         }
       }
@@ -3740,6 +3765,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
 
   function stopAutoSlta(reasonText) {
     autoSltaEnabled = false;
+    autoS1OpenedDetailFromList = false;
     autoLastNotifiedDetailKey = "";
     s1HuntPendingExit = null;
     s1HuntUnchangedRefreshCount = 0;
@@ -3776,6 +3802,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       }
     }
     autoSltaEnabled = true;
+    autoS1OpenedDetailFromList = false;
     autoSltaHandledDetailKey = "";
     autoLastNotifiedDetailKey = "";
     s1HuntPendingExit = null;
@@ -3803,6 +3830,35 @@ async function runQuickSltaCheck(prefetchedData = null) {
       await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
       return await chrome.tabs.sendMessage(tabId, message);
     }
+  }
+
+  async function autoSkipNonS1Detail(tabId, st, reasonText = "", fallbackIds = {}) {
+    const skipNik = String(fallbackIds.nik || st.pageData?.nik || st.applicantKey || "").trim();
+    const skipReg = String(fallbackIds.noRegister || st.pageData?.no_register || "").trim();
+    if (skipNik) addCappedSetItem(s1NonTargetSkippedNiks, skipNik);
+    if (skipReg) addCappedSetItem(s1NonTargetSkippedRegs, skipReg);
+    const handledKey = st.applicantKey || skipNik || "handled";
+    const reasonClean = String(reasonText || "").trim();
+    const reasonTag = reasonClean ? ` (${reasonClean.slice(0, 60)})` : "";
+    setAutoSltaStatus(`⏭️ Bukan S-1 Umum${reasonTag} — menutup pelamar & lanjut cari S-1 berikutnya...`);
+    const exitResp = await sendTabMessageSafe(tabId, {
+      type: "EXIT_DETAIL_TO_LIST",
+      source: "s1_non_target",
+    }).catch((err) => ({
+      ok: false,
+      error: err?.message || "gagal menghubungi halaman SSCASN",
+    }));
+    if (!autoSltaEnabled) return;
+    if (!exitResp?.ok) {
+      stopAutoSlta(
+        `Auto S-1 dijeda: gagal keluar otomatis dari halaman detail non-S-1 (${exitResp?.error || "error"}). Tutup/Refresh manual.`
+      );
+      return;
+    }
+    autoS1OpenedDetailFromList = false;
+    autoSltaHandledDetailKey = handledKey;
+    s1HuntPendingExit = { key: handledKey, since: Date.now() };
+    autoSltaCooldownUntil = Date.now() + 120;
   }
 
   async function autoSltaTick() {
@@ -3868,6 +3924,9 @@ async function runQuickSltaCheck(prefetchedData = null) {
 
       if (st.pageType === "list") {
         if (!autoAuditListEnteredAt) autoAuditListEnteredAt = Date.now();
+        if (Date.now() >= autoSltaLastClickGuard.until) {
+          autoS1OpenedDetailFromList = false;
+        }
         autoSltaHandledDetailKey = "";
         autoLastNotifiedDetailKey = "";
         s1HuntPendingExit = null;
@@ -3892,9 +3951,14 @@ async function runQuickSltaCheck(prefetchedData = null) {
           }
           sendTabMessageSafe(tab.id, { type: "STOP_FAST_CLAIM" }).catch(() => {});
           sendTabMessageSafe(tab.id, { type: "CLEAR_PENDING_DETAIL_CLOSE" }).catch(() => {});
-          if (pendingClose.source === "hunt") {
-            if (pendingClose.nik) addCappedSetItem(s1HuntSkippedNiks, pendingClose.nik);
-            if (pendingClose.noRegister) addCappedSetItem(s1HuntSkippedRegs, pendingClose.noRegister);
+          if (pendingClose.source === "hunt" || pendingClose.source === "s1_non_target") {
+            if (pendingClose.source === "s1_non_target") {
+              if (pendingClose.nik) addCappedSetItem(s1NonTargetSkippedNiks, pendingClose.nik);
+              if (pendingClose.noRegister) addCappedSetItem(s1NonTargetSkippedRegs, pendingClose.noRegister);
+            } else {
+              if (pendingClose.nik) addCappedSetItem(s1HuntSkippedNiks, pendingClose.nik);
+              if (pendingClose.noRegister) addCappedSetItem(s1HuntSkippedRegs, pendingClose.noRegister);
+            }
             autoSltaLastClickGuard = { nik: "", until: 0 };
             autoSltaSameNikAttemptCount = 0;
             autoSltaLastAttemptedNik = "";
@@ -3939,14 +4003,27 @@ async function runQuickSltaCheck(prefetchedData = null) {
           const filterLabel = isS1 ? `${getActiveS1TargetLabel()} + Umum` : "SLTA (Pengadministrasi Perkantoran + Umum)";
           if (!autoSltaFilterAppliedOnList) {
             autoSltaFilterAppliedOnList = true;
-            autoSltaFilterWaitStartedAt = Date.now();
+            if (!autoSltaFilterWaitStartedAt) {
+              autoSltaFilterWaitStartedAt = Date.now();
+            }
             setAutoSltaStatus(`Memasang filter ${filterLabel}...`);
-            await sendTabMessageSafe(
+            const applyResp = await sendTabMessageSafe(
               tab.id,
               isS1
                 ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan }
                 : { type: "APPLY_SLTA_UMUM_FILTER" }
             );
+            if (!autoSltaEnabled) return;
+            if (isS1 && applyResp && applyResp.ok === false) {
+              if (Date.now() - autoSltaFilterWaitStartedAt >= AUTO_LIST_FILTER_WAIT_MS) {
+                stopAutoSlta(`${modeLabel} dijeda: filter ${filterLabel} tidak kunjung aktif. Cek filter di SSCASN lalu klik Mulai lagi.`);
+              } else {
+                autoSltaFilterAppliedOnList = false;
+                autoSltaCooldownUntil = Date.now() + 450;
+                setAutoSltaStatus(`Menunggu panel filter ${filterLabel} siap...`);
+              }
+              return;
+            }
             autoSltaCooldownUntil = Date.now() + 250;
           } else {
             if (!autoSltaFilterWaitStartedAt) {
@@ -3980,7 +4057,11 @@ async function runQuickSltaCheck(prefetchedData = null) {
             await refreshListAfterRoamingExhausted(tab.id, "Semua kartu di halaman ini terkunci", modeLabel);
             return;
           }
-          if (totalCardCount > 0 && isS1 && isS1TmsHuntActive()) {
+          if (
+            totalCardCount > 0 &&
+            isS1 &&
+            (isS1TmsHuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0)
+          ) {
             const batchSig = (Array.isArray(st.allVisibleNiks) ? st.allVisibleNiks : [])
               .slice()
               .sort()
@@ -3999,7 +4080,9 @@ async function runQuickSltaCheck(prefetchedData = null) {
             }
             await refreshListAfterRoamingExhausted(
               tab.id,
-              "Semua kartu S-1 di halaman ini sudah dilewati (bukan target TMS)",
+              isS1TmsHuntActive()
+                ? "Semua kartu S-1 di halaman ini sudah dilewati (bukan target TMS)"
+                : "Semua kartu di halaman ini bukan S-1 Umum / sudah dilewati",
               modeLabel,
               {
                 extraCooldownMs: s1HuntUnchangedRefreshCount > 0 ? S1_HUNT_UNCHANGED_BACKOFF_MS : 0,
@@ -4138,6 +4221,15 @@ async function runQuickSltaCheck(prefetchedData = null) {
           return;
         }
         if (isS1 ? !st.isS1Detail : !st.isSltaDetail) {
+          if (isS1 && (autoS1OpenedDetailFromList || isS1TmsHuntActive())) {
+            const nonS1DetailReason =
+              st.pageData?.prodi ||
+              (st.pageData?.formasi && st.pageData.formasi !== "Umum" ? st.pageData.formasi : "") ||
+              st.pageData?.jabatan ||
+              "";
+            await autoSkipNonS1Detail(tab.id, st, nonS1DetailReason);
+            return;
+          }
           stopAutoSlta(
             isS1
               ? "Auto S-1 dijeda: halaman detail ini bukan pelamar S-1 Formasi Umum."
@@ -4174,6 +4266,13 @@ async function runQuickSltaCheck(prefetchedData = null) {
             },
           });
           if (!autoSltaEnabled || !isS1TmsHuntActive() || probe?.action === "aborted") {
+            return;
+          }
+          if (probe?.action === "skip_non_s1") {
+            await autoSkipNonS1Detail(tab.id, st, probe.error || "", {
+              nik: probe.nik,
+              noRegister: probe.noRegister,
+            });
             return;
           }
           if (probe?.action === "pause") {
@@ -4270,6 +4369,10 @@ async function runQuickSltaCheck(prefetchedData = null) {
         if (!autoSltaEnabled) return;
 
         if (!summary?.ok) {
+          if (isS1 && summary?.nonS1OrKhusus && autoS1OpenedDetailFromList) {
+            await autoSkipNonS1Detail(tab.id, st, summary.error || "");
+            return;
+          }
           stopAutoSlta(`${modeLabel} dijeda: ${summary?.error || `gagal menjalankan Mode Cepat ${isS1 ? "S-1" : "SLTA"}.`}`);
           return;
         }
@@ -4388,6 +4491,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     } else if (msg?.type === "SSCASN_DETAIL_CLOSE_CLEARED") {
       pendingClosedApplicant = null;
     } else if (msg?.type === "SSCASN_FAST_CLAIMED" && autoSltaEnabled) {
+      if (autoMode === "s1") autoS1OpenedDetailFromList = true;
       autoSltaAwaitingRefreshUntil = 0;
       autoSltaButtonWaitStartedAt = 0;
       const claimedNik = String(msg.nik || "").trim();

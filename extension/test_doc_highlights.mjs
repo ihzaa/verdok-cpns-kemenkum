@@ -360,7 +360,7 @@ test("APPLY_PDF_HIGHLIGHTS on Surat Lamaran: Hal-1 alert auto-jumps to page=1 + 
   const hal2Btn = btns1.find((b) => /Hal\s*2/i.test(b.textContent));
   assert.ok(hal2Btn, "must have Hal 2 quick-jump button");
 
-  // Click Hal 2 -> jumps to page=999&view=FitH,9999 (bottom of page 2)
+  // Click Hal 2 -> jumps to page=999&zoom=80,0,9999 (bottom of page 2, zoomed out)
   hal2Btn.click();
   await sleep(60);
   assert.equal(iframe.getAttribute("src"), `${annotUrl1}#navpanes=0&page=999&view=FitH,9999`);

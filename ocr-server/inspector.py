@@ -99,6 +99,11 @@ _ANNOTATED_CACHE_MAX = 12
 _ANNOTATED_CACHE_LOCK = threading.Lock()
 _ANNOTATED_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
+# RAM-only LRU cache for quick magnifier page renders (max 16 PDFs, zero disk persistence)
+_MAGNIFIER_CACHE_MAX = 16
+_MAGNIFIER_CACHE_LOCK = threading.Lock()
+_MAGNIFIER_CACHE: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
+
 _ANALYZE_GC_LOCK = threading.Lock()
 _ANALYZE_UNCACHED_COUNT = 0
 _ANALYZE_GC_INTERVAL = 15
@@ -272,7 +277,93 @@ _SLTA_RAPOR_ALLOW_RE = re.compile(
     r"tr[a4][nm][s5]?k?r?[il1][pb]|ijazah|ujian\s+sekolah|ujian\s+nasional|ujian\s+madrasah|nilai\s+ujian|nilai\s+sekolah|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]|rata[\s-]*rata\s+rapor[t]?|\bskhun\b|\bshun\b|\bskhu\b|\bshku\b|\bskhus\b|\bshus\b|\bskhum\b|\bshum\b|has[il1]l\s+uj[il1]an"
 )
 _SLTA_KW_RE = re.compile(
-    r"tr[a4][nm][s5]?k?r?[il1][pb]|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]|ujian\s+sekolah|ujian\s+nasional|ujian\s+madrasah|nilai\s+ujian|nilai\s+sekolah|rata[\s-]*rata\s+rapor[t]?|ijazah|sekolah\s+menengah|madrasah\s+aliyah|paket\s+c|kepala\s+sekolah|\bskhun\b|\bshun\b|\bskhu\b|\bshku\b|\bskhus\b|\bshus\b|\bskhum\b|\bshum\b|has[il1]l\s+uj[il1]an"
+    r"tr[a4][nm][s5]?k?r?[il1][pb]|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]|ujian\s+sekolah|ujian\s+nasional|ujian\s+madrasah|nilai\s+ujian|nilai\s+sekolah|rata[\s-]*rata\s+rapor[t]?|ijazah|sekolah\s+menengah\s+(?:atas|kejuruan|umum)|madrasah\s+aliyah|paket\s+c|kepala\s+sekolah|\bskhun\b|\bshun\b|\bskhu\b|\bshku\b|\bskhus\b|\bshus\b|\bskhum\b|\bshum\b|has[il1]l\s+uj[il1]an"
+)
+_NON_SLTA_SKIP_LINE_RE = re.compile(
+    r"^\s*(?:asal\s+(?:sekolah|madrasah|pendidikan)|sekolah\s+asal|madrasah\s+asal|lulusan\s+dari|dari\s+(?:sekolah|smp|mts|sd|mi)|"
+    r"alamat|jl\.?|jalan|kompleks?|desa|kel\.?|kelurahan|kec\.?|kecamatan|rt\s*[/.\d]|website|email|telp|telepon|hp|fax)\b|\byayasan\b",
+    re.IGNORECASE,
+)
+_STRONG_SLTA_LEVEL_RE = re.compile(
+    r"sek[o0]l[a4]h\s+meneng[a4]h\s+(?:[a4]t[a4]s|kejur[uv][a4]n|umum)\b|"
+    r"m[a4]dr[a4]s[a4]h\s+[a4]l[il1]y[a4]h\b|"
+    r"\bsma\s*n\b|\bsman\s*\d+|\bsma\s*it\b|\bsmait\b|"
+    r"\bsma\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|buddha|hindu|plus|terpadu|it\b|ma['’]?arif|al[\s\-]|darul|nurul|pgri|labschool|model|unggulan|terbuka|\d+)\b|"
+    r"\bsmk\s*n\b|\bsmkn\s*\d+|\bsmk\s*it\b|\bsmkit\b|"
+    r"\bsmk\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|plus|terpadu|it\b|ma['’]?arif|al[\s\-]|darul|nurul|pgri|kesehatan|farmasi|pelayaran|penerbangan|pertanian|pariwisata|teknologi|industri|bisnis|bina|tunas|karya|telekomunikasi|\d+)\b|"
+    r"\bman\s+\d+|\bman\s+(?:insan|model|ic\b)|"
+    r"(?:^|\b(?:kepala|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?)\s+)m\.?a\.?\s+(?:negeri|swasta|al[\s\-]|darul|nurul|islam|muhammadiyah|ma['’]?arif|terpadu|plus|\d+)\b|"
+    r"\bslta\b|\bsmu\b|\bsmun\b|\bstm\b|\bsmea\b|\bspma\b|\bsmak\b|\bsmtk\b|\bsmakat\b|\bsma\s*/\s*(?:ma|smk)\b|"
+    r"\bpaket\s+c\b|"
+    r"(?:tingkat|jenjang|madrasah|diniyah|marhalah|mu['’]?adalah)\s+ulya\b|"
+    r"kepala\s+(?:sma|smk|ma|smu|stm|smea|smak|smtk)\b|"
+    r"\b(?:program|kompetensi|bidang|konsentrasi)\s+keahlian\b|"
+    r"\bpeminatan\s+(?:mipa|ips|bahasa|keagamaan|matematika|ilmu\s+pengetahuan)\b|"
+    r"\b(?:ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip\s+nilai)\s+(?:sma|smk|ma|slta|smu|paket\s+c)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_NON_SLTA_LEVEL_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "SMP",
+        re.compile(
+            r"sek[o0]l[a4]h\s+meneng[a4]h\s+pert[a4]m[a4]\b|"
+            r"\bsltpn?\b|\bsmp\s*n\b|\bsmpn\s*\d*|\bsmp\s*it\b|\bsmpit\b|"
+            r"\bsmp\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|buddha|hindu|plus|terpadu|ma['’]?arif|al[\s\-]|darul|nurul|bina|tunas|karya|pgri|labschool|model|unggulan|satu\s+atap|satap|terbuka|\d+)\b|"
+            r"(?:kepala|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?)\s+smp\b|"
+            r"^[ \t]*smp[ \t]+[a-z]{3,}|^[ \t]*smp[ \t]*$",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
+    (
+        "MTs",
+        re.compile(
+            r"m[a4]dr[a4]s[a4]h\s+ts[a4]n[a4]w[il1]y[a4]h\b|"
+            r"\bmtsn\b|\bm\.?ts\.?n\b|"
+            r"\bm\.?ts\.?\s+(?:negeri|swasta|islam|muhammadiyah|plus|terpadu|ma['’]?arif|al[\s\-]|darul|nurul|bina|tunas|karya|satu\s+atap|terbuka|\d+)\b|"
+            r"(?:kepala|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?)\s+m\.?ts\.?\b|"
+            r"^[ \t]*m\.?ts\.?[ \t]+[a-z]{3,}|^[ \t]*m\.?ts\.?[ \t]*$",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
+    (
+        "Paket B / Setara SMP",
+        re.compile(
+            r"(?:program|kejar|kesetaraan|pendidikan\s+kesetaraan|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?|ujian\s+nasional|ujian\s+kesetaraan)\s+paket\s+b\b|"
+            r"^[ \t]*(?:program[ \t]+)?paket[ \t]+b\b|"
+            r"\bsetara\s+(?:smp|sltp|mts)\b|"
+            r"(?:tingkat|jenjang|madrasah|diniyah|marhalah|mu['’]?adalah)\s+wusth[ao]\b",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
+    (
+        "SD",
+        re.compile(
+            r"sek[o0]l[a4]h\s+d[a4]s[a4]r\b|"
+            r"\bsdn\b|\bsd\s*inpres\b|\bsdi\s+(?:al[\s\-]|darul|nurul|\d+)|\bsd\s*it\b|\bsdit\b|"
+            r"\bsd\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|buddha|hindu|plus|terpadu|ma['’]?arif|al[\s\-]|darul|nurul|bina|tunas|karya|labschool|model|unggulan|percontohan|\d+)\b|"
+            r"(?:kepala|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?)\s+sd\b",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
+    (
+        "MI",
+        re.compile(
+            r"m[a4]dr[a4]s[a4]h\s+[il1]bt[il1]d[a4][il1]y[a4]h\b|"
+            r"\bmi\s+(?:negeri|swasta|islam|muhammadiyah|plus|terpadu|ma['’]?arif|al[\s\-]|darul|nurul|\d+)\b|"
+            r"(?:kepala|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?)\s+(?:mi|min)\b",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
+    (
+        "Paket A / Setara SD",
+        re.compile(
+            r"(?:program|kejar|kesetaraan|pendidikan\s+kesetaraan|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?|ujian\s+nasional|ujian\s+kesetaraan)\s+paket\s+a\b|"
+            r"^[ \t]*(?:program[ \t]+)?paket[ \t]+a\b|"
+            r"\bsetara\s+(?:sd|mi)\b|"
+            r"(?:tingkat|jenjang|madrasah|diniyah|marhalah|mu['’]?adalah)\s+ula\b",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+    ),
 )
 _SKHUN_TITLE_RE = re.compile(
     r"\b("
@@ -1810,6 +1901,30 @@ def _detect_skhun_skhu_label(full_text: str) -> str:
     return ""
 
 
+def detect_non_slta_level(full_text: str) -> tuple[str, str]:
+    """Detect below-SLTA education levels (SMP/SLTP/MTs/SD/MI/Paket A/Paket B) uploaded into SLTA slot.
+
+    Skips incidental lines (Asal Sekolah, street addresses, Yayasan headers) and returns ("", "")
+    whenever strong SLTA identity (SMA/SMK/MA/Paket C/SLTA) is present on the document.
+    """
+    filtered = [
+        ln.strip()
+        for ln in (full_text or "").splitlines()
+        if ln.strip() and not _NON_SLTA_SKIP_LINE_RE.search(ln)
+    ]
+    if not filtered:
+        return "", ""
+    joined = "\n".join(filtered)
+    if _STRONG_SLTA_LEVEL_RE.search(joined):
+        return "", ""
+    for level_label, pat in _NON_SLTA_LEVEL_SPECS:
+        m = pat.search(joined)
+        if m:
+            matched_clean = re.sub(r"\s+", " ", m.group(0)).strip().upper()
+            return level_label, matched_clean
+    return "", ""
+
+
 def _extract_slta_grad_year(full_text: str, reference: dict[str, str] | None = None) -> int | None:
     """Resolve SLTA graduation year from SSCASN/Excel reference first, then fallback to document text."""
     ref = reference or {}
@@ -2213,16 +2328,22 @@ def _build_transkrip_checks(
     """Structured checks consumed by extension auto-valid guard."""
     if doc_type not in ("transkrip_slta", "transkrip"):
         return {}
-    title_ok, title_matched = detect_transkrip_title(full_text, doc_type=doc_type, page_count=page_count)
-    skhu_label = _detect_skhun_skhu_label(full_text) if doc_type == "transkrip_slta" else ""
-    if doc_type == "transkrip_slta" and not title_ok and skhu_label and not _SLTA_SKL_RE.search((full_text or "").lower()):
-        # Per Juknis Bab V Poin 8 & Kompulir Kualdik (9 Dec 2026): SKHUN/SKHU is MS as replacement for Transkrip/Daftar Nilai
-        grad_yr = _extract_slta_grad_year(full_text, reference)
-        title_ok = True
-        title_matched = f"{skhu_label} (Lulus {grad_yr})" if grad_yr is not None else skhu_label
+    non_slta_level, non_slta_matched = detect_non_slta_level(full_text) if doc_type == "transkrip_slta" else ("", "")
+    if non_slta_level:
+        title_ok, title_matched = False, ""
+    else:
+        title_ok, title_matched = detect_transkrip_title(full_text, doc_type=doc_type, page_count=page_count)
+        skhu_label = _detect_skhun_skhu_label(full_text) if doc_type == "transkrip_slta" else ""
+        if doc_type == "transkrip_slta" and not title_ok and skhu_label and not _SLTA_SKL_RE.search((full_text or "").lower()):
+            # Per Juknis Bab V Poin 8 & Kompulir Kualdik (9 Dec 2026): SKHUN/SKHU is MS as replacement for Transkrip/Daftar Nilai
+            grad_yr = _extract_slta_grad_year(full_text, reference)
+            title_ok = True
+            title_matched = f"{skhu_label} (Lulus {grad_yr})" if grad_yr is not None else skhu_label
     return {
         "title_ok": title_ok,
         "title_matched": title_matched,
+        "non_slta_level": non_slta_level,
+        "non_slta_matched": non_slta_matched,
         "bottom_stamp": bool(quality_summary.get("any_bottom_stamp")),
         "grayscale_bottom_stamp": bool(quality_summary.get("any_grayscale_bottom_stamp")),
         "legalisir_detected": bool(_LEGALISIR_RE.search(full_text or "")),
@@ -2474,7 +2595,18 @@ def inspect_document_rules(
                 })
 
     elif doc_type == "transkrip_slta":
-        if _SLTA_SKL_RE.search(lower):
+        non_slta_level, non_slta_matched = detect_non_slta_level(full_text)
+        if non_slta_level:
+            findings.append({
+                "severity": "TMS",
+                "title": f"BUKAN SLTA! Terdeteksi Dokumen {non_slta_level} ({non_slta_matched})",
+                "detail": (
+                    f"Dokumen yang diunggah merupakan jenjang {non_slta_level} (bukan SMA/SMK/MA/Paket C/SLTA Sederajat). "
+                    "JANGAN centang Valid — pelamar SLTA wajib mengunggah Daftar Nilai / Transkrip Nilai / SKHUN asli jenjang SLTA/Sederajat (TMS 3m)."
+                ),
+                "tms_id": "3m",
+            })
+        elif _SLTA_SKL_RE.search(lower):
             findings.append({
                 "severity": "TMS",
                 "title": "Terdeteksi 'SKL / Sementara'",
@@ -2949,7 +3081,7 @@ def _needs_precision_recheck(
     # 3. Any text-based TMS finding — ALWAYS double-check with 99.86% model before flagging TMS!
     #    Exception: sharp 1-page S-1 Transkrip TMS 4a cannot contain a separate accreditation page.
     skip_1p_4a = _skip_tier2_for_1page_sharp_4a(detected_type, page_count, mean_score, min_boxes)
-    tms_recheck_ids = ("2g", "3f", "3s", "3j", "5a", "6b") if skip_1p_4a else ("2g", "3f", "3s", "3j", "4a", "5a", "6b")
+    tms_recheck_ids = ("2g", "3f", "3m", "3s", "3j", "5a", "6b") if skip_1p_4a else ("2g", "3f", "3m", "3s", "3j", "4a", "5a", "6b")
     if any(f.get("severity") == "TMS" and f.get("tms_id") in tms_recheck_ids for f in findings):
         return True
 
@@ -4190,14 +4322,14 @@ def render_pdf_pages_for_magnifier(
     data: bytes,
     filename: str = "",
     content_type: str = "",
-    dpi: int = 220,
+    dpi: int = 180,
     max_pages: int = 8,
 ) -> dict[str, Any]:
     """Render PDF or image pages to high-DPI JPEGs strictly in RAM for inline quick magnification."""
     try:
         eff_dpi = max(72, min(300, int(dpi)))
     except Exception:
-        eff_dpi = 220
+        eff_dpi = 180
     try:
         eff_max_pages = max(1, min(15, int(max_pages)))
     except Exception:
@@ -4213,6 +4345,21 @@ def render_pdf_pages_for_magnifier(
             "pages": [],
             "error": "File kosong",
         }
+
+    cache_key = (hashlib.sha256(data).hexdigest(), eff_dpi, eff_max_pages)
+    with _MAGNIFIER_CACHE_LOCK:
+        cached = _MAGNIFIER_CACHE.get(cache_key)
+        if cached is not None:
+            _MAGNIFIER_CACHE.move_to_end(cache_key)
+            return cached
+
+    def _store_cache(result: dict[str, Any]) -> dict[str, Any]:
+        with _MAGNIFIER_CACHE_LOCK:
+            _MAGNIFIER_CACHE[cache_key] = result
+            _MAGNIFIER_CACHE.move_to_end(cache_key)
+            while len(_MAGNIFIER_CACHE) > _MAGNIFIER_CACHE_MAX:
+                _MAGNIFIER_CACHE.popitem(last=False)
+        return result
 
     head = data.lstrip()[:8]
     fname_low = (filename or "").lower()
@@ -4249,7 +4396,7 @@ def render_pdf_pages_for_magnifier(
                 for idx in range(limit):
                     page = doc[idx]
                     pix = page.get_pixmap(dpi=eff_dpi, alpha=False)
-                    jpg_bytes = pix.tobytes("jpeg", jpg_quality=90)
+                    jpg_bytes = pix.tobytes("jpeg", jpg_quality=82)
                     pages.append(
                         {
                             "page": idx + 1,
@@ -4259,14 +4406,16 @@ def render_pdf_pages_for_magnifier(
                             "base64": base64.b64encode(jpg_bytes).decode("ascii"),
                         }
                     )
-                return {
-                    "ok": True,
-                    "page_count": page_count,
-                    "rendered_count": len(pages),
-                    "truncated": page_count > limit,
-                    "dpi": eff_dpi,
-                    "pages": pages,
-                }
+                return _store_cache(
+                    {
+                        "ok": True,
+                        "page_count": page_count,
+                        "rendered_count": len(pages),
+                        "truncated": page_count > limit,
+                        "dpi": eff_dpi,
+                        "pages": pages,
+                    }
+                )
             finally:
                 doc.close()
         except Exception as exc:
@@ -4284,25 +4433,27 @@ def render_pdf_pages_for_magnifier(
         arr = np.frombuffer(data, dtype=np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if img is not None and img.size > 0:
-            ok_enc, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+            ok_enc, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
             if ok_enc:
                 h, w = img.shape[:2]
-                return {
-                    "ok": True,
-                    "page_count": 1,
-                    "rendered_count": 1,
-                    "truncated": False,
-                    "dpi": eff_dpi,
-                    "pages": [
-                        {
-                            "page": 1,
-                            "width": int(w),
-                            "height": int(h),
-                            "mime": "image/jpeg",
-                            "base64": base64.b64encode(buf.tobytes()).decode("ascii"),
-                        }
-                    ],
-                }
+                return _store_cache(
+                    {
+                        "ok": True,
+                        "page_count": 1,
+                        "rendered_count": 1,
+                        "truncated": False,
+                        "dpi": eff_dpi,
+                        "pages": [
+                            {
+                                "page": 1,
+                                "width": int(w),
+                                "height": int(h),
+                                "mime": "image/jpeg",
+                                "base64": base64.b64encode(buf.tobytes()).decode("ascii"),
+                            }
+                        ],
+                    }
+                )
     except Exception:
         pass
 

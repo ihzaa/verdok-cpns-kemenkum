@@ -117,6 +117,22 @@ class TestRenderPdfPagesForMagnifier(unittest.TestCase):
         self.assertEqual(r_bad.headers.get("cache-control"), "no-store")
         self.assertFalse(r_bad.json()["ok"])
 
+    def test_ram_lru_cache_hits_on_repeat_render_and_separates_dpi_keys(self):
+        pdf_bytes = _make_pdf_bytes(1)
+        r1 = inspector.render_pdf_pages_for_magnifier(
+            pdf_bytes, filename="cache_test.pdf", content_type="application/pdf", dpi=180, max_pages=8
+        )
+        r2 = inspector.render_pdf_pages_for_magnifier(
+            pdf_bytes, filename="cache_test.pdf", content_type="application/pdf", dpi=180, max_pages=8
+        )
+        r3 = inspector.render_pdf_pages_for_magnifier(
+            pdf_bytes, filename="cache_test.pdf", content_type="application/pdf", dpi=150, max_pages=8
+        )
+        self.assertTrue(r1["ok"])
+        self.assertIs(r1, r2, "repeat render with identical bytes/dpi/max_pages must hit RAM LRU cache")
+        self.assertEqual(r3["dpi"], 150)
+        self.assertNotEqual(r1["pages"][0]["width"], r3["pages"][0]["width"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,7 +27,7 @@
     },
     surat_lamaran: {
       hash: "#navpanes=0&page=999&view=FitH,9999",
-      expandHeight: false,
+      expandHeight: true,
     },
   };
   let hideKhusus = false;
@@ -40,6 +40,20 @@
   const pelamarCache = new Map();
   const createdHighlightBlobUrls = new Set();
   const ktpResizeCleanups = new Set();
+  const MAG_LENS_ID = "verdok-mag-lens";
+  const MAG_DEFAULT_ZOOM = 2.5;
+  const MAG_MIN_ZOOM = 1.5;
+  const MAG_MAX_ZOOM = 5.0;
+  const MAG_CACHE_MAX = 8;
+  const MAG_RENDER_DPI = 180;
+  const MAG_FETCH_TIMEOUT_MS = 12000;
+  const MAG_RENDER_TIMEOUT_MS = 15000;
+  const magnifierRenderCache = new Map();
+  const magnifierInFlight = new Map();
+  const viewerAnnotatedBase64 = new WeakMap();
+  const magnifierStates = new WeakMap();
+  let activeMagnifierViewer = null;
+  let magnifierKeyListenerAttached = false;
   let viewerLoadSeqCounter = 0;
   const handledListErrorEls = new WeakMap();
   let lastHandledListErrorSig = "";
@@ -129,17 +143,26 @@
         }
       }
       createdHighlightBlobUrls.clear();
+      magnifierRenderCache.clear();
+      magnifierInFlight.clear();
     });
     window.addEventListener("pagehide", markPendingDetailCloseExitIfActive);
     window.addEventListener("popstate", checkDetailCloseNavigation);
     window.addEventListener("hashchange", checkDetailCloseNavigation);
   }
 
+  const STYLE_VERSION = "2026-12-09-mag-v3";
+
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
-    if (document.getElementById("verdok-copilot-styles")) return;
-    const style = document.createElement("style");
-    style.id = "verdok-copilot-styles";
+    let style = typeof document.getElementById === "function" ? document.getElementById("verdok-copilot-styles") : null;
+    if (style && style.getAttribute?.("data-verdok-style-ver") === STYLE_VERSION) return;
+    const isNew = !style;
+    if (!style) {
+      style = document.createElement("style");
+      style.id = "verdok-copilot-styles";
+    }
+    style.setAttribute?.("data-verdok-style-ver", STYLE_VERSION);
     style.textContent = `
       .${BADGE_CLASS} {
         display: flex;
@@ -189,46 +212,18 @@
       .verdok-card-hidden {
         display: none !important;
       }
+      .verdok-pdf-tall-viewer,
       .verdok-pdf-transkrip-viewer {
-        min-height: 740px !important;
+        height: clamp(900px, 88vh, 1200px) !important;
+        min-height: 900px !important;
+        max-height: none !important;
+        flex-shrink: 0 !important;
       }
+      .verdok-pdf-tall-wrap,
       .verdok-pdf-transkrip-wrap {
-        min-height: 740px !important;
-      }
-      .verdok-pdf-full-viewer {
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
-        height: 82vh !important;
-        min-height: 700px !important;
-        display: block !important;
-        box-sizing: border-box !important;
-      }
-      .verdok-pdf-full-wrap {
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
-        flex: 1 1 100% !important;
-        align-self: stretch !important;
-        grid-column: 1 / -1 !important;
-        margin-left: 0 !important;
-        margin-right: 0 !important;
-        box-sizing: border-box !important;
-      }
-      .verdok-pdf-full-row {
-        display: flex !important;
-        flex-direction: row !important;
-        flex-wrap: wrap !important;
-        align-items: center !important;
-        gap: 10px !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        box-sizing: border-box !important;
-      }
-      .verdok-pdf-full-ancestor {
-        width: 100% !important;
-        max-width: 100% !important;
-        box-sizing: border-box !important;
+        height: auto !important;
+        min-height: 900px !important;
+        max-height: none !important;
       }
       .verdok-hl-bar {
         display: flex;
@@ -241,6 +236,9 @@
         border-radius: 7px;
         background: #f8fafc;
         border: 1px solid #cbd5e1;
+        box-sizing: border-box;
+        max-width: calc(100% - 38px);
+        min-width: 0;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         font-size: 11px;
         line-height: 1.2;
@@ -285,6 +283,136 @@
         background: #dc2626;
         color: #ffffff;
         border-color: #b91c1c;
+      }
+      .verdok-mag-btn.is-active {
+        background: #1d4ed8;
+        color: #ffffff;
+        border-color: #1d4ed8;
+      }
+      .verdok-mag-zoom-group {
+        display: none;
+        align-items: center;
+        gap: 3px;
+      }
+      .verdok-mag-zoom-group.is-open {
+        display: inline-flex;
+      }
+      .verdok-mag-zoom-btn {
+        padding: 2px 7px;
+        font-size: 10.5px;
+      }
+      .verdok-mag-zoom-btn.is-active {
+        background: #1e40af;
+        color: #ffffff;
+        border-color: #1e40af;
+      }
+      .verdok-mag-status {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #475569;
+        padding: 0 4px;
+      }
+      .verdok-mag-status.is-error {
+        color: #b91c1c;
+      }
+      .verdok-mag-iframe-hidden {
+        visibility: hidden !important;
+        position: absolute !important;
+        width: 1px !important;
+        height: 1px !important;
+        min-height: 0 !important;
+        pointer-events: none !important;
+        opacity: 0 !important;
+      }
+      .verdok-mag-stage {
+        position: relative;
+        width: 100%;
+        min-height: 560px;
+        overflow-y: auto;
+        overflow-x: hidden;
+        background: #1e293b;
+        border-radius: 6px;
+        padding: 10px;
+        box-sizing: border-box;
+        cursor: zoom-in;
+        user-select: none;
+      }
+      .verdok-mag-page {
+        position: relative;
+        margin: 0 auto 10px auto;
+        background: #ffffff;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+        border-radius: 2px;
+        overflow: hidden;
+      }
+      .verdok-mag-page:last-child {
+        margin-bottom: 0;
+      }
+      .verdok-mag-page-badge {
+        position: absolute;
+        top: 6px;
+        left: 6px;
+        z-index: 2;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.72);
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 10px;
+        font-weight: 700;
+        pointer-events: none;
+      }
+      .verdok-mag-page-img {
+        display: block;
+        width: 100%;
+        height: auto;
+        pointer-events: auto;
+        user-select: none;
+        -webkit-user-drag: none;
+      }
+      #${MAG_LENS_ID} {
+        position: fixed;
+        display: none;
+        width: 340px;
+        height: 210px;
+        z-index: 2147483645;
+        pointer-events: none;
+        border-radius: 8px;
+        border: 2.5px solid #0f172a;
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85) inset, 0 14px 36px rgba(15, 23, 42, 0.45);
+        background-color: #ffffff;
+        background-repeat: no-repeat;
+        overflow: hidden;
+      }
+      #${MAG_LENS_ID} .verdok-mag-lens-badge {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.82);
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.3;
+        letter-spacing: 0.2px;
+      }
+      #${MAG_LENS_ID} .verdok-mag-crosshair-h {
+        position: absolute;
+        top: 50%;
+        left: 0;
+        right: 0;
+        height: 1px;
+        background: rgba(29, 78, 216, 0.22);
+      }
+      #${MAG_LENS_ID} .verdok-mag-crosshair-v {
+        position: absolute;
+        left: 50%;
+        top: 0;
+        bottom: 0;
+        width: 1px;
+        background: rgba(29, 78, 216, 0.22);
       }
       .verdok-ktp-host {
         position: relative !important;
@@ -446,7 +574,9 @@
         cursor: pointer;
       }
     `;
-    document.head.appendChild(style);
+    if (isNew) {
+      document.head.appendChild(style);
+    }
   }
 
   function sleep(ms) {
@@ -695,23 +825,6 @@
             n.querySelector("iframe[src], embed[src], object[data]"))
         ) {
           hasViewerMutation = true;
-        }
-      }
-      if (!hasViewerMutation) {
-        for (const n of Array.from(m.removedNodes || [])) {
-          if (n.nodeType !== 1) continue;
-          const tag = String(n.tagName || "").toUpperCase();
-          if (
-            tag === "IFRAME" ||
-            tag === "EMBED" ||
-            tag === "OBJECT" ||
-            n.classList?.contains?.("verdok-pdf-full-wrap") ||
-            (typeof n.querySelector === "function" &&
-              n.querySelector("iframe[src], embed[src], object[data]"))
-          ) {
-            hasViewerMutation = true;
-            break;
-          }
         }
       }
     }
@@ -1025,7 +1138,7 @@
     });
   }
 
-  async function fetchDocumentAsBase64(url) {
+  async function fetchDocumentAsBase64(url, timeoutMs = 0) {
     if (url.startsWith("data:")) {
       const commaIdx = url.indexOf(",");
       const header = url.slice(5, commaIdx);
@@ -1033,12 +1146,26 @@
       const base64 = url.slice(commaIdx + 1);
       return { base64, contentType, size: Math.floor((base64.length * 3) / 4) };
     }
-    const resp = await fetch(url, { credentials: "include" });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const contentType = resp.headers.get("content-type") || "application/octet-stream";
-    const blob = await resp.blob();
-    const base64 = await blobToBase64Native(blob);
-    return { base64, contentType, size: blob.size };
+    const useTimeout = Number(timeoutMs) > 0 && typeof AbortController === "function";
+    const controller = useTimeout ? new AbortController() : null;
+    const timerId = controller ? setTimeout(() => controller.abort(), Number(timeoutMs)) : null;
+    try {
+      const fetchOpts = { credentials: "include" };
+      if (controller) fetchOpts.signal = controller.signal;
+      const resp = await fetch(url, fetchOpts);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const contentType = resp.headers.get("content-type") || "application/octet-stream";
+      const blob = await resp.blob();
+      const base64 = await blobToBase64Native(blob);
+      return { base64, contentType, size: blob.size };
+    } catch (err) {
+      if (err?.name === "AbortError" || /abort/i.test(String(err || ""))) {
+        throw new Error("Timeout saat mengambil PDF");
+      }
+      throw err;
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+    }
   }
 
   function findSingleDocCardContainer(btn) {
@@ -1191,15 +1318,19 @@
     return false;
   }
 
-  function hasCardSwitchOrCheckbox(el) {
-    if (!el || typeof el.querySelectorAll !== "function") return false;
-    return el.querySelectorAll('input[type="checkbox"], [role="switch"]').length > 0;
-  }
-
   function isTightViewerWrapper(parent) {
-    if (!parent || parent === document || parent === document.body) return false;
+    if (!parent || parent === document || parent === document.body || parent === document.documentElement) {
+      return false;
+    }
+    const tag = String(parent.tagName || "").toUpperCase();
+    if (tag === "MAIN" || tag === "SECTION" || tag === "ARTICLE" || tag === "HTML" || tag === "BODY") {
+      return false;
+    }
     if (typeof parent.querySelectorAll === "function") {
-      if (hasCardSwitchOrCheckbox(parent)) {
+      if (parent.querySelectorAll('input[type="checkbox"], [role="switch"]').length > 0) {
+        return false;
+      }
+      if (parent.querySelectorAll("iframe, embed, object").length > 1) {
         return false;
       }
       const hasDocOrDangerBtn = Array.from(parent.querySelectorAll("button")).some((b) => {
@@ -1218,51 +1349,42 @@
     return true;
   }
 
-  function expandPdfViewerToFullCard(viewerEl) {
-    if (!viewerEl) return;
+  function isLikelyPdfViewer(viewerEl, docType = "") {
+    if (!viewerEl) return false;
     const tag = String(viewerEl.tagName || "").toUpperCase();
-    if (tag !== "IFRAME" && tag !== "EMBED" && tag !== "OBJECT") return;
-    injectStyles();
-
-    viewerEl.classList?.add("verdok-pdf-full-viewer");
-
-    const card = findSingleDocCardContainer(viewerEl);
-    let node = viewerEl.parentElement;
-    let appliedRow = false;
-    const maxDepth = card ? 6 : 2;
-
-    for (let depth = 0; depth < maxDepth && node && node !== document && node !== document.body; depth++) {
-      if (node === card || hasCardSwitchOrCheckbox(node)) break;
-
-      if (!appliedRow && isTightViewerWrapper(node)) {
-        node.classList?.add("verdok-pdf-full-wrap");
-      } else if (!appliedRow && card) {
-        node.classList?.add("verdok-pdf-full-row");
-        appliedRow = true;
-      } else if (card) {
-        node.classList?.add("verdok-pdf-full-ancestor");
-      } else {
-        break;
-      }
-      node = node.parentElement;
+    if (tag !== "IFRAME" && tag !== "EMBED" && tag !== "OBJECT") return false;
+    if (docType) return true;
+    const baseUrl = getViewerBaseUrl(viewerEl);
+    if (!baseUrl || baseUrl === "about:blank" || /^javascript:/i.test(baseUrl)) return false;
+    if (/^(?:blob:|data:application\/pdf)/i.test(baseUrl) || /\.pdf(?:[?#]|$)/i.test(baseUrl)) {
+      return true;
     }
+    const typeAttr = String(viewerEl.getAttribute?.("type") || "").toLowerCase();
+    return typeAttr.includes("pdf");
   }
 
-  function cleanupStaleFullCardViewerClasses() {
-    if (typeof document.querySelectorAll !== "function") return;
-    const clsList = ["verdok-pdf-full-wrap", "verdok-pdf-full-row", "verdok-pdf-full-ancestor"];
-    for (const cls of clsList) {
-      const els = document.querySelectorAll(`.${cls}`);
-      for (let i = 0; i < els.length; i++) {
-        const el = els[i];
-        const hasVisibleViewer = Array.from(
-          el.querySelectorAll?.("iframe[src], embed[src], object[data]") || []
-        ).some((v) => v.offsetParent !== null);
-        if (!hasVisibleViewer) {
-          el.classList?.remove(cls);
-        }
-      }
+  function applyPdfViewerHeight(viewerEl, docType = "") {
+    if (!isLikelyPdfViewer(viewerEl, docType)) return false;
+    injectStyles();
+    viewerEl.classList?.add("verdok-pdf-tall-viewer");
+    const isTranskrip =
+      docType === "transkrip" || docType === "transkrip_slta" || docType === "akreditasi";
+    if (isTranskrip) {
+      viewerEl.classList?.add("verdok-pdf-transkrip-viewer");
+    } else if (docType) {
+      viewerEl.classList?.remove("verdok-pdf-transkrip-viewer");
     }
+    let wrap = viewerEl.parentElement;
+    for (let depth = 0; depth < 4 && isTightViewerWrapper(wrap); depth++) {
+      wrap.classList?.add("verdok-pdf-tall-wrap");
+      if (isTranskrip) {
+        wrap.classList?.add("verdok-pdf-transkrip-wrap");
+      } else if (docType) {
+        wrap.classList?.remove("verdok-pdf-transkrip-wrap");
+      }
+      wrap = wrap.parentElement;
+    }
+    return true;
   }
 
   function applyPdfViewerPreset(viewerEl, docType) {
@@ -1280,26 +1402,22 @@
     if (!viewerEl.dataset) viewerEl.dataset = {};
     const appliedKey = `${docType}|${baseUrl}`;
     if (viewerEl.dataset.verdokPdfApplied === appliedKey) {
+      if (preset.expandHeight) applyPdfViewerHeight(viewerEl, docType);
       return false;
     }
 
     viewerEl.dataset.verdokOriginalUrl = baseUrl;
     viewerEl.dataset.verdokPdfApplied = appliedKey;
-
-    expandPdfViewerToFullCard(viewerEl);
+    viewerEl.dataset.verdokDocType = docType;
 
     if (preset.expandHeight) {
-      injectStyles();
-      viewerEl.classList?.add("verdok-pdf-transkrip-viewer");
-      let wrap = viewerEl.parentElement;
-      for (let depth = 0; depth < 2 && isTightViewerWrapper(wrap); depth++) {
-        wrap.classList?.add("verdok-pdf-transkrip-wrap");
-        wrap = wrap.parentElement;
-      }
+      applyPdfViewerHeight(viewerEl, docType);
     } else {
+      viewerEl.classList?.remove("verdok-pdf-tall-viewer");
       viewerEl.classList?.remove("verdok-pdf-transkrip-viewer");
       let wrap = viewerEl.parentElement;
-      for (let depth = 0; depth < 2 && isTightViewerWrapper(wrap); depth++) {
+      for (let depth = 0; depth < 4 && isTightViewerWrapper(wrap); depth++) {
+        wrap.classList?.remove("verdok-pdf-tall-wrap");
         wrap.classList?.remove("verdok-pdf-transkrip-wrap");
         wrap = wrap.parentElement;
       }
@@ -1329,23 +1447,34 @@
       return;
     }
     pruneOrphanHighlightBlobUrls();
-    cleanupStaleFullCardViewerClasses();
     const viewers = document.querySelectorAll("iframe[src], embed[src], object[data]");
     for (let i = 0; i < viewers.length; i++) {
       const el = viewers[i];
       if (el.offsetParent === null) continue;
-      expandPdfViewerToFullCard(el);
       if (el.dataset?.verdokHighlightActive === "1") {
         const curBase = getViewerBaseUrl(el);
         if (!curBase || curBase === el.dataset.verdokOriginalUrl) {
+          applyPdfViewerHeight(el, el.dataset.verdokDocType || inferViewerDocType(el));
+          ensurePdfViewerToolbar(el);
           continue;
         }
         cleanupViewerHighlight(el, false);
+      } else {
+        const magState = magnifierStates.get(el);
+        if (magState?.active) {
+          const curBase = getViewerBaseUrl(el);
+          if (curBase && magState.url && curBase !== magState.url) {
+            closePdfMagnifier(el);
+          }
+        }
       }
       const docType = inferViewerDocType(el);
       if (docType) {
         applyPdfViewerPreset(el, docType);
+      } else {
+        applyPdfViewerHeight(el, "");
       }
+      ensurePdfViewerToolbar(el, docType);
     }
   }
 
@@ -1469,7 +1598,6 @@
           );
         }
       } else if (!autoClose && found.viewerEl) {
-        expandPdfViewerToFullCard(found.viewerEl);
         const keepHighlight =
           found.viewerEl.dataset?.verdokHighlightActive === "1" &&
           found.pdfUrl &&
@@ -1478,7 +1606,14 @@
           const docType = inferDocTypeFromLabel(buttonText) || inferViewerDocType(found.viewerEl);
           if (docType) {
             applyPdfViewerPreset(found.viewerEl, docType);
+          } else {
+            applyPdfViewerHeight(found.viewerEl, "");
           }
+        } else {
+          applyPdfViewerHeight(
+            found.viewerEl,
+            found.viewerEl.dataset?.verdokDocType || inferDocTypeFromLabel(buttonText) || inferViewerDocType(found.viewerEl)
+          );
         }
       }
       return result;
@@ -2242,11 +2377,12 @@
     const reloadDelayMs = Number(opts?.reloadDelayMs) >= 0 ? Number(opts.reloadDelayMs) : 40;
 
     disarmFastClaim();
+    const closeSource = opts?.source === "s1_non_target" ? "s1_non_target" : "hunt";
     const identity = extractQuickDetailIdentity();
     if (identity.nik || identity.noRegister) {
       pendingDetailClose = {
         ...identity,
-        source: "hunt",
+        source: closeSource,
         clickedAt: Date.now(),
         confirmedExit: false,
         url: window.location?.href || "",
@@ -3315,6 +3451,733 @@
     }, 30);
   }
 
+  function ensureViewerId(viewerEl) {
+    if (!viewerEl) return "";
+    if (!viewerEl.dataset) viewerEl.dataset = {};
+    if (!viewerEl.dataset.verdokViewerId) {
+      viewerLoadSeqCounter += 1;
+      viewerEl.dataset.verdokViewerId = `v_${viewerLoadSeqCounter}`;
+    }
+    return viewerEl.dataset.verdokViewerId;
+  }
+
+  function getMagnifierState(viewerEl) {
+    let state = magnifierStates.get(viewerEl);
+    if (!state) {
+      state = {
+        active: false,
+        loading: false,
+        zoom: MAG_DEFAULT_ZOOM,
+        url: "",
+        stageEl: null,
+        pageEls: [],
+        controls: null,
+        lastPointer: null,
+        reqSeq: 0,
+      };
+      magnifierStates.set(viewerEl, state);
+    }
+    return state;
+  }
+
+  function formatZoomLabel(zoom) {
+    const rounded = Math.round(Number(zoom || MAG_DEFAULT_ZOOM) * 10) / 10;
+    return Number.isInteger(rounded) ? `${rounded}` : `${rounded.toFixed(1)}`;
+  }
+
+  function getActiveMagnifierSourceUrl(viewerEl) {
+    if (!viewerEl) return "";
+    if (
+      viewerEl.dataset?.verdokHighlightActive === "1" &&
+      viewerEl.dataset?.verdokHighlightMode !== "original" &&
+      viewerEl.dataset?.verdokAnnotatedUrl
+    ) {
+      return viewerEl.dataset.verdokAnnotatedUrl;
+    }
+    return getViewerBaseUrl(viewerEl);
+  }
+
+  function sendRenderPdfPagesMessage(payload, timeoutMs = MAG_RENDER_TIMEOUT_MS) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timerId = null;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        if (timerId !== null) clearTimeout(timerId);
+        resolve(val);
+      };
+      try {
+        if (!chrome?.runtime?.sendMessage) {
+          done({ ok: false, error: "Extension runtime tidak tersedia" });
+          return;
+        }
+        const effTimeout = Math.max(1000, Number(timeoutMs) || MAG_RENDER_TIMEOUT_MS);
+        timerId = setTimeout(() => {
+          done({ ok: false, error: "Timeout: server lokal sibuk" });
+        }, effTimeout);
+        chrome.runtime.sendMessage({ type: "RENDER_PDF_PAGES", ...payload }, (resp) => {
+          const lastErr = chrome?.runtime?.lastError;
+          if (lastErr) {
+            done({ ok: false, error: lastErr.message || "Gagal menghubungi background" });
+            return;
+          }
+          done(resp || { ok: false, error: "Server lokal tidak merespons" });
+        });
+      } catch (err) {
+        done({ ok: false, error: String(err) });
+      }
+    });
+  }
+
+  function setMagnifierCache(url, rendered) {
+    if (!url || !rendered) return;
+    if (magnifierRenderCache.has(url)) {
+      magnifierRenderCache.delete(url);
+    }
+    magnifierRenderCache.set(url, rendered);
+    while (magnifierRenderCache.size > MAG_CACHE_MAX) {
+      const oldestKey = magnifierRenderCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      magnifierRenderCache.delete(oldestKey);
+    }
+  }
+
+  function fetchOrRenderMagnifierPages(viewerEl, activeUrl) {
+    const cached = magnifierRenderCache.get(activeUrl);
+    if (cached) return Promise.resolve({ ok: true, rendered: cached });
+
+    const existing = magnifierInFlight.get(activeUrl);
+    if (existing) return existing;
+
+    const job = (async () => {
+      const savedAnnot = viewerEl ? viewerAnnotatedBase64.get(viewerEl) : null;
+      let base64 = "";
+      let contentType = "application/pdf";
+      if (savedAnnot && savedAnnot.url === activeUrl && savedAnnot.base64) {
+        base64 = savedAnnot.base64;
+      } else {
+        const fetched = await fetchDocumentAsBase64(activeUrl, MAG_FETCH_TIMEOUT_MS);
+        base64 = fetched.base64;
+        contentType = fetched.contentType || "application/pdf";
+      }
+
+      const resp = await sendRenderPdfPagesMessage(
+        {
+          base64,
+          filename: "document.pdf",
+          contentType,
+          dpi: MAG_RENDER_DPI,
+          maxPages: 8,
+          timeoutMs: MAG_FETCH_TIMEOUT_MS,
+        },
+        MAG_RENDER_TIMEOUT_MS
+      );
+      if (!resp?.ok || !Array.isArray(resp.pages) || resp.pages.length === 0) {
+        return {
+          ok: false,
+          error: resp?.error ? `Gagal: ${String(resp.error).slice(0, 48)}` : "Server lokal tidak aktif",
+        };
+      }
+      setMagnifierCache(activeUrl, resp);
+      return { ok: true, rendered: resp };
+    })()
+      .catch((err) => ({
+        ok: false,
+        error: `Gagal: ${String(err?.message || err).slice(0, 48)}`,
+      }))
+      .finally(() => {
+        if (magnifierInFlight.get(activeUrl) === job) {
+          magnifierInFlight.delete(activeUrl);
+        }
+      });
+
+    magnifierInFlight.set(activeUrl, job);
+    return job;
+  }
+
+  function prefetchPdfMagnifier(viewerEl) {
+    if (!viewerEl) return;
+    const state = magnifierStates.get(viewerEl);
+    if (state?.active || state?.loading) return;
+    const activeUrl = getActiveMagnifierSourceUrl(viewerEl);
+    if (!activeUrl || activeUrl === "about:blank") return;
+    if (magnifierRenderCache.has(activeUrl) || magnifierInFlight.has(activeUrl)) return;
+    fetchOrRenderMagnifierPages(viewerEl, activeUrl).catch(() => {});
+  }
+
+  function ensureMagnifierLensEl() {
+    let lens = typeof document.getElementById === "function" ? document.getElementById(MAG_LENS_ID) : null;
+    if (lens) return lens;
+    if (typeof document.createElement !== "function" || !document.body) return null;
+    lens = document.createElement("div");
+    lens.id = MAG_LENS_ID;
+    lens.setAttribute("data-verdok-mag-lens", "1");
+    lens.style.display = "none";
+
+    const chH = document.createElement("div");
+    chH.className = "verdok-mag-crosshair-h";
+    const chV = document.createElement("div");
+    chV.className = "verdok-mag-crosshair-v";
+    const badge = document.createElement("div");
+    badge.className = "verdok-mag-lens-badge";
+    badge.textContent = `${formatZoomLabel(MAG_DEFAULT_ZOOM)}×`;
+
+    lens.appendChild(chH);
+    lens.appendChild(chV);
+    lens.appendChild(badge);
+    document.body.appendChild(lens);
+    return lens;
+  }
+
+  function hideMagnifierLens() {
+    const lens = typeof document.getElementById === "function" ? document.getElementById(MAG_LENS_ID) : null;
+    if (lens && lens.style) {
+      lens.style.display = "none";
+    }
+  }
+
+  function updateMagnifierLens(state, imgEl, clientX, clientY, pageNum = 1) {
+    if (!state?.active || !imgEl) return;
+    const lens = ensureMagnifierLensEl();
+    if (!lens) return;
+    const rect = typeof imgEl.getBoundingClientRect === "function" ? imgEl.getBoundingClientRect() : null;
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      hideMagnifierLens();
+      return;
+    }
+
+    const vw = Number(window?.innerWidth) || 1280;
+    const vh = Number(window?.innerHeight) || 800;
+    const lensW = Math.min(340, Math.max(180, vw - 24));
+    const lensH = Math.min(210, Math.max(130, vh - 24));
+    const left = Math.max(8, Math.min(vw - lensW - 8, clientX - lensW / 2));
+    const top = Math.max(8, Math.min(vh - lensH - 8, clientY - lensH / 2));
+
+    const relX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const relY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+    const bgW = rect.width * state.zoom;
+    const bgH = rect.height * state.zoom;
+    const bgX = lensW / 2 - relX * state.zoom;
+    const bgY = lensH / 2 - relY * state.zoom;
+
+    lens.style.width = `${lensW}px`;
+    lens.style.height = `${lensH}px`;
+    lens.style.left = `${left.toFixed(1)}px`;
+    lens.style.top = `${top.toFixed(1)}px`;
+    lens.style.backgroundImage = `url("${imgEl.src}")`;
+    lens.style.backgroundSize = `${bgW.toFixed(1)}px ${bgH.toFixed(1)}px`;
+    lens.style.backgroundPosition = `${bgX.toFixed(1)}px ${bgY.toFixed(1)}px`;
+    lens.style.display = "block";
+
+    const badge = lens.querySelector?.(".verdok-mag-lens-badge");
+    if (badge) {
+      badge.textContent = `${formatZoomLabel(state.zoom)}× · Hal ${pageNum} · Esc tutup`;
+    }
+    state.lastPointer = { imgEl, clientX, clientY, pageNum };
+  }
+
+  function syncMagnifierControlsUi(viewerEl, statusText = "", isError = false) {
+    const state = magnifierStates.get(viewerEl);
+    const controls = state?.controls;
+    if (!controls) return;
+    const { toggleBtn, zoomGroup, zoomBtns, statusEl } = controls;
+    if (toggleBtn) {
+      if (state.active) {
+        toggleBtn.classList.add("is-active");
+        toggleBtn.textContent = "✕ Tutup";
+      } else {
+        toggleBtn.classList.remove("is-active");
+        toggleBtn.textContent = state.loading ? "🔍 ..." : "🔍 Zoom";
+      }
+    }
+    if (zoomGroup) {
+      if (state.active) {
+        zoomGroup.classList.add("is-open");
+        if (zoomGroup.style) zoomGroup.style.display = "inline-flex";
+      } else {
+        zoomGroup.classList.remove("is-open");
+        if (zoomGroup.style) zoomGroup.style.display = "none";
+      }
+    }
+    if (Array.isArray(zoomBtns)) {
+      for (const zb of zoomBtns) {
+        const val = Number(zb.getAttribute?.("data-verdok-mag-zoom"));
+        if (Math.abs(val - state.zoom) < 0.05) zb.classList.add("is-active");
+        else zb.classList.remove("is-active");
+      }
+    }
+    if (statusEl) {
+      statusEl.textContent = statusText || "";
+      if (statusEl.style) statusEl.style.display = statusText ? "inline" : "none";
+      if (isError) statusEl.classList.add("is-error");
+      else statusEl.classList.remove("is-error");
+    }
+  }
+
+  function setMagnifierZoom(viewerEl, nextZoom) {
+    const state = magnifierStates.get(viewerEl);
+    if (!state) return;
+    const clamped = Math.max(MAG_MIN_ZOOM, Math.min(MAG_MAX_ZOOM, Math.round(Number(nextZoom) * 2) / 2));
+    state.zoom = clamped;
+    syncMagnifierControlsUi(viewerEl, state.controls?.statusEl?.textContent || "", state.controls?.statusEl?.classList?.contains("is-error"));
+    const lens = typeof document.getElementById === "function" ? document.getElementById(MAG_LENS_ID) : null;
+    if (state.active && state.lastPointer && lens && lens.style?.display === "block") {
+      const { imgEl, clientX, clientY, pageNum } = state.lastPointer;
+      updateMagnifierLens(state, imgEl, clientX, clientY, pageNum);
+    }
+  }
+
+  function scrollMagnifierToPage(viewerEl, pageNum = 1, hash = "") {
+    const state = magnifierStates.get(viewerEl);
+    if (!state?.active || !state.stageEl || !state.pageEls.length) return;
+    const isBottomLast = /page=999\b/i.test(String(hash || "")) || /9999\b/.test(String(hash || ""));
+    if (isBottomLast) {
+      if (typeof state.stageEl.scrollHeight === "number") {
+        state.stageEl.scrollTop = Math.max(0, state.stageEl.scrollHeight - (state.stageEl.clientHeight || 0));
+      }
+      return;
+    }
+    const idx = Math.max(0, Math.min(state.pageEls.length - 1, (Number(pageNum) || 1) - 1));
+    if (idx === 0) {
+      state.stageEl.scrollTop = 0;
+      return;
+    }
+    const targetEl = state.pageEls[idx];
+    const offset = Number(targetEl?.offsetTop || 0);
+    if (offset > 0) {
+      state.stageEl.scrollTop = Math.max(0, offset - 10);
+    } else if (typeof state.stageEl.scrollHeight === "number") {
+      const approxPageH = Math.round(state.stageEl.scrollHeight / state.pageEls.length);
+      state.stageEl.scrollTop = Math.max(0, idx * approxPageH);
+    }
+  }
+
+  function attachMagnifierGlobalKeyListener() {
+    if (magnifierKeyListenerAttached) return;
+    if (typeof document.addEventListener !== "function") return;
+    magnifierKeyListenerAttached = true;
+    document.addEventListener("keydown", (ev) => {
+      if (!activeMagnifierViewer) return;
+      const state = magnifierStates.get(activeMagnifierViewer);
+      if (!state?.active) {
+        activeMagnifierViewer = null;
+        return;
+      }
+      const targetTag = String(ev?.target?.tagName || "").toUpperCase();
+      if (
+        targetTag === "INPUT" ||
+        targetTag === "TEXTAREA" ||
+        targetTag === "SELECT" ||
+        ev?.target?.isContentEditable
+      ) {
+        return;
+      }
+      const key = ev?.key;
+      if (key === "Escape") {
+        ev?.preventDefault?.();
+        closePdfMagnifier(activeMagnifierViewer);
+      } else if (key === "+" || key === "=") {
+        ev?.preventDefault?.();
+        setMagnifierZoom(activeMagnifierViewer, state.zoom + 0.5);
+      } else if (key === "-" || key === "_") {
+        ev?.preventDefault?.();
+        setMagnifierZoom(activeMagnifierViewer, state.zoom - 0.5);
+      }
+    });
+  }
+
+  function closePdfMagnifier(viewerEl, { clearStatus = true } = {}) {
+    if (!viewerEl) return;
+    const state = magnifierStates.get(viewerEl);
+    if (!state) return;
+    state.reqSeq += 1;
+    state.active = false;
+    state.loading = false;
+    state.lastPointer = null;
+    state.pageEls = [];
+    state.lockedWidth = 0;
+    state.lockedHeight = 0;
+    if (state.stageEl) {
+      if (typeof state.stageEl.remove === "function") state.stageEl.remove();
+      else if (state.stageEl.parentElement) state.stageEl.parentElement.removeChild(state.stageEl);
+      state.stageEl = null;
+    }
+    const bar = findHighlightBarForViewer(viewerEl);
+    if (bar?.style) {
+      bar.style.width = "";
+      bar.style.maxWidth = "";
+    }
+    viewerEl.classList?.remove("verdok-mag-iframe-hidden");
+    if (activeMagnifierViewer === viewerEl) {
+      activeMagnifierViewer = null;
+      hideMagnifierLens();
+    }
+    syncMagnifierControlsUi(viewerEl, clearStatus ? "" : state.controls?.statusEl?.textContent || "", false);
+  }
+
+  function measureSafeMagnifierWidth(viewerEl) {
+    if (!viewerEl) return 0;
+    const rect =
+      typeof viewerEl.getBoundingClientRect === "function"
+        ? viewerEl.getBoundingClientRect()
+        : null;
+    const rectW = Number(rect?.width) || 0;
+    const offW = Number(viewerEl.offsetWidth) || 0;
+    const parentClientW = Number(viewerEl.parentElement?.clientWidth) || 0;
+
+    let cssW = 0;
+    let mayHaveRoundedUp = false;
+    if (offW > 100 && rectW > 100 && Math.abs(rectW - offW) > 1.5) {
+      // CSS zoom/transform scales getBoundingClientRect() relative to unscaled layout pixels (offsetWidth)
+      cssW = offW;
+      mayHaveRoundedUp = true;
+    } else if (rectW > 100) {
+      cssW = rectW;
+    } else if (offW > 100) {
+      cssW = offW;
+      mayHaveRoundedUp = true;
+    }
+    if (parentClientW > 100 && cssW > parentClientW) {
+      cssW = parentClientW;
+      mayHaveRoundedUp = true;
+    }
+    if (cssW <= 100) return 0;
+    // Never round UP: fractional widths (e.g. 463.59px -> 464px) overflow tight flex-wrap rows and drop the PDF box below the button
+    const floored = Math.floor(cssW);
+    return Math.max(100, mayHaveRoundedUp ? floored - 1 : floored);
+  }
+
+  async function openPdfMagnifier(viewerEl) {
+    if (!viewerEl || !viewerEl.parentElement) return false;
+    injectStyles();
+    attachMagnifierGlobalKeyListener();
+    const state = getMagnifierState(viewerEl);
+    const activeUrl = getActiveMagnifierSourceUrl(viewerEl);
+    if (!activeUrl || activeUrl === "about:blank") {
+      syncMagnifierControlsUi(viewerEl, "URL PDF tidak ditemukan", true);
+      return false;
+    }
+
+    // Measure and lock width synchronously BEFORE any UI update or await so the flex container never wraps down
+    const isViewerHidden = Boolean(viewerEl.classList?.contains?.("verdok-mag-iframe-hidden"));
+    const measuredRect =
+      !isViewerHidden && typeof viewerEl.getBoundingClientRect === "function"
+        ? viewerEl.getBoundingClientRect()
+        : null;
+    const measuredW = !isViewerHidden ? measureSafeMagnifierWidth(viewerEl) : 0;
+    const measuredH = !isViewerHidden ? Math.round(measuredRect?.height || viewerEl.offsetHeight || 0) : 0;
+    const stageWidth = measuredW > 100 ? measuredW : Number(state.lockedWidth) || 0;
+    const stageHeight = Math.max(560, measuredH > 100 ? measuredH : Number(state.lockedHeight) || 680);
+    if (stageWidth > 0) state.lockedWidth = stageWidth;
+    state.lockedHeight = stageHeight;
+
+    const lockBarWidth = () => {
+      const curBar = findHighlightBarForViewer(viewerEl);
+      if (curBar?.style && stageWidth > 0) {
+        const barW = `${Math.max(120, stageWidth - 38)}px`;
+        curBar.style.width = barW;
+        curBar.style.maxWidth = barW;
+      }
+    };
+    const unlockBarWidthIfInactive = () => {
+      const curBar = findHighlightBarForViewer(viewerEl);
+      if (!state.active && curBar?.style) {
+        curBar.style.width = "";
+        curBar.style.maxWidth = "";
+      }
+    };
+    lockBarWidth();
+
+    const reqSeq = state.reqSeq + 1;
+    state.reqSeq = reqSeq;
+    let rendered = magnifierRenderCache.get(activeUrl) || null;
+    if (!rendered) {
+      state.loading = true;
+      syncMagnifierControlsUi(viewerEl, "", false);
+      const res = await fetchOrRenderMagnifierPages(viewerEl, activeUrl);
+      if (state.reqSeq !== reqSeq) return false;
+      if (!res?.ok || !res.rendered) {
+        state.loading = false;
+        unlockBarWidthIfInactive();
+        syncMagnifierControlsUi(viewerEl, res?.error || "Server lokal tidak aktif", true);
+        return false;
+      }
+      rendered = res.rendered;
+    }
+
+    if (state.reqSeq !== reqSeq) return false;
+    if (typeof document.contains === "function" && !document.contains(viewerEl)) {
+      state.loading = false;
+      return false;
+    }
+
+    try {
+      // Close any other open magnifier first so only one lens/stage is active at a time
+      if (activeMagnifierViewer && activeMagnifierViewer !== viewerEl) {
+        closePdfMagnifier(activeMagnifierViewer);
+      }
+
+      if (state.stageEl) {
+        if (typeof state.stageEl.remove === "function") state.stageEl.remove();
+        else if (state.stageEl.parentElement) state.stageEl.parentElement.removeChild(state.stageEl);
+        state.stageEl = null;
+      }
+
+      const stage = document.createElement("div");
+      stage.className = "verdok-mag-stage";
+      stage.setAttribute("data-verdok-mag-stage", "1");
+      stage.setAttribute("data-verdok-for-viewer", ensureViewerId(viewerEl));
+      if (stageWidth > 0) {
+        stage.style.width = `${stageWidth}px`;
+        stage.style.maxWidth = `${stageWidth}px`;
+      }
+      stage.style.height = `${stageHeight}px`;
+      lockBarWidth();
+
+      const rawViewerUrl = getViewerRawUrl(viewerEl);
+      const rawHash = rawViewerUrl.includes("#") ? `#${rawViewerUrl.split("#")[1]}` : "";
+      const effectiveHash = viewerEl.dataset?.verdokCurrentHash || rawHash || "";
+      const isFitWholePage = /[&#?]view=Fit(?:&|$)/i.test(effectiveHash);
+
+      const pageEls = [];
+      const totalCount = Number(rendered.page_count || rendered.pages.length) || rendered.pages.length;
+      for (const p of rendered.pages) {
+        const pageWrap = document.createElement("div");
+        pageWrap.className = "verdok-mag-page";
+        pageWrap.setAttribute("data-verdok-mag-page", String(p.page));
+        if (isFitWholePage && stageWidth > 0 && Number(p.width) > 0 && Number(p.height) > 0) {
+          const availH = Math.max(300, stageHeight - 68);
+          const availW = Math.max(180, stageWidth - 36);
+          const fitW = Math.min(availW, Math.round(availH * (Number(p.width) / Number(p.height))));
+          pageWrap.style.width = `${fitW}px`;
+        } else {
+          pageWrap.style.width = "100%";
+        }
+
+        if (totalCount > 1) {
+          const pageBadge = document.createElement("div");
+          pageBadge.className = "verdok-mag-page-badge";
+          pageBadge.textContent = `Hal ${p.page} / ${totalCount}`;
+          pageWrap.appendChild(pageBadge);
+        }
+
+        const imgEl = document.createElement("img");
+        imgEl.className = "verdok-mag-page-img";
+        imgEl.setAttribute("alt", `Halaman ${p.page}`);
+        imgEl.setAttribute("draggable", "false");
+        if (Number(p.width) > 0 && Number(p.height) > 0) {
+          imgEl.setAttribute("width", String(Math.round(Number(p.width))));
+          imgEl.setAttribute("height", String(Math.round(Number(p.height))));
+        }
+        imgEl.src = `data:${p.mime || "image/jpeg"};base64,${p.base64}`;
+
+        imgEl.addEventListener?.("mousemove", (ev) => {
+          if (!state.active) return;
+          updateMagnifierLens(state, imgEl, ev.clientX, ev.clientY, p.page);
+        });
+        imgEl.addEventListener?.("mouseenter", (ev) => {
+          if (!state.active) return;
+          updateMagnifierLens(state, imgEl, ev.clientX, ev.clientY, p.page);
+        });
+
+        pageWrap.appendChild(imgEl);
+        stage.appendChild(pageWrap);
+        pageEls.push(pageWrap);
+      }
+
+      stage.addEventListener?.("mouseleave", () => {
+        state.lastPointer = null;
+        hideMagnifierLens();
+      });
+      stage.addEventListener?.("wheel", (ev) => {
+        if (!state.active) return;
+        if (ev?.shiftKey || ev?.ctrlKey) {
+          ev?.preventDefault?.();
+          const delta = (ev.deltaY || 0) < 0 ? 0.5 : -0.5;
+          setMagnifierZoom(viewerEl, state.zoom + delta);
+        }
+      });
+      stage.addEventListener?.("scroll", () => {
+        if (!state.active || !state.lastPointer) return;
+        const { imgEl, clientX, clientY, pageNum } = state.lastPointer;
+        updateMagnifierLens(state, imgEl, clientX, clientY, pageNum);
+      });
+
+      const parent = viewerEl.parentElement;
+      if (!parent) {
+        state.loading = false;
+        unlockBarWidthIfInactive();
+        return false;
+      }
+      if (typeof parent.insertBefore === "function") {
+        parent.insertBefore(stage, viewerEl);
+      } else {
+        parent.appendChild(stage);
+      }
+      viewerEl.classList?.add("verdok-mag-iframe-hidden");
+
+      state.active = true;
+      state.loading = false;
+      state.url = activeUrl;
+      state.stageEl = stage;
+      state.pageEls = pageEls;
+      activeMagnifierViewer = viewerEl;
+
+      const statusInfo = rendered.truncated
+        ? `${rendered.rendered_count}/${totalCount} hal · Arahkan kursor`
+        : "";
+      syncMagnifierControlsUi(viewerEl, statusInfo, false);
+
+      const curHash = viewerEl.dataset?.verdokCurrentHash || "";
+      if (curHash) {
+        const mPage = curHash.match(/page=(\d+)/i);
+        scrollMagnifierToPage(viewerEl, mPage ? Number(mPage[1]) : 1, curHash);
+      }
+      return true;
+    } catch (err) {
+      state.loading = false;
+      unlockBarWidthIfInactive();
+      syncMagnifierControlsUi(viewerEl, `Gagal: ${String(err?.message || err).slice(0, 48)}`, true);
+      return false;
+    }
+  }
+
+  function refreshMagnifierIfActive(viewerEl) {
+    const state = magnifierStates.get(viewerEl);
+    if (!state?.active) return;
+    openPdfMagnifier(viewerEl);
+  }
+
+  function attachMagnifierControlsToBar(bar, viewerEl) {
+    if (!bar || !viewerEl || typeof document.createElement !== "function") return;
+    if (bar.querySelector?.('[data-verdok-mag-toggle="1"]')) return;
+
+    const state = getMagnifierState(viewerEl);
+    const magGroup = document.createElement("div");
+    magGroup.className = "verdok-hl-group verdok-mag-group";
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.setAttribute("type", "button");
+    toggleBtn.className = "verdok-hl-btn verdok-mag-btn";
+    toggleBtn.setAttribute("data-verdok-mag-toggle", "1");
+    toggleBtn.setAttribute("title", "Kaca Pembesar Cepat ala Windows Magnifier (Esc untuk tutup)");
+    toggleBtn.textContent = "🔍 Zoom";
+    toggleBtn.addEventListener?.("click", (ev) => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      if (state.active || state.loading) {
+        closePdfMagnifier(viewerEl);
+      } else {
+        openPdfMagnifier(viewerEl);
+      }
+    });
+    const triggerHoverPrefetch = () => {
+      prefetchPdfMagnifier(viewerEl);
+    };
+    toggleBtn.addEventListener?.("mouseenter", triggerHoverPrefetch);
+    if (!bar.dataset?.verdokMagPrefetchBound) {
+      if (bar.dataset) bar.dataset.verdokMagPrefetchBound = "1";
+      bar.addEventListener?.("mouseenter", triggerHoverPrefetch);
+    }
+
+    const zoomGroup = document.createElement("div");
+    zoomGroup.className = "verdok-mag-zoom-group";
+
+    const minusBtn = document.createElement("button");
+    minusBtn.setAttribute("type", "button");
+    minusBtn.className = "verdok-hl-btn verdok-mag-zoom-btn";
+    minusBtn.setAttribute("data-verdok-mag-step", "-0.5");
+    minusBtn.textContent = "−";
+    minusBtn.addEventListener?.("click", (ev) => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      setMagnifierZoom(viewerEl, state.zoom - 0.5);
+    });
+    zoomGroup.appendChild(minusBtn);
+
+    const zoomBtns = [];
+    for (const z of [2, 3, 4]) {
+      const zb = document.createElement("button");
+      zb.setAttribute("type", "button");
+      zb.className = "verdok-hl-btn verdok-mag-zoom-btn";
+      zb.setAttribute("data-verdok-mag-zoom", String(z));
+      zb.textContent = `${z}x`;
+      zb.addEventListener?.("click", (ev) => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        setMagnifierZoom(viewerEl, z);
+      });
+      zoomBtns.push(zb);
+      zoomGroup.appendChild(zb);
+    }
+
+    const plusBtn = document.createElement("button");
+    plusBtn.setAttribute("type", "button");
+    plusBtn.className = "verdok-hl-btn verdok-mag-zoom-btn";
+    plusBtn.setAttribute("data-verdok-mag-step", "0.5");
+    plusBtn.textContent = "+";
+    plusBtn.addEventListener?.("click", (ev) => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      setMagnifierZoom(viewerEl, state.zoom + 0.5);
+    });
+    zoomGroup.appendChild(plusBtn);
+
+    const statusEl = document.createElement("span");
+    statusEl.className = "verdok-mag-status";
+    statusEl.setAttribute("data-verdok-mag-status", "1");
+
+    magGroup.appendChild(toggleBtn);
+    magGroup.appendChild(zoomGroup);
+    magGroup.appendChild(statusEl);
+    bar.appendChild(magGroup);
+
+    state.controls = { toggleBtn, zoomGroup, zoomBtns, statusEl };
+    syncMagnifierControlsUi(viewerEl, "", false);
+  }
+
+  function findHighlightBarForViewer(viewerEl) {
+    const parent = viewerEl?.parentElement;
+    if (!parent || typeof parent.querySelectorAll !== "function") return null;
+    const vid = viewerEl?.dataset?.verdokViewerId || "";
+    const bars = Array.from(parent.querySelectorAll(".verdok-hl-bar"));
+    for (const bar of bars) {
+      if (bar.classList?.contains("verdok-ktp-hl-bar")) continue;
+      const barVid = bar.dataset?.verdokForViewer || bar.getAttribute?.("data-verdok-for-viewer") || "";
+      if (vid && barVid === vid) return bar;
+      if (!barVid && bar.parentElement === parent) return bar;
+    }
+    return null;
+  }
+
+  function ensurePdfViewerToolbar(viewerEl, docType = "") {
+    if (!isLikelyPdfViewer(viewerEl, docType)) return null;
+    if (!/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) return null;
+    const parent = viewerEl?.parentElement;
+    if (!parent || typeof document.createElement !== "function") return null;
+
+    injectStyles();
+    const vid = ensureViewerId(viewerEl);
+    let bar = findHighlightBarForViewer(viewerEl);
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.className = "verdok-hl-bar";
+      bar.setAttribute("data-verdok-hl-bar", "1");
+      bar.setAttribute("data-verdok-for-viewer", vid);
+      if (typeof parent.insertBefore === "function") {
+        parent.insertBefore(bar, viewerEl);
+      } else {
+        parent.appendChild(bar);
+      }
+    } else if (!bar.getAttribute?.("data-verdok-for-viewer")) {
+      bar.setAttribute("data-verdok-for-viewer", vid);
+    }
+
+    attachMagnifierControlsToBar(bar, viewerEl);
+    return bar;
+  }
+
   function removeHighlightBarForViewer(viewerEl) {
     const parent = viewerEl?.parentElement;
     if (!parent || typeof parent.querySelectorAll !== "function") return;
@@ -3334,6 +4197,8 @@
 
   function cleanupViewerHighlight(viewerEl, restoreOriginal = false) {
     if (!viewerEl || !viewerEl.dataset) return;
+    closePdfMagnifier(viewerEl);
+    viewerAnnotatedBase64.delete(viewerEl);
     const oldAnnot = viewerEl.dataset.verdokAnnotatedUrl || "";
     const origUrl = viewerEl.dataset.verdokOriginalUrl || "";
     removeHighlightBarForViewer(viewerEl);
@@ -3460,19 +4325,17 @@
     viewerEl.dataset.verdokHighlightActive = "1";
     viewerEl.dataset.verdokHighlightMode = "annotated";
     viewerEl.dataset.verdokPdfApplied = `${effDocType}|${origUrl}|hl`;
+    viewerEl.dataset.verdokDocType = effDocType;
+    viewerAnnotatedBase64.set(viewerEl, { url: annotatedUrl, base64: String(annotatedBase64).trim() });
 
-    expandPdfViewerToFullCard(viewerEl);
-
-    if (effDocType === "transkrip" || effDocType === "transkrip_slta" || effDocType === "akreditasi") {
-      viewerEl.classList?.add("verdok-pdf-transkrip-viewer");
-      let wrap = viewerEl.parentElement;
-      for (let depth = 0; depth < 2 && isTightViewerWrapper(wrap); depth++) {
-        wrap.classList?.add("verdok-pdf-transkrip-wrap");
-        wrap = wrap.parentElement;
-      }
-    }
+    applyPdfViewerHeight(viewerEl, effDocType);
 
     // Mount / replace compact highlight toolbar bar right above the viewer (never overlaps SSCASN [X])
+    const prevMagState = magnifierStates.get(viewerEl);
+    const wasMagActive = Boolean(prevMagState?.active || prevMagState?.loading);
+    if (wasMagActive) {
+      closePdfMagnifier(viewerEl);
+    }
     removeHighlightBarForViewer(viewerEl);
     const parent = viewerEl.parentElement;
     if (parent && typeof document.createElement === "function") {
@@ -3521,6 +4384,7 @@
             viewerEl.dataset.verdokCurrentHash || initialHash
           );
         }
+        refreshMagnifierIfActive(viewerEl);
       };
 
       arsirBtn.addEventListener("click", (ev) => {
@@ -3614,12 +4478,15 @@
                 ? viewerEl.dataset.verdokOriginalUrl || origUrl
                 : viewerEl.dataset.verdokAnnotatedUrl || annotatedUrl;
             loadViewerWithHash(viewerEl, activeBase, spec.hash);
+            scrollMagnifierToPage(viewerEl, spec.page, spec.hash);
           });
           jumpButtons.push(jb);
           rightGroup.appendChild(jb);
         }
         bar.appendChild(rightGroup);
       }
+
+      attachMagnifierControlsToBar(bar, viewerEl);
 
       if (typeof parent.insertBefore === "function") {
         parent.insertBefore(bar, viewerEl);
@@ -3629,6 +4496,9 @@
     }
 
     loadViewerWithHash(viewerEl, annotatedUrl, initialHash);
+    if (wasMagActive) {
+      openPdfMagnifier(viewerEl);
+    }
     return { ok: true, initialHash, annotatedUrl };
   }
 
@@ -3847,17 +4717,26 @@
     const viewers = document.querySelectorAll("iframe[src], embed[src], object[data]");
     for (let i = 0; i < viewers.length; i++) {
       const el = viewers[i];
+      closePdfMagnifier(el);
       if (el.dataset?.verdokHighlightActive === "1" || el.dataset?.verdokAnnotatedUrl) {
         cleanupViewerHighlight(el, true);
       }
     }
-    document.querySelectorAll(".verdok-hl-bar, .verdok-ktp-overlay, .verdok-ktp-hl-bar").forEach((el) => {
+    hideMagnifierLens();
+    const lensEl = typeof document.getElementById === "function" ? document.getElementById(MAG_LENS_ID) : null;
+    if (lensEl) {
+      if (typeof lensEl.remove === "function") lensEl.remove();
+      else if (lensEl.parentElement) lensEl.parentElement.removeChild(lensEl);
+    }
+    document.querySelectorAll(".verdok-hl-bar, .verdok-ktp-overlay, .verdok-ktp-hl-bar, .verdok-mag-stage").forEach((el) => {
       if (typeof el.remove === "function") el.remove();
       else if (el.parentElement) el.parentElement.removeChild(el);
     });
     for (const u of Array.from(createdHighlightBlobUrls)) {
       revokeHighlightBlobUrl(u);
     }
+    magnifierRenderCache.clear();
+    magnifierInFlight.clear();
     return { ok: true };
   }
 
@@ -4296,8 +5175,9 @@
   const NON_S1_JABATAN_RE =
     /PENGADMINISTRASI\s+PERKANTORAN|PENGOLAH\s+DATA\s+DAN\s+INFORMASI|WIDYAISWARA|DOSEN\s+ASISTEN\s+AHLI/i;
   const S1_JABATAN_ANY_RE =
-    /Analis\s+Hukum\s+Ahli\s+Pertama|Perancang\s+Peraturan\s+Perundang[\-\s]*undangan\s+Ahli\s+Pertama|Penyuluh\s+Hukum\s+Ahli\s+Pertama|Pemeriksa\s+Merek\s+Ahli\s+Pertama|Analis\s+Kekayaan\s+Intelektual\s+Ahli\s+Pertama|Pemeriksa\s+Paten\s+Ahli\s+Pertama|Pemeriksa\s+Desain\s+Industri\s+Ahli\s+Pertama|Penerjemah\s+Ahli\s+Pertama|Pranata\s+Komputer\s+Ahli\s+Pertama|Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik\s*\(\s*SPBE\s*\))\s+Ahli\s+Pertama|Penelaah\s+Teknis\s+Kebijakan/i;
-  const NON_S1_JENJANG_RE = /\b(?:D-?IV|D4|DIPLOMA\s*IV|D-?III|D3|DIPLOMA\s*III|S-?2|SLTA|SMA|SMK|STM|PAKET\s*C)\b/i;
+    /Analis\s+Hukum\s+Ahli\s+Pertama|Perancang\s+Peraturan\s+Perundang[\-\s]*undangan\s+Ahli\s+Pertama|Penyuluh\s+Hukum\s+Ahli\s+Pertama|Pemeriksa\s+Merek\s+Ahli\s+Pertama|Analis\s+Kekayaan\s+Intelektual\s+Ahli\s+Pertama|Pemeriksa\s+Paten\s+Ahli\s+Pertama|Pemeriksa\s+Desain\s+Industri\s+Ahli\s+Pertama|Penerjemah\s+Ahli\s+Pertama|Pranata\s+Komputer\s+Ahli\s+Pertama|Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik(?:\s*\(\s*SPBE\s*\))?)\s+Ahli\s+Pertama|Penelaah\s+Teknis\s+Kebijakan/i;
+  const NON_S1_JENJANG_RE =
+    /\b(?:D-?IV|D4|DIPLOMA\s*IV|SARJANA\s+TERAPAN|S\.\s*TR\.?|D-?III|D3|DIPLOMA\s*III|S-?2|SLTA|SMA|SMK|STM|PAKET\s*C)\b/i;
 
   function buildJabatanOptionRegex(targetJabatan) {
     const raw = String(targetJabatan || "").trim();

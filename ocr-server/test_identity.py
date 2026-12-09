@@ -998,6 +998,121 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         )
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3f" for f in f_skl), f_skl)
 
+    def test_non_slta_smp_mts_sd_mi_paket_ab_flagged_tms_3m_and_blocks_skhun_ms(self):
+        from inspector import _needs_precision_recheck, detect_non_slta_level
+
+        # 1. Exact reproduction of real SHUN SMP uploaded into SLTA Daftar Nilai slot
+        shun_smp_txt = """
+        KEMENTERIAN PENDIDIKAN DAN KEBUDAYAAN
+        REPUBLIK INDONESIA
+        SERTIFIKAT HASIL UJIAN NASIONAL
+        SEKOLAH MENENGAH PERTAMA
+        TAHUN PELAJARAN 2015/2016
+        Kepala Sekolah Menengah Pertama Islam Al - Hasyimiyah, Kota Tangerang sebagai pelaksana
+        Ujian Nasional memberikan Sertifikat Hasil Ujian Nasional kepada:
+        Nama : MAY WATI
+        Tempat dan Tanggal Lahir : Tangerang, 09 April 2000
+        """
+        self.assertEqual(detect_non_slta_level(shun_smp_txt)[0], "SMP")
+        f_smp = inspect_document_rules(
+            "transkrip_slta", shun_smp_txt, 1, self.quality_ok, reference={"tahun_lulus": "2019"}
+        )
+        self.assertTrue(
+            any(f["severity"] == "TMS" and f["tms_id"] == "3m" and "SMP" in f["title"] for f in f_smp),
+            f_smp,
+        )
+        self.assertFalse(
+            any(f["severity"] == "MS" and "Judul Dokumen Sesuai" in f["title"] for f in f_smp),
+            f_smp,
+        )
+
+        # End-to-end analyze_bytes must set title_ok=False and checks.non_slta_level="SMP"
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((60, 80), shun_smp_txt, fontsize=11)
+        page.draw_circle((480, 760), 34, color=(0.45, 0.15, 0.72), width=2.5)
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        r_smp = analyze_bytes(
+            pdf_bytes,
+            "shun_smp.pdf",
+            "transkrip_slta",
+            "Umum",
+            8,
+            {"nama": "MAY WATI", "tgl_lahir": "2000-04-09", "tahun_lulus": "2019"},
+        )
+        self.assertTrue(r_smp["ok"])
+        self.assertFalse(r_smp["checks"]["title_ok"], r_smp["checks"])
+        self.assertEqual(r_smp["checks"]["non_slta_level"], "SMP")
+        self.assertTrue(
+            any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in r_smp["findings"]),
+            r_smp["findings"],
+        )
+
+        # 2. Other non-SLTA levels (SMP abbreviation, split-line SMP, MTs, SD, MI, Paket B, Paket A)
+        non_slta_cases = [
+            ("SMP", "TRANSKRIP NILAI\nSMP NEGERI 1 TANGERANG\nNama : BUDI SANTOSO"),
+            ("SMP", "DAFTAR NILAI\nSEKOLAH MENENGAH\nPERTAMA\nNama : BUDI SANTOSO"),
+            ("SMP", "IJAZAH SLTP NEGERI 3 BANDUNG\nDAFTAR NILAI\nNama : BUDI SANTOSO"),
+            ("MTs", "DAFTAR NILAI\nMADRASAH TSANAWIYAH NEGERI 2\nNama : SITI AMINAH"),
+            ("MTs", "SKHUN\nMTsN 1 KOTA BEKASI\nNama : SITI AMINAH"),
+            ("SD", "SERTIFIKAT HASIL UJIAN NASIONAL\nSEKOLAH DASAR\nSDN 01 PAGI\nNama : ANDI"),
+            ("MI", "DAFTAR NILAI\nMADRASAH IBTIDAIYAH NEGERI 1\nNama : ANDI"),
+            ("Paket B / Setara SMP", "DAFTAR NILAI\nPROGRAM PAKET B\nSETARA SMP\nNama : RUDI"),
+            ("Paket A / Setara SD", "IJAZAH\nPENDIDIKAN KESETARAAN PAKET A\nNama : RUDI"),
+        ]
+        for expected_lvl, sample_txt in non_slta_cases:
+            lvl, _matched = detect_non_slta_level(sample_txt)
+            self.assertEqual(lvl, expected_lvl, (expected_lvl, sample_txt, lvl))
+            f_case = inspect_document_rules("transkrip_slta", sample_txt, 1, self.quality_ok)
+            self.assertTrue(
+                any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in f_case),
+                (expected_lvl, f_case),
+            )
+            self.assertFalse(
+                any(f["severity"] == "MS" and "Judul Dokumen Sesuai" in f["title"] for f in f_case),
+                (expected_lvl, f_case),
+            )
+
+        # 3. Zero false positives on genuine SLTA documents (even mentioning Asal Sekolah SMP, Yayasan SD-SMP-SMA, s.d., min.)
+        slta_ok_cases = [
+            "SERTIFIKAT HASIL UJIAN NASIONAL\nSEKOLAH MENENGAH ATAS\nTAHUN PELAJARAN 2018/2019\nNama : BUDI",
+            "DAFTAR NILAI\nSEKOLAH MENENGAH ATAS\nNama : BUDI\nAsal Sekolah : SMPN 1 Tangerang",
+            "YAYASAN PENDIDIKAN SD-SMP-SMA AL-AZHAR\nJl. SMP Negeri 5 No. 10\nTRANSKRIP NILAI\nSMA NEGERI 1 JAKARTA\nNama : BUDI",
+            "DAFTAR NILAI\nSEKOLAH MENENGAH KEJURUAN\nKompetensi Keahlian : Teknik Komputer\nSemester 1 s.d. 6\nNilai min 75",
+            "DAFTAR NILAI\nMADRASAH ALIYAH NEGERI 1 BANDUNG\nNama : SITI",
+            "DAFTAR NILAI\nPROGRAM PAKET C\nNama : RUDI",
+        ]
+        for ok_txt in slta_ok_cases:
+            self.assertEqual(detect_non_slta_level(ok_txt), ("", ""), ok_txt)
+            f_ok = inspect_document_rules(
+                "transkrip_slta", ok_txt, 1, self.quality_ok, reference={"tahun_lulus": "2019"}
+            )
+            self.assertFalse(
+                any(f["tms_id"] == "3m" for f in f_ok),
+                (ok_txt, f_ok),
+            )
+            self.assertTrue(
+                any(f["severity"] == "MS" and "Judul Dokumen Sesuai" in f["title"] for f in f_ok),
+                (ok_txt, f_ok),
+            )
+
+        # 4. Tier-2 precision escalation must double-check Tier-1 TMS 3m on scanned documents
+        self.assertTrue(
+            _needs_precision_recheck(
+                detected_type="transkrip_slta",
+                had_scanned_pages=True,
+                mean_score=0.95,
+                min_boxes=30,
+                findings=[{"severity": "TMS", "title": "BUKAN SLTA! Terdeteksi Dokumen SMP", "tms_id": "3m"}],
+                identity={"nik": "", "nama": "MAY WATI", "tempat_lahir": "TANGERANG", "tgl_lahir": "2000-04-09"},
+                cross_check={"has_mismatch": False, "fields": {}, "findings": []},
+                full_text=shun_smp_txt,
+                page_count=1,
+            )
+        )
+
     def test_lost_document_exception_downgrades_bw_tms_3d_to_warn(self):
         # Juknis Bab IV No. 3: Kondisi berkas hilang/rusak (legalisir + kehilangan kepolisian + pengganti ijazah)
         lost_txt = """

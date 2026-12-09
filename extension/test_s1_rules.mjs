@@ -659,3 +659,91 @@ test("KOMPULIR KUALDIK update (9 Dec 2026): decided MS (Col D), decided TMS (Col
     false
   );
 });
+
+test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes while rejecting Sarjana Terapan (D-IV) on S-1 jabatan", () => {
+  const engine = loadRulesEngine();
+
+  // Real regression case: Universitas Udayana transcript writes "Program Studi : Sarjana Teknik Mesin"
+  for (const label of [
+    "Sarjana Teknik Mesin",
+    "Program Sarjana Teknik Mesin",
+    "Program Studi Sarjana Teknik Mesin",
+    "Sarjana (S-1) Teknik Mesin",
+    "Strata 1 Teknik Mesin",
+    "Strata Satu Teknik Mesin",
+  ]) {
+    const res = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", label, "S-1", RULES);
+    assert.equal(res.severity, "MS", `Expected MS for "${label}", got ${res.severity}: ${res.title}`);
+    assert.match(res.title, /S-1 Teknik Mesin/i);
+  }
+
+  // Sarjana Terapan is D-IV, NEVER S-1 -> must trigger TMS 3m on S-1-only jabatan, and MS where D-IV is allowed
+  const sarjanaTerapanS1 = engine.checkProdi(
+    "Analis Kekayaan Intelektual Ahli Pertama",
+    "Sarjana Terapan Teknik Mesin",
+    "S-1",
+    RULES
+  );
+  assert.equal(sarjanaTerapanS1.severity, "TMS");
+  assert.equal(sarjanaTerapanS1.tms_id, "3m");
+  assert.match(sarjanaTerapanS1.title, /D-IV.*S-1/i);
+
+  const sarjanaTerapanDiv = engine.checkProdi(
+    "Penelaah Teknis Kebijakan",
+    "Sarjana Terapan Akuntansi Keuangan",
+    "D-IV",
+    RULES
+  );
+  assert.equal(sarjanaTerapanDiv.severity, "MS");
+
+  // Kompulir Col F TMS still caught with "Sarjana " prefix
+  const tmsWithSarjana = engine.checkProdi(
+    "Analis Kekayaan Intelektual Ahli Pertama",
+    "Sarjana Pendidikan Vokasional Teknik Mesin",
+    "S-1",
+    RULES
+  );
+  assert.equal(tmsWithSarjana.severity, "TMS");
+  assert.equal(tmsWithSarjana.tms_id, "3l");
+  assert.equal(tmsWithSarjana.kompulir_status, "tms");
+
+  // Magister = S-2 -> TMS 3m on S-1-only jabatan, MS on S-2 Widyaiswara
+  const magisterOnS1 = engine.checkProdi("Analis Hukum Ahli Pertama", "Magister Hukum", "S-1", RULES);
+  assert.equal(magisterOnS1.severity, "TMS");
+  assert.equal(magisterOnS1.tms_id, "3m");
+  const magisterOnS2 = engine.checkProdi("Widyaiswara Ahli Pertama", "Magister Hukum", "S-2", RULES);
+  assert.equal(magisterOnS2.severity, "MS");
+
+  // inferJenjangFromProdi distinguishes Sarjana Terapan (D-IV) from Sarjana (S-1)
+  assert.equal(engine.isS1UmumApplicant({ formasi: "Umum", prodi: "Sarjana Terapan Teknik Mesin" }, RULES).ok, false);
+  assert.equal(engine.isS1UmumApplicant({ formasi: "Umum", prodi: "Sarjana Teknik Mesin" }, RULES).ok, true);
+
+  // Official Col C <-> Col D equivalence works when OCR prodi carries "Sarjana " prefix
+  assert.equal(
+    engine.isOfficialMsEquivalentPair(
+      "Analis Kekayaan Intelektual Ahli Pertama",
+      "Sarjana Teknik Perancangan dan Konstruksi Mesin",
+      "S-1 Teknik Mesin",
+      RULES
+    ),
+    true
+  );
+  assert.equal(
+    engine.isOfficialMsEquivalentPair("Analis Hukum Ahli Pertama", "Sarjana Ilmu Hukum", "S-1 Hukum", RULES),
+    true
+  );
+
+  // Kompulir Col F Excel typo/campus-note resilience (R27 Widyaiswara MBA & R243 Pengolah Data Konversi/Konvensi)
+  for (const [jab, prodi, jenj] of [
+    ["Widyaiswara Ahli Pertama", "S-2 Master Business Administration", "S-2"],
+    ["Widyaiswara Ahli Pertama", "S-2 Master of Business Administration", "S-2"],
+    ["Widyaiswara Ahli Pertama", "S-2 Master Bussiness Administration", "S-2"],
+    ["Pengolah Data dan Informasi", "D-III Manajemen Bisnis Konvensi dan Perhelatan", "D-III"],
+    ["Pengolah Data dan Informasi", "D-III Manajemen Bisnis Konversi dan Perhelatan", "D-III"],
+  ]) {
+    const r = engine.checkProdi(jab, prodi, jenj, RULES);
+    assert.equal(r.severity, "TMS", `Expected TMS for ${jab} / ${prodi}`);
+    assert.equal(r.tms_id, "3l");
+    assert.equal(r.kompulir_status, "tms", `Expected kompulir_status='tms' for ${jab} / ${prodi}`);
+  }
+});

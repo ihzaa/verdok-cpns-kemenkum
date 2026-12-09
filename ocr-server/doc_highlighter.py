@@ -152,7 +152,21 @@ _LAMARAN_FIELD_ROW_RES: dict[str, tuple[str, str, re.Pattern[str]]] = {
 _JUDUL_TRANSKRIP_RE = re.compile(
     r"\b(?:tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:[nmh][il1]l[a4][il1]?|[a4]k[a4]dem[il1][ks]|hasil\s+studi)|"
     r"d[a4]f?t[a4]r\s+(?:[nmh][il1]l[a4][il1]?|prestasi\s+akademik)|academic\s+transcript|official\s+transcript|"
-    r"skhun|shun|skhu|shku|skhus|shus|skhum|shum|surat\s+keterangan\s+hasil\s+ujian(?:\s+nasional)?)\b",
+    r"skhun|shun|skhu|shku|skhus|shus|skhum|shum|"
+    r"(?:surat\s+keterangan|sert[il1]f[il1]kat)\s+has[il1]l\s+uj[il1]an(?:\s+(?:akhir\s+)?nas[il1]onal|\s+sekolah|\s+madrasah)?)\b",
+    re.IGNORECASE,
+)
+_NON_SLTA_ROW_SKIP_RE = re.compile(
+    r"^\s*(?:asal\s+(?:sekolah|madrasah|pendidikan)|sekolah\s+asal|madrasah\s+asal|lulusan\s+dari|"
+    r"alamat|jl\.?|jalan|kompleks?|desa|kel\.?|kelurahan|kec\.?|kecamatan|rt\s*[/.\d]|website|email|telp|telepon|hp|fax)\b|\byayasan\b",
+    re.IGNORECASE,
+)
+_NON_SLTA_ROW_RE = re.compile(
+    r"sek[o0]l[a4]h\s+meneng[a4]h\s+pert[a4]m[a4]\b|m[a4]dr[a4]s[a4]h\s+ts[a4]n[a4]w[il1]y[a4]h\b|"
+    r"sek[o0]l[a4]h\s+d[a4]s[a4]r\b|m[a4]dr[a4]s[a4]h\s+[il1]bt[il1]d[a4][il1]y[a4]h\b|"
+    r"\bsltpn?\b|\bsmpn?\b|\bsmp\s*it\b|\bsmpit\b|\bm\.?ts\.?n?\b|\bsdn\b|\bsdit\b|\bsd\s*inpres\b|"
+    r"\b(?:sd|mi)\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|plus|terpadu|ma['’]?arif|al[\s\-]|darul|nurul|\d+)\b|"
+    r"\bpaket\s+[ab]\b|\bsetara\s+(?:sd|mi|smp|sltp|mts)\b|(?:tingkat|jenjang|madrasah|diniyah)\s+(?:wusth[ao]|ula)\b",
     re.IGNORECASE,
 )
 _SKL_RAPOR_RE = re.compile(
@@ -764,19 +778,50 @@ def build_document_highlights(
     # 3. Transkrip / Daftar Nilai SLTA
     elif doc_type == "transkrip_slta":
         all_p = sorted(page_rows.keys())
+        f_non_slta = next((f for f in f_list if f.get("tms_id") == "3m" and f.get("severity") == "TMS"), None)
         f_skl = next((f for f in f_list if f.get("tms_id") in ("3f", "3s") and f.get("severity") in ("TMS", "WARN")), None)
         f_leg = next((f for f in f_list if f.get("tms_id") == "3d" and "Legalisir" in (f.get("title") or "")), None)
         f_bw = next((f for f in f_list if f.get("tms_id") == "3d" and "Hitam-Putih" in (f.get("title") or "")), None)
 
         if f_bw:
             _add(0, [0.05, 0.015, 0.95, 0.05], "TMS", "page_banner", "HITAM-PUTIH (TMS 3d)", f_bw["title"])
+        if f_non_slta:
+            non_slta_lvl = (chk.get("non_slta_level") or "NON-SLTA").strip()
+            banner_box = [0.05, 0.055, 0.95, 0.095] if f_bw else [0.05, 0.015, 0.95, 0.055]
+            _add(
+                0,
+                banner_box,
+                "TMS",
+                "page_banner",
+                f"BUKAN SLTA: {non_slta_lvl} (TMS 3m)",
+                f_non_slta["title"],
+                exempt_cap=True,
+            )
         f_3r = next((f for f in f_list if f.get("tms_id") == "3r" and f.get("severity") in ("TMS", "WARN")), None)
         if f_3r:
             _add(0, [0.05, 0.93, 0.95, 0.98], f_3r["severity"], "page_banner", "CEK PENYETARAAN SLN (3r)", f_3r["title"])
 
-        found_title = False
+        found_title = bool(f_non_slta)
+        found_non_slta_row = False
         for p_idx in all_p:
             rows = page_rows[p_idx]
+            if f_non_slta and not found_non_slta_row:
+                non_slta_lvl = (chk.get("non_slta_level") or "NON-SLTA").strip()
+                r_lvl = next(
+                    (r for r in rows if _NON_SLTA_ROW_RE.search(r["text"]) and not _NON_SLTA_ROW_SKIP_RE.search(r["text"])),
+                    None,
+                )
+                if r_lvl:
+                    _add(
+                        p_idx,
+                        r_lvl["bbox_norm"],
+                        "TMS",
+                        "jenjang",
+                        f"BUKAN SLTA: {non_slta_lvl} (3m)",
+                        r_lvl["text"],
+                        exempt_cap=True,
+                    )
+                    found_non_slta_row = True
             if f_skl:
                 r_bad = _find_first_row(rows, _SKL_RAPOR_RE)
                 if r_bad:

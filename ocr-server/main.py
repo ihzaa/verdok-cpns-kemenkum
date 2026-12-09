@@ -137,7 +137,7 @@ async def pdf_page_count(file: UploadFile = File(...)):
 @app.post("/render-pdf-pages")
 async def render_pdf_pages_endpoint(
     file: UploadFile = File(...),
-    dpi: int = Form(220),
+    dpi: int = Form(180),
     max_pages: int = Form(8),
 ):
     """Render PDF/image pages to high-DPI JPEGs strictly in RAM for the inline quick magnifier."""

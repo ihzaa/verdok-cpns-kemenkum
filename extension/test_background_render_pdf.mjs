@@ -16,6 +16,9 @@ function loadBackground({ fetchImpl }) {
     Uint8Array,
     Blob,
     FormData,
+    AbortController,
+    setTimeout,
+    clearTimeout,
     fetch: fetchImpl,
     chrome: {
       sidePanel: {
@@ -143,4 +146,22 @@ test("RENDER_PDF_PAGES handles HTTP error and network failure cleanly", async ()
   });
   assert.equal(r2.resp?.ok, false);
   assert.match(String(r2.resp?.error || ""), /Failed to fetch/);
+});
+
+test("RENDER_PDF_PAGES aborts cleanly and reports timeout when local server hangs", async () => {
+  const { dispatch } = loadBackground({
+    async fetchImpl(_url, opts) {
+      assert.ok(opts?.signal, "must pass AbortSignal to fetch");
+      const abortErr = new Error("The operation was aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    },
+  });
+  const r = await dispatch({
+    type: "RENDER_PDF_PAGES",
+    base64: Buffer.from("%PDF-1.4").toString("base64"),
+    timeoutMs: 2500,
+  });
+  assert.equal(r.resp?.ok, false);
+  assert.match(String(r.resp?.error || ""), /Timeout/i);
 });

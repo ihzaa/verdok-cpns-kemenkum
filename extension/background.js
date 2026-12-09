@@ -39,13 +39,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const fname = String(msg.filename || "document.pdf");
       const form = new FormData();
       form.append("file", new Blob([bytes], { type: ctype }), fname);
-      form.append("dpi", String(Number(msg.dpi) || 220));
+      form.append("dpi", String(Number(msg.dpi) || 180));
       form.append("max_pages", String(Number(msg.maxPages) || 8));
 
-      fetch(`${LOCAL_SERVER}/render-pdf-pages`, {
-        method: "POST",
-        body: form,
-      })
+      const timeoutMs = Math.max(2000, Math.min(30000, Number(msg.timeoutMs) || 12000));
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      const fetchOpts = { method: "POST", body: form };
+      if (controller) fetchOpts.signal = controller.signal;
+
+      fetch(`${LOCAL_SERVER}/render-pdf-pages`, fetchOpts)
         .then(async (r) => {
           if (!r.ok) {
             sendResponse({ ok: false, error: `Server lokal HTTP ${r.status}` });
@@ -54,7 +57,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           const data = await r.json();
           sendResponse(data && typeof data === "object" ? data : { ok: false, error: "Respons server tidak valid" });
         })
-        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        .catch((err) => {
+          const isAbort = err?.name === "AbortError" || /abort/i.test(String(err || ""));
+          sendResponse({
+            ok: false,
+            error: isAbort ? "Timeout: server lokal sibuk (>12 dtk)" : String(err),
+          });
+        })
+        .finally(() => {
+          if (timerId !== null) clearTimeout(timerId);
+        });
       return true;
     } catch (err) {
       sendResponse({ ok: false, error: String(err) });

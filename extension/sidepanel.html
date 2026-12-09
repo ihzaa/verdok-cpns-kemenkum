@@ -19,8 +19,8 @@
 
   <nav class="tabs">
     <button class="tab active" data-tab="verif">1. Verifikasi</button>
-    <button class="tab" data-tab="ocr">2. Scan PDF/OCR</button>
-    <button class="tab" data-tab="tms">3. Template TMS</button>
+    <button class="tab hidden" data-tab="ocr">2. Scan PDF/OCR</button>
+    <button class="tab" data-tab="tms">2. Template TMS</button>
   </nav>
 
   <!-- TAB 1: VERIFIKASI -->
@@ -215,8 +215,8 @@
     <ul id="formasiChecklist" class="checklist"></ul>
   </main>
 
-  <!-- TAB 2: SCAN PDF / OCR LOKAL -->
-  <main id="tab-ocr" class="tab-content">
+  <!-- TAB 2: SCAN PDF / OCR LOKAL (disembunyikan dari tampilan UI) -->
+  <main id="tab-ocr" class="tab-content hidden">
     <section class="card">
       <div class="card-title">Scan Dokumen (100% Lokal & Offline)</div>
       <div class="hint-text" style="margin-bottom:8px;">

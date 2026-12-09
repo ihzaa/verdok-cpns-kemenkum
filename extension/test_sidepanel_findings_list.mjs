@@ -272,4 +272,17 @@ test("buildDocQuoteSummary formats concise quoted OCR snippets using backend but
   assert.match(slSummary, /Badan Pusat Statistik/);
   assert.match(slSummary, /11\/11/);
   assert.match(slSummary, /2 arsir/);
+
+  const smpSummary = sp.buildDocQuoteSummary({
+    doc_type: "transkrip_slta",
+    checks: {
+      non_slta_level: "SMP",
+      title_ok: false,
+      title_matched: "",
+      bottom_stamp: true,
+    },
+    highlights: [{ severity: "TMS" }, { severity: "TMS" }],
+  });
+  assert.match(smpSummary, /BUKAN SLTA \(SMP\)/);
+  assert.doesNotMatch(smpSummary, /Judul:/);
 });

@@ -158,6 +158,14 @@ test("blocks auto-valid when transkripData is missing or corrupt", () => {
   assert.equal(res.allow, false);
 });
 
+test("blocks auto-valid when checks.non_slta_level is detected (e.g. SMP) even if findings were clean", () => {
+  const inp = makeCleanInputs();
+  inp.transkripData.checks.non_slta_level = "SMP";
+  const res = engine.evaluateTranskripAutoValid(inp);
+  assert.equal(res.allow, false);
+  assert.match(res.reason, /bukan.*slta|smp/i);
+});
+
 const contentCode = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
 
 function loadContentWithStubDom({ href, buttons, cardCheckboxes, cardButtons = [] }) {

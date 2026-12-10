@@ -636,7 +636,7 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         self.assertTrue(any(h["category"] == "judul" and h["severity"] == "MS" for h in sma_hls), sma_hls)
         self.assertFalse(any(h["category"] == "jenjang" for h in sma_hls), sma_hls)
 
-    def test_s1_single_page_inline_akred_highlights_warn_row_not_red_4a_banner(self):
+    def test_s1_single_page_strong_inline_akred_highlights_ms_green_row_not_4a_banner(self):
         lines = [
             'UNIVERSITAS PEMBANGUNAN NASIONAL "VETERAN" YOGYAKARTA',
             "TRANSKRIP AKADEMIK",
@@ -658,17 +658,50 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         }
         res = inspector.analyze_bytes(pdf_bytes, "s1_inline_akred_hl.pdf", "transkrip", "Umum", 8, ref)
         self.assertTrue(res["ok"])
+        self.assertTrue(res["checks"]["akred_inline_ms"])
+        self.assertTrue(res["checks"]["akred_inline_detected"])
         hls = res.get("highlights") or []
         inline_hl = next((h for h in hls if h["category"] == "akred_inline"), None)
         self.assertIsNotNone(inline_hl, hls)
         self.assertEqual(inline_hl["page"], 0)
-        self.assertEqual(inline_hl["severity"], "WARN")
-        self.assertIn("Akred Inline", inline_hl["label"])
+        self.assertEqual(inline_hl["severity"], "MS")
+        self.assertEqual(inline_hl["label"], "MS Akred Inline")
         self.assertIn("TERAKREDITASI", inline_hl["text"].upper())
         self.assertFalse(
             any(h["category"] == "page_banner" and h["severity"] == "TMS" and "4a" in h["label"].lower() for h in hls),
             hls,
         )
+        self.assertNotIn(1, res.get("highlight_alert_pages") or [])
+
+    def test_weak_pddikti_inline_clue_highlights_yellow_warn_4a(self):
+        lines = [
+            "UNIVERSITAS NUSANTARA",
+            "TRANSKRIP AKADEMIK",
+            "Nama : BUDI SANTOSO",
+            "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+            "Program Studi : Ilmu Hukum",
+            "NO MATAKULIAH SKS NILAI",
+            "1 Hukum Pidana 4 A",
+            "IPK : 3.55",
+            "Cek keaslian ijazah di laman PDDIKTI",
+        ]
+        pdf_bytes = _make_pdf([{"lines": lines, "color_stamp": True}])
+        ref = {
+            "nama": "BUDI SANTOSO",
+            "tgl_lahir": "1999-10-19",
+            "ipk": "3.55",
+            "prodi": "S-1 Ilmu Hukum",
+            "tahun_lulus": "2023",
+        }
+        res = inspector.analyze_bytes(pdf_bytes, "s1_weak_pddikti_hl.pdf", "transkrip", "Umum", 8, ref)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["checks"]["akred_inline_detected"])
+        self.assertFalse(res["checks"]["akred_inline_ms"])
+        hls = res.get("highlights") or []
+        inline_hl = next((h for h in hls if h["category"] == "akred_inline"), None)
+        self.assertIsNotNone(inline_hl, hls)
+        self.assertEqual(inline_hl["severity"], "WARN")
+        self.assertEqual(inline_hl["label"], "CEK Akred Inline (4a)")
         self.assertIn(1, res.get("highlight_alert_pages") or [])
 
     def test_cumlaude_transkrip_with_inline_terakreditasi_has_no_4a_inline_highlight(self):

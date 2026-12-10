@@ -107,8 +107,8 @@ _PRODI_STOP_LINE_RE = re.compile(
 )
 
 _GRAD_LABEL_RE = re.compile(
-    r"(?:t(?:g[l!1i]|anggal)\.?\s*(?:lulus|kelulusan|yudisium)|lulus\s+tanggal|dinyatakan\s+lulus|"
-    r"date\s+of\s+graduation|yudisium)\b",
+    r"(?:t(?:g[l!1i]|anggal)\.?\s*(?:lulus|kelulusan|yudisium)|lulus(?:\s+pada)?\s+tanggal|dinyatakan\s+lulus|"
+    r"date\s+of\s+graduation|graduated\s+(?:on|date)|yudisium)\b",
     re.IGNORECASE,
 )
 
@@ -135,20 +135,29 @@ _AKRED_STANDALONE_DOC_RE = re.compile(
     r"(?:profil\s+(?:perguruan\s+tinggi|program\s+studi)|riwayat\s+akreditasi|data\s+akreditasi)[\s\S]{0,400}(?:pddikti|pangkalan\s+data\s+pendidikan\s+tinggi)",
     re.IGNORECASE,
 )
-# Inline accreditation clues printed directly inside a transcript page (e.g. "Terakreditasi B", "Akreditas BANPT").
-# Per 10 Dec 2026 field policy update, these are NOT absolute TMS 4a and must be manually reviewed (WARN 4a).
-_INLINE_AKRED_STRONG_RE = re.compile(
+# Anti-negation guard: phrases like "Tidak/Belum/Bukan/Non-Terakreditasi" must NEVER pass as inline MS or WARN.
+_INLINE_AKRED_NEGATION_RE = re.compile(
+    r"\b(?:tidak|belum|bukan|non[\s\-]*)\s*(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\b",
+    re.IGNORECASE,
+)
+# Explicit inline accreditation statements printed directly inside a transcript page (strong -> MS).
+_INLINE_AKRED_MS_STRONG_RE = re.compile(
     r"\bter[\s\-]*akred[il1]tas[il1]?\b|"
     r"\baccredited\b|"
     r"\baccreditation\s*(?:status|grade|rank|by|:)|"
-    r"\bban[\s\-]*pt\b|badan\s+akred[il1]tas[il1]\s+nasional|"
-    r"\blam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b|"
-    r"lembaga\s+akred[il1]tas[il1]\s+mandiri|"
-    r"\bpddikti\b|pangkalan\s+data\s+pendidikan\s+tinggi|bianglala|"
     r"\bakred[il1]tas[il1]?\s+(?:institusi|perguruan\s+tinggi|program\s+studi|prodi|ban[\s\-]*pt|lam[\s\-]*\w+)\b|"
     r"\b(?:status|peringkat|sk|no\.?|nomor|keputusan|sertifikat|surat\s+keterangan)\s+akred[il1]tas[il1]?\b|"
     r"\bakred[il1]tas[il1]?\s*[:=\-–—]\s*(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])\b|\d|sk\b|no\.?|nomor\b|peringkat\b|status\b|sertifikat\b|ban|lam)|"
-    r"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*\(\s*(?:unggul|baik(?:\s+sekali)?|[abc])\s*\)",
+    r"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*\(\s*(?:unggul|baik(?:\s+sekali)?|[abc])\s*\)|"
+    r"\b(?:sk|keputusan|no\.?|nomor)[^\n]{0,40}(?:ban[\s\-]*pt|lam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi))\b",
+    re.IGNORECASE,
+)
+# Standalone agency/portal clues without explicit accreditation/SK/grade context (weak -> WARN 4a).
+_INLINE_AKRED_WEAK_CLUE_RE = re.compile(
+    r"\bban[\s\-]*pt\b|badan\s+akred[il1]tas[il1]\s+nasional|"
+    r"\blam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b|"
+    r"lembaga\s+akred[il1]tas[il1]\s+mandiri|"
+    r"\bpddikti\b|pangkalan\s+data\s+pendidikan\s+tinggi|bianglala",
     re.IGNORECASE,
 )
 _INLINE_AKRED_GRADE_LINE_RE = re.compile(
@@ -158,9 +167,53 @@ _INLINE_AKRED_GRADE_LINE_RE = re.compile(
 _INLINE_AKRED_LABEL_END_RE = re.compile(r"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*$", re.IGNORECASE)
 _INLINE_COURSE_ROW_PREFIX_RE = re.compile(r"^\s*\d{1,3}\s*[.)]?\s+")
 
+_S1_JENJANG_STRONG_RE = re.compile(
+    r"\bs[\-\s]?1\b|\bstrata[\s\-]*(?:1|satu|i)\b|"
+    r"\bprogram\s+sarjana\b(?!\s+terapan)|"
+    r"\bjenjang\s*[:\-]?\s*sarjana\b(?!\s+terapan)",
+    re.IGNORECASE,
+)
+_NON_S1_JENJANG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\b(?:diploma\s*(?:iv|4)|d[\-\s]+(?:iv|4)|sarjana\s+terapan)\b|\bs\.\s*tr\.",
+            re.IGNORECASE,
+        ),
+        "D-IV",
+    ),
+    (
+        re.compile(
+            r"\b(?:diploma\s*(?:iii|3)|d[\-\s]+(?:iii|3)|ahli\s+madya)\b|\ba\.\s*md\.",
+            re.IGNORECASE,
+        ),
+        "D-III",
+    ),
+    (
+        re.compile(
+            r"\b(?:magister|s[\-\s]?2|strata[\s\-]*(?:2|dua|ii))\b",
+            re.IGNORECASE,
+        ),
+        "S-2",
+    ),
+)
 
-def detect_inline_accreditation(text: str) -> tuple[bool, str]:
-    """Detect inline accreditation statements printed inside a transcript page without matching course rows."""
+
+def detect_non_s1_jenjang(text: str) -> str:
+    """Detect explicit non-S1 degree levels (D-IV/D-III/S-2) on transcripts lacking S-1 markers."""
+    src = text or ""
+    if not src.strip() or _S1_JENJANG_STRONG_RE.search(src):
+        return ""
+    for pat, label in _NON_S1_JENJANG_PATTERNS:
+        if pat.search(src):
+            return label
+    return ""
+
+
+def detect_inline_accreditation_strength(text: str) -> tuple[bool, bool, str]:
+    """Detect inline accreditation inside a transcript page, separating strong MS statements from weak clues.
+
+    Returns `(is_strong_ms, is_any_detected, snippet)` while enforcing anti-negation and course-row guards.
+    """
     unwrapped = re.sub(
         r"(\bter)-\s*\n\s*(akred[il1]tas[il1]?\b)",
         r"\1\2",
@@ -170,17 +223,40 @@ def detect_inline_accreditation(text: str) -> tuple[bool, str]:
     lines = [re.sub(r"\s+", " ", raw).strip() for raw in unwrapped.splitlines()]
     lines = [ln for ln in lines if ln]
 
+    weak_snippet = ""
     for idx, line in enumerate(lines):
-        if _INLINE_AKRED_STRONG_RE.search(line):
-            return True, line[:120]
+        if _INLINE_AKRED_NEGATION_RE.search(line):
+            continue
+        if (
+            idx + 1 < len(lines)
+            and re.search(r"[:=\-–—]\s*$", line)
+            and _INLINE_AKRED_NEGATION_RE.search(f"{line} {lines[idx + 1]}")
+        ):
+            continue
         is_course_row = bool(_INLINE_COURSE_ROW_PREFIX_RE.match(line))
+        if _INLINE_AKRED_MS_STRONG_RE.search(line):
+            return True, True, line[:120]
         if not is_course_row and _INLINE_AKRED_GRADE_LINE_RE.search(line):
-            return True, line[:120]
+            return True, True, line[:120]
         if not is_course_row and idx + 1 < len(lines) and _INLINE_AKRED_LABEL_END_RE.search(line):
             joined = f"{line} {lines[idx + 1]}"
-            if _INLINE_AKRED_STRONG_RE.search(joined) or _INLINE_AKRED_GRADE_LINE_RE.search(joined):
-                return True, joined[:120]
-    return False, ""
+            if _INLINE_AKRED_NEGATION_RE.search(joined):
+                continue
+            if _INLINE_AKRED_MS_STRONG_RE.search(joined) or _INLINE_AKRED_GRADE_LINE_RE.search(joined):
+                return True, True, joined[:120]
+            if not weak_snippet and _INLINE_AKRED_WEAK_CLUE_RE.search(joined):
+                weak_snippet = joined[:120]
+        if not weak_snippet and _INLINE_AKRED_WEAK_CLUE_RE.search(line):
+            weak_snippet = line[:120]
+    if weak_snippet:
+        return False, True, weak_snippet
+    return False, False, ""
+
+
+def detect_inline_accreditation(text: str) -> tuple[bool, str]:
+    """Detect inline accreditation statements or weak clues inside a transcript page (honors anti-negation)."""
+    _, any_detected, snippet = detect_inline_accreditation_strength(text)
+    return any_detected, snippet
 _TRANSKRIP_PAGE_STRONG_RE = re.compile(
     r"tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:[nmh][il1]l[a4][il1]?|[a4]k[a4]dem[il1][ks]|hasil\s+studi)|"
     r"d[a4]f?t[a4]r\s+(?:[nmh][il1]l[a4][il1]?|prestasi\s+akademik)|academic\s+transcript|official\s+transcript|"
@@ -581,6 +657,23 @@ def classify_transkrip_pages(page_texts: list[str]) -> dict[str, list[int]]:
     }
 
 
+def _extract_expiry_line_range(line: str, *, require_expiry_kw: bool = True) -> list[tuple[str, str]]:
+    """Extract a 5-year (or SK-year..expiry) range from a single Bianglala/expiry row."""
+    dates = [d for d in (_match_to_iso(dm) for dm in _DATE_TOKEN_RE.finditer(line or "")) if d]
+    if len(dates) != 1:
+        return []
+    if require_expiry_kw and not _EXPIRY_LINE_RE.search(line or ""):
+        return []
+    if not require_expiry_kw and not re.search(r"sk|ban[\s\-]*pt|unggul|baik|\b[abc]\b", line or "", re.IGNORECASE):
+        return []
+    exp = dates[0]
+    exp_y = int(exp[:4])
+    yrs = [int(y) for y in re.findall(r"\b(20\d{2}|199\d)\b", line or "") if int(y) < exp_y]
+    sk_yrs = [y for y in yrs if 2 <= (exp_y - y) <= 6]
+    start = f"{min(sk_yrs):04d}-01-01" if sk_yrs else _shift_iso_years(exp, -5)
+    return [(start, exp)] if start <= exp else [(exp, start)]
+
+
 def _extract_ranges_from_text(text: str) -> list[tuple[str, str]]:
     """Extract (start_iso, end_iso) validity ranges from accreditation text."""
     ranges: list[tuple[str, str]] = []
@@ -609,33 +702,18 @@ def _extract_ranges_from_text(text: str) -> list[tuple[str, str]]:
     # Bianglala table / expiry-only fallback per line
     if not ranges:
         for line in (text or "").splitlines():
-            dates = [_match_to_iso(dm) for dm in _DATE_TOKEN_RE.finditer(line)]
-            dates = [d for d in dates if d]
+            dates = [d for d in (_match_to_iso(dm) for dm in _DATE_TOKEN_RE.finditer(line)) if d]
             if len(dates) >= 2:
                 _add(dates[0], dates[-1])
             elif len(dates) == 1 and _EXPIRY_LINE_RE.search(line):
-                exp = dates[0]
-                # Look for an explicit SK year (e.g. 2020) 3-6 years before expiry
-                yrs = [int(y) for y in re.findall(r"\b(20\d{2}|199\d)\b", line) if int(y) < int(exp[:4])]
-                exp_y = int(exp[:4])
-                sk_yrs = [y for y in yrs if 2 <= (exp_y - y) <= 6]
-                start = f"{min(sk_yrs):04d}-01-01" if sk_yrs else _shift_iso_years(exp, -5)
-                _add(start, exp)
+                for s, e in _extract_expiry_line_range(line, require_expiry_kw=True):
+                    _add(s, e)
 
     # Also support multi-line Bianglala rows where "Tanggal Kedaluwarsa" is header & rows below contain YYYY-MM-DD
     if not ranges and _EXPIRY_LINE_RE.search(text or ""):
         for line in (text or "").splitlines():
-            if not re.search(r"sk|ban[\s\-]*pt|unggul|baik|\b[abc]\b", line, re.IGNORECASE):
-                continue
-            dates = [_match_to_iso(dm) for dm in _DATE_TOKEN_RE.finditer(line)]
-            dates = [d for d in dates if d]
-            if len(dates) == 1:
-                exp = dates[0]
-                exp_y = int(exp[:4])
-                yrs = [int(y) for y in re.findall(r"\b(20\d{2}|199\d)\b", line) if int(y) < exp_y]
-                sk_yrs = [y for y in yrs if 2 <= (exp_y - y) <= 6]
-                start = f"{min(sk_yrs):04d}-01-01" if sk_yrs else _shift_iso_years(exp, -5)
-                _add(start, exp)
+            for s, e in _extract_expiry_line_range(line, require_expiry_kw=False):
+                _add(s, e)
 
     return sorted(ranges)
 
@@ -1043,6 +1121,163 @@ def _extract_akred_sources(txt: str) -> list[str]:
     return sources
 
 
+_PRODI_ROW_BOILERPLATE_RE = re.compile(
+    r"\b(?:s|d|sd|sampai|dengan|berlaku|sejak|hingga|tanggal|tgl|kedaluwarsa|kadaluarsa|masa|"
+    r"no|nomor|sk|keputusan|ban|pt|lam|ptkes|ptip|ptb|dik|emba|infokom|sama|sppak|"
+    r"akreditasi|terakreditasi|peringkat|status|unggul|baik|sekali|a|b|c|strata|"
+    r"s1|s2|s3|d3|d4|iii|iv|sarjana|program|studi|prodi|tahun|valid|until|to|by|of|"
+    r"januari|februari|pebruari|maret|april|mei|juni|juli|agustus|agt|agu|"
+    r"september|sep|sept|oktober|okt|november|nopember|nop|desember|des|"
+    r"january|february|march|may|june|july|august|october|december|jan|feb|mar|apr|jun|jul|aug|oct|dec)\b",
+    re.IGNORECASE,
+)
+_ROW_NON_S1_STRATA_RE = re.compile(
+    r"\b(?:d[\-\s]*(?:iii|iv|3|4)|diploma\s*(?:iii|iv|3|4)|ahli\s+madya|sarjana\s+terapan|"
+    r"s[\-\s]*[23]|magister|doktor|strata[\s\-]*(?:2|3|dua|tiga|ii|iii))\b",
+    re.IGNORECASE,
+)
+_ROW_S1_STRATA_RE = re.compile(
+    r"\bs[\-\s]?1\b|\bstrata[\s\-]*(?:1|satu|i)\b|\bsarjana\b(?!\s+terapan)",
+    re.IGNORECASE,
+)
+
+
+def _extract_line_ranges(line: str, page_has_expiry_header: bool) -> list[tuple[str, str]]:
+    ranges = _extract_ranges_from_text(line)
+    if not ranges and page_has_expiry_header:
+        ranges = _extract_expiry_line_range(line, require_expiry_kw=False)
+    return ranges
+
+
+def _prodi_alt_cores(ref_prodi: str) -> list[str]:
+    ref_core = _norm_prodi_core(ref_prodi)
+    if not ref_core:
+        return []
+    alt_cores = [ref_core]
+    if ref_core == "ILMU HUKUM":
+        alt_cores.append("HUKUM")
+    elif ref_core == "HUKUM":
+        alt_cores.append("ILMU HUKUM")
+    return alt_cores
+
+
+def _line_matches_prodi(line: str, ref_prodi: str) -> bool:
+    ref_clean = (ref_prodi or "").strip()
+    if not ref_clean or not (line or "").strip():
+        return False
+    if "|" in line:
+        for cell in line.split("|"):
+            c = cell.strip()
+            if c and (prodi_matches(c, ref_clean) or _is_hukum_synonym(c, ref_clean)):
+                return True
+    alt_cores = _prodi_alt_cores(ref_clean)
+    if not alt_cores:
+        return False
+    line_norm = _norm_prodi_core(line)
+    for ac in alt_cores:
+        pat = re.escape(ac)
+        if not ac.startswith("ILMU "):
+            pat = rf"(?<!\bILMU\s){pat}"
+        if ac == "HUKUM":
+            pat = rf"(?<!\bFAKULTAS\s){pat}(?!\s+(?:EKONOMI|SYARIAH|BISNIS|TATA|PIDANA|PERDATA|INTERNASIONAL|KELUARGA|ISLAM|AGRARIA|ADMINISTRASI)\b)"
+        if re.search(rf"\b{pat}\b", line_norm):
+            return True
+    return False
+
+
+def _adj_line_is_other_prodi_row(adj_line: str, ref_prodi: str) -> bool:
+    if not (adj_line or "").strip():
+        return False
+    if ref_prodi and _line_matches_prodi(adj_line, ref_prodi):
+        return False
+    stripped = _DATE_TOKEN_RE.sub(" ", adj_line)
+    stripped = re.sub(r"\S+/(?:sk|ban[\s\-]*pt|lam[\s\-]*\w+)/\S*", " ", stripped, flags=re.IGNORECASE)
+    stripped = _PRODI_ROW_BOILERPLATE_RE.sub(" ", stripped)
+    return any(True for _ in re.finditer(r"[A-Za-z]{3,}", stripped))
+
+
+def _extract_row_scoped_prodi_ranges(
+    lines: list[str],
+    *,
+    page_has_expiry_header: bool,
+    page_cand: str,
+    rows_with_ranges_count: int,
+    raw_ranges: list[tuple[str, str]],
+    ref_prodi: str,
+    ref_pt: str,
+) -> tuple[list[tuple[str, str]], bool]:
+    """Isolate validity ranges to the applicant's Prodi row on multi-row Bianglala/PDDIKTI pages."""
+    ref_p_clean = (ref_prodi or "").strip()
+    if not ref_p_clean:
+        if page_cand and rows_with_ranges_count <= 1:
+            return raw_ranges, False
+        other_rows = sum(
+            1 for ln in lines if _extract_line_ranges(ln, page_has_expiry_header) and _adj_line_is_other_prodi_row(ln, "")
+        )
+        if not page_cand or other_rows >= 2:
+            return [], True
+        return raw_ranges, False
+
+    matched_entries: list[tuple[int, str, list[tuple[str, str]]]] = []
+    for idx, line in enumerate(lines):
+        if not _line_matches_prodi(line, ref_p_clean):
+            continue
+        row_ranges = _extract_line_ranges(line, page_has_expiry_header)
+        if not row_ranges and idx + 1 < len(lines) and not _adj_line_is_other_prodi_row(lines[idx + 1], ref_p_clean):
+            row_ranges = _extract_ranges_from_text(f"{line}\n{lines[idx + 1]}") or _extract_line_ranges(
+                lines[idx + 1], page_has_expiry_header
+            )
+        if not row_ranges and idx - 1 >= 0 and not _adj_line_is_other_prodi_row(lines[idx - 1], ref_p_clean):
+            row_ranges = _extract_ranges_from_text(f"{lines[idx - 1]}\n{line}") or _extract_line_ranges(
+                lines[idx - 1], page_has_expiry_header
+            )
+        if row_ranges:
+            matched_entries.append((idx, line, row_ranges))
+
+    if not matched_entries:
+        non_pipe_txt = "\n".join(ln for ln in lines if "|" not in ln)
+        hdr_prodi = extract_prodi_from_transkrip(non_pipe_txt)
+        hdr_matches = bool(hdr_prodi and (prodi_matches(hdr_prodi, ref_p_clean) or _is_hukum_synonym(hdr_prodi, ref_p_clean)))
+        all_rows_clean = all(
+            not _adj_line_is_other_prodi_row(ln, ref_p_clean)
+            for ln in lines
+            if _extract_line_ranges(ln, page_has_expiry_header)
+        )
+        if hdr_matches and all_rows_clean:
+            return raw_ranges, False
+        return [], True
+
+    if not _ROW_NON_S1_STRATA_RE.search(ref_p_clean):
+        matched_entries = [
+            entry
+            for entry in matched_entries
+            if not (_ROW_NON_S1_STRATA_RE.search(entry[1]) and not _ROW_S1_STRATA_RE.search(entry[1]))
+        ]
+        if not matched_entries:
+            return [], True
+
+    if len(matched_entries) >= 2:
+        row_pts = [(entry, _extract_akred_pt_candidates(entry[1])) for entry in matched_entries]
+        distinct_pt_norms = {_norm_pt_core(c) for _, cands in row_pts for c in cands if _norm_pt_core(c)}
+        if len(distinct_pt_norms) >= 2:
+            if ref_pt:
+                pt_filtered = [entry for entry, cands in row_pts if any(pt_matches(c, ref_pt) for c in cands)]
+                if not pt_filtered:
+                    return [], True
+                matched_entries = pt_filtered
+            else:
+                return [], True
+
+    scoped: list[tuple[str, str]] = []
+    seen_scoped: set[tuple[str, str]] = set()
+    for _, _, r_list in matched_entries:
+        for pair in r_list:
+            if pair not in seen_scoped:
+                seen_scoped.add(pair)
+                scoped.append(pair)
+    return scoped, False
+
+
 def analyze_accreditation(
     akred_texts: list[str],
     full_text: str,
@@ -1066,6 +1301,7 @@ def analyze_accreditation(
     akred_sources_found: list[str] = []
     akred_prodi_candidates: list[str] = []
     akred_prodi_page_texts: list[str] = []
+    akred_multi_row_ambiguous = False
 
     ref_pt_clean = (ref_pt or "").strip()
     ref_pt_variants = _pt_core_variants(ref_pt_clean) if ref_pt_clean else []
@@ -1084,14 +1320,15 @@ def analyze_accreditation(
                 akred_sources_found.append(s_lbl)
         p_pt = _page_has_pt_marker(txt)
         p_prodi = _page_has_prodi_marker(txt)
+        page_cand = ""
         if p_pt:
             has_pt = True
         if p_prodi:
             has_prodi = True
             akred_prodi_page_texts.append(txt)
-            cand = _extract_akred_prodi_single(txt)
-            if cand and cand not in akred_prodi_candidates:
-                akred_prodi_candidates.append(cand)
+            page_cand = _extract_akred_prodi_single(txt)
+            if page_cand and page_cand not in akred_prodi_candidates:
+                akred_prodi_candidates.append(page_cand)
 
         # Per-page campus (Perguruan Tinggi) extraction & cross-check
         page_pt_cands = _extract_akred_pt_candidates(txt)
@@ -1113,6 +1350,47 @@ def analyze_accreditation(
                         pt_matched_cand = ref_pt_clean
                 elif page_pt_cands and not pt_mismatch_cand:
                     pt_mismatch_cand = page_pt_cands[0]
+
+        page_has_expiry_header = bool(_EXPIRY_LINE_RE.search(txt))
+        if p_prodi:
+            non_pt_lines = [
+                ln
+                for ln in txt.splitlines()
+                if not (p_pt and (_AKRED_SK_PT_RE.search(ln) or _AKRED_PT_PHRASE_RE.search(ln)))
+            ]
+            page_prodi_raw = _extract_ranges_from_text("\n".join(non_pt_lines))
+            rows_with_ranges = 0
+            for ln in non_pt_lines:
+                lr = _extract_line_ranges(ln, page_has_expiry_header)
+                if lr:
+                    rows_with_ranges += 1
+                    for pair in lr:
+                        if pair not in page_prodi_raw:
+                            page_prodi_raw.append(pair)
+            distinct_prodi_raw = sorted(set(page_prodi_raw))
+            is_multi_row_prodi = len(distinct_prodi_raw) >= 2 and (
+                len(akred_prodi_candidates) != 1 or not page_cand or rows_with_ranges >= 2
+            )
+            if is_multi_row_prodi:
+                scoped_prodi, page_ambig = _extract_row_scoped_prodi_ranges(
+                    non_pt_lines,
+                    page_has_expiry_header=page_has_expiry_header,
+                    page_cand=page_cand,
+                    rows_with_ranges_count=rows_with_ranges,
+                    raw_ranges=distinct_prodi_raw,
+                    ref_prodi=ref_prodi,
+                    ref_pt=ref_pt_clean,
+                )
+                if page_ambig:
+                    akred_multi_row_ambiguous = True
+                elif scoped_prodi:
+                    prodi_ranges.extend(scoped_prodi)
+
+                if p_pt:
+                    for line in txt.splitlines():
+                        if _AKRED_SK_PT_RE.search(line) or _AKRED_PT_PHRASE_RE.search(line):
+                            pt_ranges.extend(_extract_line_ranges(line, page_has_expiry_header))
+                continue
 
         if p_pt and p_prodi:
             # Combined page (e.g. Bianglala screenshot showing both PT and Prodi rows)
@@ -1154,8 +1432,9 @@ def analyze_accreditation(
     ref_p_clean = (ref_prodi or "").strip()
     akred_prodi_checked = bool(ref_p_clean and akred_prodi_page_texts)
     if akred_prodi_checked:
-        ref_core = _norm_prodi_core(ref_p_clean)
-        # First check if any single-prodi candidate matches
+        alt_cores = _prodi_alt_cores(ref_p_clean)
+        joined_norm = _norm_prodi_core("\n".join(akred_prodi_page_texts))
+        joined_hit = any(ac and re.search(rf"\b{re.escape(ac)}\b", joined_norm) for ac in alt_cores)
         if akred_prodi_candidates:
             matched_cand = next(
                 (c for c in akred_prodi_candidates if prodi_matches(c, ref_p_clean) or _is_hukum_synonym(c, ref_p_clean)),
@@ -1164,29 +1443,14 @@ def analyze_accreditation(
             if matched_cand:
                 akred_prodi_found = matched_cand
                 akred_prodi_matches_ref = True
-            else:
-                # Double-check whether ref_prodi appears directly inside any accreditation prodi page (e.g. combined cert)
-                joined_norm = _norm_prodi_core("\n".join(akred_prodi_page_texts))
-                alt_cores = [ref_core]
-                if ref_core == "ILMU HUKUM":
-                    alt_cores.append("HUKUM")
-                elif ref_core == "HUKUM":
-                    alt_cores.append("ILMU HUKUM")
-                if any(ac and re.search(rf"\b{re.escape(ac)}\b", joined_norm) for ac in alt_cores):
-                    akred_prodi_matches_ref = True
-                else:
-                    akred_prodi_matches_ref = False
-        else:
-            # Multi-row Bianglala table or unlabeled page: mark True if ref_prodi appears in table, else None (unverified)
-            joined_norm = _norm_prodi_core("\n".join(akred_prodi_page_texts))
-            alt_cores = [ref_core]
-            if ref_core == "ILMU HUKUM":
-                alt_cores.append("HUKUM")
-            elif ref_core == "HUKUM":
-                alt_cores.append("ILMU HUKUM")
-            if any(ac and re.search(rf"\b{re.escape(ac)}\b", joined_norm) for ac in alt_cores):
+            elif joined_hit:
                 akred_prodi_found = ref_p_clean
                 akred_prodi_matches_ref = True
+            else:
+                akred_prodi_matches_ref = False
+        elif joined_hit:
+            akred_prodi_found = ref_p_clean
+            akred_prodi_matches_ref = True
 
     grad_iso = (tgl_lulus or "").strip()
     if grad_iso and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", grad_iso):
@@ -1255,6 +1519,8 @@ def analyze_accreditation(
         "prodi_validity": prodi_validity,
         "ranges": [list(r) for r in all_ranges],
         "grad_used": grad_iso or (str(grad_year) if grad_year else ""),
+        "akred_grad_exact": bool(grad_iso),
+        "akred_multi_row_ambiguous": akred_multi_row_ambiguous,
         "akred_pt_found": akred_pt_found,
         "akred_pt_matches_ref": akred_pt_matches_ref,
         "akred_pt_checked": akred_pt_checked,
@@ -1374,6 +1640,19 @@ def evaluate_s1_transkrip_document(
     transkrip_tte = False
     cap_basah_exempt_pt = ""
     ptln_info: dict[str, bool] = {"is_ptln": False, "has_penyetaraan": False}
+    non_s1_jenjang_found = ""
+    any_page_blurry = any(
+        bool((p.get("quality") or {}).get("is_blurry"))
+        for p in (pages_info or [])
+    ) or bool(quality_summary.get("all_blurry"))
+    ak_idx_set = set(ak_idxs)
+    has_sparse_extra_page = bool(
+        page_count >= 2
+        and any(
+            i not in ak_idx_set and len(re.sub(r"\s+", "", p_texts[i] or "")) < 40
+            for i in range(len(p_texts))
+        )
+    )
 
     if transkrip_missing:
         akred_only_lbl = ", ".join(str(i + 1) for i in ak_idxs)
@@ -1629,7 +1908,7 @@ def evaluate_s1_transkrip_document(
                     "tms_id": "3g",
                 })
 
-        # 5. Foreign University (PTLN) guard
+        # 5. Foreign University (PTLN) & Non-S1 degree guards
         ptln_info = detect_ptln_indication(full_text)
         if ptln_info["is_ptln"]:
             if ptln_info["has_penyetaraan"]:
@@ -1647,6 +1926,18 @@ def evaluate_s1_transkrip_document(
                     "tms_id": "3q",
                 })
 
+        non_s1_jenjang_found = detect_non_s1_jenjang(tr_text)
+        if non_s1_jenjang_found:
+            findings.append({
+                "severity": "WARN",
+                "title": f"Terdeteksi Jenjang Non-S-1 ({non_s1_jenjang_found}) pada Transkrip",
+                "detail": (
+                    f"Terbaca penanda jenjang {non_s1_jenjang_found} pada halaman Transkrip tanpa penanda S-1. "
+                    "Pastikan pelamar benar lulusan S-1 sesuai kualifikasi jabatan (TMS 3m jika bukan S-1)."
+                ),
+                "tms_id": "3m",
+            })
+
     # 6. Graduation date & Accreditation check (Formasi Umum / Disabilitas / OAP vs Cum Laude)
     grad_date_found = extract_graduation_date_from_transkrip(tr_text)
     eff_tgl_lulus = grad_date_found or (ref.get("tgl_lulus") or "").strip()
@@ -1662,8 +1953,10 @@ def evaluate_s1_transkrip_document(
         ref_pt=ref_pt,
     )
 
-    akred_inline_detected, akred_inline_text = (
-        (False, "") if (transkrip_missing or formasi == "Cum Laude") else detect_inline_accreditation(tr_text)
+    akred_inline_ms, akred_inline_detected, akred_inline_text = (
+        (False, False, "")
+        if (transkrip_missing or formasi == "Cum Laude")
+        else detect_inline_accreditation_strength(tr_text)
     )
 
     if formasi == "Cum Laude" and not transkrip_missing:
@@ -1680,7 +1973,21 @@ def evaluate_s1_transkrip_document(
         ak_warn_4c = "" if transkrip_missing else "4c"
         ak_warn_4d = "" if transkrip_missing else "4d"
         if not akred_info["has_akred_doc"]:
-            if akred_inline_detected:
+            inline_ms_allowed = bool(
+                akred_inline_ms and not (page_count >= 2 and (any_page_blurry or has_sparse_extra_page))
+            )
+            if inline_ms_allowed:
+                snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
+                findings.append({
+                    "severity": "MS",
+                    "title": "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)",
+                    "detail": (
+                        f"Terbaca keterangan terakreditasi eksplisit pada halaman Transkrip{snippet_note} "
+                        f"(PDF {page_count} hal)."
+                    ),
+                    "tms_id": "",
+                })
+            elif akred_inline_detected:
                 snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
                 findings.append({
                     "severity": "WARN",
@@ -1873,14 +2180,21 @@ def evaluate_s1_transkrip_document(
         "prodi_matches_ref": prodi_matches_ref,
         "grad_date_found": grad_date_found,
         "is_ptln": ptln_info["is_ptln"],
+        "non_s1_jenjang_found": non_s1_jenjang_found,
+        "any_page_blurry": any_page_blurry,
+        "has_sparse_extra_page": has_sparse_extra_page,
         "akred_present": akred_info["has_akred_doc"],
         "akred_inline_detected": akred_inline_detected,
+        "akred_inline_ms": akred_inline_ms,
         "akred_inline_text": akred_inline_text,
         "akred_pt_ok": akred_info["has_pt"],
         "akred_prodi_ok": akred_info["has_prodi"],
         "akred_any_ok": bool(akred_info["has_pt"] or akred_info["has_prodi"]),
         "akred_source_ok": akred_info["source_ok"],
         "akred_validity": akred_info["validity_status"],
+        "akred_grad_used": akred_info.get("grad_used", ""),
+        "akred_grad_exact": bool(akred_info.get("akred_grad_exact")),
+        "akred_multi_row_ambiguous": bool(akred_info.get("akred_multi_row_ambiguous")),
         "akred_pt_validity": akred_info.get("pt_validity"),
         "akred_prodi_validity": akred_info.get("prodi_validity"),
         "akred_ranges": akred_info["ranges"],

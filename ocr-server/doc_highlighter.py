@@ -12,7 +12,7 @@ from typing import Any
 import pymupdf
 
 from ocr_layout import clip_row_y_to_x_span, entries_to_rows
-from s1_transkrip import detect_inline_accreditation
+from s1_transkrip import detect_inline_accreditation, detect_inline_accreditation_strength
 
 # RGB tuples in [0.0 .. 1.0] for PyMuPDF shapes
 _SEVERITY_STYLES: dict[str, dict[str, Any]] = {
@@ -874,20 +874,31 @@ def build_document_highlights(
                 _add(tr_pages[0], [0.05, 0.015, 0.95, 0.05], "TMS", "page_banner", "TRANSKRIP B&W (3d)", f_bw["title"])
 
             f_4a_tms = next((f for f in f_list if f.get("tms_id") == "4a" and f.get("severity") == "TMS"), None)
+            has_4a_any = any(f.get("tms_id") == "4a" for f in f_list)
             if f_4a_tms:
                 _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "TMS", "page_banner", "NO AKREDITASI (4a)", f_4a_tms["title"])
-            elif (
-                chk.get("akred_inline_detected")
-                and not ak_pages
-                and formasi != "Cum Laude"
-                and any(f.get("tms_id") == "4a" for f in f_list)
+            elif not ak_pages and formasi != "Cum Laude" and (
+                (chk.get("akred_inline_ms") and not has_4a_any)
+                or (chk.get("akred_inline_detected") and has_4a_any)
             ):
+                is_ms_inline = bool(chk.get("akred_inline_ms") and not has_4a_any)
+                hl_sev = "MS" if is_ms_inline else "WARN"
+                hl_lbl = "MS Akred Inline" if is_ms_inline else "CEK Akred Inline (4a)"
+                prefer_strong = bool(chk.get("akred_inline_ms"))
+                match_fns = (
+                    (lambda t: detect_inline_accreditation_strength(t)[0], lambda t: detect_inline_accreditation(t)[0])
+                    if prefer_strong
+                    else (lambda t: detect_inline_accreditation(t)[0],)
+                )
                 inline_marked = False
-                for p_idx in tr_pages:
-                    for r in page_rows.get(p_idx) or []:
-                        if detect_inline_accreditation(r["text"])[0]:
-                            _add(p_idx, r["bbox_norm"], "WARN", "akred_inline", "CEK Akred Inline (4a)", r["text"])
-                            inline_marked = True
+                for match_fn in match_fns:
+                    for p_idx in tr_pages:
+                        for r in page_rows.get(p_idx) or []:
+                            if match_fn(r["text"]):
+                                _add(p_idx, r["bbox_norm"], hl_sev, "akred_inline", hl_lbl, r["text"])
+                                inline_marked = True
+                                break
+                        if inline_marked:
                             break
                     if inline_marked:
                         break
@@ -895,9 +906,9 @@ def build_document_highlights(
                     _add(
                         tr_pages[0],
                         [0.05, 0.93, 0.95, 0.98],
-                        "WARN",
+                        hl_sev,
                         "akred_inline",
-                        "CEK Akred Inline (4a)",
+                        hl_lbl,
                         chk.get("akred_inline_text") or "Keterangan akreditasi pada transkrip",
                     )
 

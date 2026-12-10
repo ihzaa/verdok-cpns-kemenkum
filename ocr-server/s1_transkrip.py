@@ -135,9 +135,19 @@ _AKRED_STANDALONE_DOC_RE = re.compile(
     r"(?:profil\s+(?:perguruan\s+tinggi|program\s+studi)|riwayat\s+akreditasi|data\s+akreditasi)[\s\S]{0,400}(?:pddikti|pangkalan\s+data\s+pendidikan\s+tinggi)",
     re.IGNORECASE,
 )
-# Anti-negation guard: phrases like "Tidak/Belum/Bukan/Non-Terakreditasi" must NEVER pass as inline MS or WARN.
+# Anti-negation guard: phrases like "Tidak/Belum/Bukan/Non-Terakreditasi", post-colon negations/dashes,
+# or English "Not Accredited" / "Unaccredited" must NEVER pass as inline MS or WARN.
 _INLINE_AKRED_NEGATION_RE = re.compile(
-    r"\b(?:tidak|belum|bukan|non[\s\-]*)\s*(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\b",
+    r"\b(?:tidak|belum|bukan|non[\s\-]*)\s*(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\b|"
+    r"\b(?:not|non[\s\-]*)?\s*\bunaccredited\b|\bnot\s+accredited\b|"
+    r"\b(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|accreditation(?:\s+status)?)\s*[:=\-–—]+\s*"
+    r"(?:tidak|belum|bukan|non|none|n/?a|kosong)\b|"
+    r"\b(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|accreditation(?:\s+status)?)\s*[:=]\s*[-–—]+\s*(?:$|\()",
+    re.IGNORECASE,
+)
+_INLINE_AKRED_HEADER_ONLY_RE = re.compile(
+    r"\b(?:status|peringkat|hasil|keterangan)?\s*(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|"
+    r"accreditation(?:\s+status)?)(?:\s+(?:institusi|perguruan\s+tinggi|program\s+studi|prodi))?\s*[:=\-–—]?\s*$",
     re.IGNORECASE,
 )
 # Explicit inline accreditation statements printed directly inside a transcript page (strong -> MS).
@@ -229,7 +239,7 @@ def detect_inline_accreditation_strength(text: str) -> tuple[bool, bool, str]:
             continue
         if (
             idx + 1 < len(lines)
-            and re.search(r"[:=\-–—]\s*$", line)
+            and (re.search(r"[:=\-–—]\s*$", line) or _INLINE_AKRED_HEADER_ONLY_RE.search(line))
             and _INLINE_AKRED_NEGATION_RE.search(f"{line} {lines[idx + 1]}")
         ):
             continue
@@ -1123,9 +1133,12 @@ def _extract_akred_sources(txt: str) -> list[str]:
 
 _PRODI_ROW_BOILERPLATE_RE = re.compile(
     r"\b(?:s|d|sd|sampai|dengan|berlaku|sejak|hingga|tanggal|tgl|kedaluwarsa|kadaluarsa|masa|"
-    r"no|nomor|sk|keputusan|ban|pt|lam|ptkes|ptip|ptb|dik|emba|infokom|sama|sppak|"
-    r"akreditasi|terakreditasi|peringkat|status|unggul|baik|sekali|a|b|c|strata|"
-    r"s1|s2|s3|d3|d4|iii|iv|sarjana|program|studi|prodi|tahun|valid|until|to|by|of|"
+    r"no|nomor|sk|keputusan|sertifikat|surat|keterangan|riwayat|periode|hasil|data|profil|"
+    r"aktif|masih|mulai|berakhir|akhir|awal|penetapan|ditetapkan|terbit|tercatat|daftar|beranda|"
+    r"ban|pt|lam|ptkes|ptip|ptb|dik|emba|infokom|sama|sppak|pddikti|bianglala|direktori|pencarian|"
+    r"badan|nasional|lembaga|mandiri|institusi|perguruan|tinggi|akreditasi|terakreditasi|peringkat|"
+    r"predikat|status|unggul|baik|sekali|a|b|c|strata|akred|ppj|aps|apt|"
+    r"s1|s2|s3|d3|d4|iii|iv|sarjana|program|studi|prodi|tahun|bulan|hari|valid|until|to|by|of|"
     r"januari|februari|pebruari|maret|april|mei|juni|juli|agustus|agt|agu|"
     r"september|sep|sept|oktober|okt|november|nopember|nop|desember|des|"
     r"january|february|march|may|june|july|august|october|december|jan|feb|mar|apr|jun|jul|aug|oct|dec)\b",
@@ -1140,6 +1153,14 @@ _ROW_S1_STRATA_RE = re.compile(
     r"\bs[\-\s]?1\b|\bstrata[\s\-]*(?:1|satu|i)\b|\bsarjana\b(?!\s+terapan)",
     re.IGNORECASE,
 )
+_PRODI_NON_PIPE_PREFIX_BLOCKLIST = (
+    "ILMU ", "TEKNIK ", "TEKNOLOGI ", "SISTEM ", "MANAJEMEN ",
+    "PENDIDIKAN ", "KOMPUTERISASI ", "ADMINISTRASI ", "SENI ",
+    "DESAIN ", "REKAYASA ", "TATA ", "BAHASA ", "SASTRA ",
+    "HUKUM ", "EKONOMI ", "KESEHATAN ", "KEPERAWATAN ",
+    "KEBIDANAN ", "FARMASI ",
+)
+_PRODI_PREFIX_BLOCK_TOKENS = frozenset(p.strip() for p in _PRODI_NON_PIPE_PREFIX_BLOCKLIST)
 
 
 def _extract_line_ranges(line: str, page_has_expiry_header: bool) -> list[tuple[str, str]]:
@@ -1168,19 +1189,32 @@ def _line_matches_prodi(line: str, ref_prodi: str) -> bool:
     if "|" in line:
         for cell in line.split("|"):
             c = cell.strip()
-            if c and (prodi_matches(c, ref_clean) or _is_hukum_synonym(c, ref_clean)):
+            if not c or re.match(r"^\s*fakultas\b", c, re.IGNORECASE):
+                continue
+            if prodi_matches(c, ref_clean) or _is_hukum_synonym(c, ref_clean):
                 return True
+        return False
     alt_cores = _prodi_alt_cores(ref_clean)
     if not alt_cores:
         return False
-    line_norm = _norm_prodi_core(line)
+    raw_up = re.sub(r"[^A-Z0-9\s]", " ", line.upper())
+    raw_up = re.sub(r"\s+", " ", raw_up).strip()
+    post_guard = (
+        r"(?=\s*(?:$|\d|S\s*1\b|S\s*2\b|D\s*[34]\b|D\s*III\b|D\s*IV\b|STRATA\b|SARJANA\b|"
+        r"PROGRAM\b|PADA\b|DI\b|UNIVERSITAS\b|INSTITUT\b|POLITEKNIK\b|SEKOLAH\b|AKADEMI\b|"
+        r"MEMENUHI\b|TERAKREDITASI\b|AKREDITASI\b|PERINGKAT\b|STATUS\b|UNGGUL\b|BAIK\b|"
+        r"NO\b|SK\b|BAN\b|LAM\b|[ABC](?:\s|\d|$)))"
+    )
     for ac in alt_cores:
-        pat = re.escape(ac)
-        if not ac.startswith("ILMU "):
-            pat = rf"(?<!\bILMU\s){pat}"
-        if ac == "HUKUM":
-            pat = rf"(?<!\bFAKULTAS\s){pat}(?!\s+(?:EKONOMI|SYARIAH|BISNIS|TATA|PIDANA|PERDATA|INTERNASIONAL|KELUARGA|ISLAM|AGRARIA|ADMINISTRASI)\b)"
-        if re.search(rf"\b{pat}\b", line_norm):
+        esc = re.escape(ac)
+        allow_prefix = ac.startswith(_PRODI_NON_PIPE_PREFIX_BLOCKLIST)
+        for m in re.finditer(rf"\b{esc}{post_guard}", raw_up):
+            prefix = raw_up[: m.start()].rstrip()
+            prev_tok = prefix.rsplit(None, 1)[-1] if prefix else ""
+            if prev_tok == "FAKULTAS":
+                continue
+            if not allow_prefix and prev_tok in _PRODI_PREFIX_BLOCK_TOKENS:
+                continue
             return True
     return False
 
@@ -1191,7 +1225,8 @@ def _adj_line_is_other_prodi_row(adj_line: str, ref_prodi: str) -> bool:
     if ref_prodi and _line_matches_prodi(adj_line, ref_prodi):
         return False
     stripped = _DATE_TOKEN_RE.sub(" ", adj_line)
-    stripped = re.sub(r"\S+/(?:sk|ban[\s\-]*pt|lam[\s\-]*\w+)/\S*", " ", stripped, flags=re.IGNORECASE)
+    stripped = re.sub(r"\S*\d\S*/\S+", " ", stripped)
+    stripped = re.sub(r"\S+/(?:sk|ban[\s\-]*pt|lam[\s\-]*\w+)\S*", " ", stripped, flags=re.IGNORECASE)
     stripped = _PRODI_ROW_BOILERPLATE_RE.sub(" ", stripped)
     return any(True for _ in re.finditer(r"[A-Za-z]{3,}", stripped))
 
@@ -1208,15 +1243,44 @@ def _extract_row_scoped_prodi_ranges(
 ) -> tuple[list[tuple[str, str]], bool]:
     """Isolate validity ranges to the applicant's Prodi row on multi-row Bianglala/PDDIKTI pages."""
     ref_p_clean = (ref_prodi or "").strip()
+    range_lines = [ln for ln in lines if _extract_line_ranges(ln, page_has_expiry_header)]
+
     if not ref_p_clean:
         if page_cand and rows_with_ranges_count <= 1:
             return raw_ranges, False
-        other_rows = sum(
-            1 for ln in lines if _extract_line_ranges(ln, page_has_expiry_header) and _adj_line_is_other_prodi_row(ln, "")
+        other_rows = sum(1 for ln in range_lines if _adj_line_is_other_prodi_row(ln, ""))
+        non_pipe_txt = "\n".join(ln for ln in lines if "|" not in ln)
+        hdr_prodi = extract_prodi_from_transkrip(non_pipe_txt)
+        if other_rows == 0 and (page_cand or hdr_prodi):
+            return raw_ranges, False
+        return [], True
+
+    # Single-Prodi SK renewal history page (e.g. "Program Studi : Ilmu Hukum" above 2+ pure SK/date rows):
+    # keep all SK rows together so renewal & Jeda Akreditasi work cleanly.
+    all_rows_clean = bool(range_lines) and all(
+        not _adj_line_is_other_prodi_row(ln, ref_p_clean) for ln in range_lines
+    )
+    if all_rows_clean:
+        non_pipe_txt = "\n".join(ln for ln in lines if "|" not in ln)
+        hdr_prodi = extract_prodi_from_transkrip(non_pipe_txt)
+        hdr_matches = bool(
+            hdr_prodi and (prodi_matches(hdr_prodi, ref_p_clean) or _is_hukum_synonym(hdr_prodi, ref_p_clean))
         )
-        if not page_cand or other_rows >= 2:
-            return [], True
-        return raw_ranges, False
+        if not hdr_matches:
+            non_range_lines = [
+                ln for ln in lines if "|" not in ln and not _extract_line_ranges(ln, page_has_expiry_header)
+            ]
+            matched_hdr_lines = [ln for ln in non_range_lines if _line_matches_prodi(ln, ref_p_clean)]
+            other_hdr_lines = [
+                ln
+                for ln in non_range_lines
+                if re.search(r"\bprogram\s+studi\b", ln, re.IGNORECASE)
+                and not _line_matches_prodi(ln, ref_p_clean)
+                and _adj_line_is_other_prodi_row(ln, ref_p_clean)
+            ]
+            hdr_matches = bool(matched_hdr_lines) and not other_hdr_lines
+        if hdr_matches:
+            return raw_ranges, False
 
     matched_entries: list[tuple[int, str, list[tuple[str, str]]]] = []
     for idx, line in enumerate(lines):
@@ -1235,16 +1299,6 @@ def _extract_row_scoped_prodi_ranges(
             matched_entries.append((idx, line, row_ranges))
 
     if not matched_entries:
-        non_pipe_txt = "\n".join(ln for ln in lines if "|" not in ln)
-        hdr_prodi = extract_prodi_from_transkrip(non_pipe_txt)
-        hdr_matches = bool(hdr_prodi and (prodi_matches(hdr_prodi, ref_p_clean) or _is_hukum_synonym(hdr_prodi, ref_p_clean)))
-        all_rows_clean = all(
-            not _adj_line_is_other_prodi_row(ln, ref_p_clean)
-            for ln in lines
-            if _extract_line_ranges(ln, page_has_expiry_header)
-        )
-        if hdr_matches and all_rows_clean:
-            return raw_ranges, False
         return [], True
 
     if not _ROW_NON_S1_STRATA_RE.search(ref_p_clean):
@@ -1368,9 +1422,7 @@ def analyze_accreditation(
                         if pair not in page_prodi_raw:
                             page_prodi_raw.append(pair)
             distinct_prodi_raw = sorted(set(page_prodi_raw))
-            is_multi_row_prodi = len(distinct_prodi_raw) >= 2 and (
-                len(akred_prodi_candidates) != 1 or not page_cand or rows_with_ranges >= 2
-            )
+            is_multi_row_prodi = len(distinct_prodi_raw) >= 2 and (not page_cand or rows_with_ranges >= 2)
             if is_multi_row_prodi:
                 scoped_prodi, page_ambig = _extract_row_scoped_prodi_ranges(
                     non_pt_lines,
@@ -1484,7 +1536,13 @@ def analyze_accreditation(
         statuses.append(pt_validity)
 
     if has_prodi:
-        if prodi_ranges:
+        if akred_multi_row_ambiguous:
+            if prodi_ranges:
+                raw_p_val = _check_ranges_against_grad(prodi_ranges, grad_iso, grad_year)
+                prodi_validity = raw_p_val if raw_p_val in ("expired_or_mismatch", "same_year") else "unverified"
+            else:
+                prodi_validity = "unverified"
+        elif prodi_ranges:
             prodi_validity = _check_ranges_against_grad(prodi_ranges, grad_iso, grad_year)
         elif generic_ranges:
             prodi_validity = _check_ranges_against_grad(generic_ranges, grad_iso, grad_year)

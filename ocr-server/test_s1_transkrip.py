@@ -1451,6 +1451,14 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             "Non-Terakreditasi",
             "Bukan Terakreditasi BAN-PT",
             "Akreditasi :\nBelum Terakreditasi",
+            "Status Akreditasi\n: Belum Terakreditasi",
+            "Status Akreditasi\nBelum Terakreditasi",
+            "Akreditasi Program Studi\n: Tidak Terakreditasi",
+            "Status Akreditasi : Tidak",
+            "Status Akreditasi : Belum",
+            "Status Akreditasi : -",
+            "Status Akreditasi\n: -",
+            "Not Accredited",
         ):
             self.assertEqual(
                 detect_inline_accreditation_strength(f"TRANSKRIP AKADEMIK\n{negated}\nIPK : 3.50"),
@@ -1638,6 +1646,144 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         )
         self.assertTrue(r_ambig["akred_multi_row_ambiguous"])
         self.assertNotEqual(r_ambig["validity_status"], "valid")
+
+        # Critical #1a: Single-Prodi SK renewal history immediately below "Program Studi : Ilmu Hukum" keeps 2nd+ SK rows!
+        single_prodi_history_direct = (
+            "PDDIKTI - Riwayat Akreditasi\n"
+            "Program Studi : Ilmu Hukum\n"
+            "123/SK/BAN-PT/2015 | B | 2015-01-01 s.d. 2020-01-01\n"
+            "456/SK/BAN-PT/2020 | Unggul | 2020-06-01 s.d. 2025-06-01\n"
+        )
+        r_hist_valid = analyze_accreditation(
+            [single_prodi_history_direct],
+            single_prodi_history_direct,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertEqual(r_hist_valid["validity_status"], "valid")
+        self.assertFalse(r_hist_valid["akred_multi_row_ambiguous"])
+        r_hist_jeda = analyze_accreditation(
+            [single_prodi_history_direct],
+            single_prodi_history_direct,
+            2,
+            tgl_lulus="2020-03-15",
+            tahun_lulus="2020",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertEqual(r_hist_jeda["validity_status"], "jeda")
+        self.assertFalse(r_hist_jeda["akred_multi_row_ambiguous"])
+
+        # Critical #1b: Single-Prodi SK history with table header + SK boilerplate words ("Masih Aktif", "Terbit", "Penetapan", etc.)
+        single_prodi_history_boilerplate = (
+            "PDDIKTI - Riwayat Akreditasi Program Studi\n"
+            "Program Studi : Ilmu Hukum\n"
+            "Surat Keterangan | Periode | Status | Mulai | Berakhir\n"
+            "123/SK/BAN-PT/2015 | B | Terbit 2015 | 2015-01-01 s.d. 2020-01-01\n"
+            "456/SK/BAN-PT/2020 | Unggul | Masih Aktif Ditetapkan Penetapan | 2020-01-01 s.d. 2025-01-01\n"
+        )
+        r_hist_bp = analyze_accreditation(
+            [single_prodi_history_boilerplate],
+            single_prodi_history_boilerplate,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertEqual(r_hist_bp["validity_status"], "valid")
+        self.assertFalse(r_hist_bp["akred_multi_row_ambiguous"])
+
+        # Critical #2: Pipe-delimited Bianglala must NOT fall through to substring/Fakultas match!
+        for other_row_prodi, own_prodi, ref_p in (
+            ("Manajemen Informatika", "Manajemen", "S-1 Manajemen"),
+            ("Ilmu Administrasi Publik", "Administrasi Publik", "S-1 Administrasi Publik"),
+            ("Komputerisasi Akuntansi", "Akuntansi", "S-1 Akuntansi"),
+            ("Hukum Kesehatan", "Hukum", "S-1 Hukum"),
+        ):
+            tbl = (
+                "service.banpt.or.id/bianglala/bianglala.php\n"
+                "Direktori Hasil Akreditasi Program Studi\n"
+                f"Universitas Nusantara | {other_row_prodi} | S1 | B | 2020-01-01 s.d. 2025-01-01\n"
+                f"Universitas Nusantara | {own_prodi} | S1 | B | 2015-01-01 s.d. 2020-01-01\n"
+            )
+            r_iso = analyze_accreditation(
+                [tbl], tbl, 2, tgl_lulus="2023-07-15", tahun_lulus="2023", ref_prodi=ref_p, ref_pt="Universitas Nusantara"
+            )
+            self.assertEqual(
+                r_iso["validity_status"],
+                "expired_or_mismatch",
+                f"Leaked valid range from {other_row_prodi!r} into {ref_p!r}: {r_iso}",
+            )
+            self.assertFalse(r_iso["akred_multi_row_ambiguous"])
+
+        # Critical #2b: Fakultas column containing applicant's Prodi words must NOT match wrong row!
+        tbl_fak = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Direktori Hasil Akreditasi Program Studi\n"
+            "Universitas Nusantara | Fakultas Ilmu Hukum | Teknik Mesin | S1 | B | 2020-01-01 s.d. 2025-01-01\n"
+            "Universitas Nusantara | Fakultas Ilmu Hukum | Ilmu Hukum | S1 | B | 2015-01-01 s.d. 2020-01-01\n"
+        )
+        r_fak = analyze_accreditation(
+            [tbl_fak], tbl_fak, 2, tgl_lulus="2023-07-15", tahun_lulus="2023", ref_prodi="S-1 Ilmu Hukum", ref_pt="Universitas Nusantara"
+        )
+        self.assertEqual(r_fak["validity_status"], "expired_or_mismatch", r_fak)
+        self.assertFalse(r_fak["akred_multi_row_ambiguous"])
+
+        # Important #2a: Two separate single-Prodi pages ("Ilmu Hukum" & "Hukum") must not falsely trigger multi-row ambiguity
+        p_ih_1 = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PROGRAM STUDI\n"
+            "Program Studi : Ilmu Hukum\n"
+            "berlaku sejak tanggal 10 Januari 2015 sampai dengan 10 Januari 2020\n"
+        )
+        p_ih_2 = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PROGRAM STUDI\n"
+            "Program Studi : Hukum\n"
+            "berlaku sejak tanggal 10 Januari 2020 sampai dengan 10 Januari 2025\n"
+            "Ditetapkan tanggal 10 Januari 2020 dan berlaku s.d. 10 Januari 2025\n"
+        )
+        r_two_single = analyze_accreditation(
+            [p_ih_1, p_ih_2],
+            f"{p_ih_1}\n{p_ih_2}",
+            3,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertEqual(r_two_single["validity_status"], "valid")
+        self.assertFalse(r_two_single["akred_multi_row_ambiguous"])
+
+        # Important #2b: If ANY Prodi page sets akred_multi_row_ambiguous=True, another page MUST NOT mask it to "valid"
+        p_valid_p1 = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PROGRAM STUDI\n"
+            "Program Studi : Ilmu Hukum\n"
+            "berlaku sejak tanggal 10 Januari 2020 sampai dengan 10 Januari 2025\n"
+        )
+        p_ambig_p2 = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Direktori Hasil Akreditasi Program Studi\n"
+            "Universitas Nusantara | Teknik Mesin | S1 | B | 2020-01-01 s.d. 2025-01-01\n"
+            "Universitas Nusantara | Akuntansi | S1 | B | 2015-01-01 s.d. 2020-01-01\n"
+        )
+        r_mixed_ambig = analyze_accreditation(
+            [p_valid_p1, p_ambig_p2],
+            f"{p_valid_p1}\n{p_ambig_p2}",
+            3,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertTrue(r_mixed_ambig["akred_multi_row_ambiguous"])
+        self.assertNotEqual(r_mixed_ambig["validity_status"], "valid")
+        self.assertEqual(r_mixed_ambig["validity_status"], "unverified")
 
     def test_grad_date_exact_flag_and_extra_labels(self):
         self.assertEqual(extract_graduation_date_from_transkrip("Lulus pada tanggal : 14 Agustus 2023"), "2023-08-14")

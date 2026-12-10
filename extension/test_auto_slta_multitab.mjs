@@ -191,6 +191,8 @@ function buildSidepanelMultiTabHarness({
   const onUpdated = makeEventRegistry();
   const storageState = { ...initialStorage };
   const storageListeners = [];
+  const copiedTexts = [];
+  const sentMessages = [];
 
   class MockDate extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
@@ -207,6 +209,13 @@ function buildSidepanelMultiTabHarness({
     btoa: (str) => Buffer.from(str, "binary").toString("base64"),
     window: {
       RULES_2026: RULES,
+    },
+    navigator: {
+      clipboard: {
+        writeText: async (text) => {
+          copiedTexts.push(String(text));
+        },
+      },
     },
     document: {
       getElementById: (id) => getEl(id),
@@ -277,7 +286,10 @@ function buildSidepanelMultiTabHarness({
             }
           }
         },
-        sendMessage: async (tabId, msg) => (onMessage ? onMessage(msg, tabId) : { ok: true }),
+        sendMessage: async (tabId, msg) => {
+          sentMessages.push({ tabId, msg });
+          return onMessage ? onMessage(msg, tabId) : { ok: true };
+        },
         onActivated,
         onRemoved,
         onUpdated,
@@ -312,6 +324,10 @@ function buildSidepanelMultiTabHarness({
     getEl,
     tabs,
     storageState,
+    sentMessages,
+    copiedTexts,
+    ctx,
+    evalInCtx: (expr) => vm.runInContext(expr, ctx),
     emitTabActivated: (info) => onActivated.emit(info),
     emitTabRemoved: (tabId, info) => onRemoved.emit(tabId, info),
     emitTabUpdated: (tabId, changeInfo, tab) => onUpdated.emit(tabId, changeInfo, tab),
@@ -407,4 +423,306 @@ test("Multi-Tab Standby toggle and count persist to chrome.storage.local and cla
   const hLow = buildSidepanelMultiTabHarness({ initialStorage: { autoSltaMultiTab: true, autoSltaStandbyCount: 0 } });
   await hLow.flush();
   assert.equal(hLow.getEl("inAutoSltaStandbyCount").value, "2");
+});
+
+function collectNodeText(el) {
+  if (!el) return "";
+  const own = el.textContent || el.innerText || "";
+  const childText = (el.children || []).map(collectNodeText).join(" ");
+  return `${own} ${childText}`.replace(/\s+/g, " ").trim();
+}
+
+function findButtons(el, predicate) {
+  const out = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (node.tagName === "BUTTON" && predicate(node)) out.push(node);
+    for (const ch of node.children || []) walk(ch);
+  };
+  walk(el);
+  return out;
+}
+
+function makeApplicantFixtures({ tabBTgl = "2001-02-02" } = {}) {
+  const tabAId = 303;
+  const tabBId = 404;
+  const dataByTab = {
+    [tabAId]: {
+      nik: "1111111111111111",
+      no_register: "REG-1111",
+      nama: "PELAMAR SATU",
+      tempat_lahir_ktp: "JAKARTA",
+      tgl_lahir_ktp: "2000-01-01",
+      tempat_lahir_ijazah: "JAKARTA",
+      tgl_lahir_ijazah: "2000-01-01",
+      jabatan: "PENGADMINISTRASI PERKANTORAN",
+      prodi: "SLTA SEDERAJAT",
+      formasi: "Umum",
+      docs: [
+        { docType: "ktp", kind: "image", mode: "direct", url: "https://sscasn/ktp-a.jpg", label: "e-KTP Tab A" },
+        { docType: "transkrip", kind: "pdf", mode: "modal_button", buttonText: "Transkrip A", label: "Daftar Nilai A" },
+        { docType: "surat_lamaran", kind: "pdf", mode: "modal_button", buttonText: "Lamaran A", label: "Surat Lamaran A" },
+      ],
+    },
+    [tabBId]: {
+      nik: "2222222222222222",
+      no_register: "REG-2222",
+      nama: "PELAMAR DUA",
+      tempat_lahir_ktp: "BANDUNG",
+      tgl_lahir_ktp: tabBTgl,
+      tempat_lahir_ijazah: "BANDUNG",
+      tgl_lahir_ijazah: tabBTgl,
+      jabatan: "PENGADMINISTRASI PERKANTORAN",
+      prodi: "SLTA SEDERAJAT",
+      formasi: "Umum",
+      docs: [
+        { docType: "ktp", kind: "image", mode: "direct", url: "https://sscasn/ktp-b.jpg", label: "e-KTP Tab B" },
+        { docType: "transkrip", kind: "pdf", mode: "modal_button", buttonText: "Transkrip B", label: "Daftar Nilai B" },
+        { docType: "surat_lamaran", kind: "pdf", mode: "modal_button", buttonText: "Lamaran B", label: "Surat Lamaran B" },
+      ],
+    },
+  };
+  return { tabAId, tabBId, dataByTab };
+}
+
+function buildMultiTabScanHarness({ tabBTgl = "2001-02-02", tabBTms = false } = {}) {
+  const { tabAId, tabBId, dataByTab } = makeApplicantFixtures({ tabBTgl });
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs: [
+      {
+        id: tabAId,
+        windowId: 1,
+        active: true,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/detail/1111",
+      },
+      {
+        id: tabBId,
+        windowId: 1,
+        active: false,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/detail/2222",
+      },
+    ],
+    onMessage: async (msg, tabId) => {
+      const p = dataByTab[tabId];
+      if (!p) return { ok: false, error: "unknown tab" };
+      if (msg.type === "EXTRACT_SSCASN_DATA") return { ok: true, data: p };
+      if (msg.type === "EXPAND_KTP_SECTION") {
+        return { ok: true, expanded: true, ktpImgUrl: p.docs[0].url };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") {
+        const marker = Buffer.from(p.nik).toString("base64");
+        return { ok: true, base64: marker, contentType: "image/jpeg", sourceUrl: msg.url };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        const marker = Buffer.from(`${p.nik}:${msg.buttonText}`).toString("base64");
+        return {
+          ok: true,
+          base64: marker,
+          contentType: "application/pdf",
+          sourceUrl: `blob:https://sscasn/${p.nik}/${encodeURIComponent(msg.buttonText)}`,
+        };
+      }
+      if (msg.type === "SET_DOC_VALID") return { ok: true, toggled: true, alreadyValid: false };
+      if (msg.type === "SET_SURAT_LAMARAN_VALID") return { ok: true, toggled: true, alreadyValid: false };
+      if (msg.type === "SELECT_DOC_TMS_REASON") return { ok: true, selected: msg.optionText, alreadySelected: false };
+      if (msg.type === "FILL_TMS_TEXTAREA") return { ok: true };
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.includes("/annotated-pdf/")) {
+        return { ok: true, arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer };
+      }
+      if (!url.endsWith("/analyze")) return { ok: true, json: async () => ({ ok: true }) };
+      const dt = init.body.get("doc_type");
+      const refRaw = init.body.get("reference_json");
+      const ref = refRaw ? JSON.parse(refRaw) : {};
+      const nik = ref.nik || "";
+      const nama = ref.nama || "";
+      const tgl = ref.tgl_lahir || "";
+      const isTabB = nik === "2222222222222222";
+      if (dt === "ktp") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            page_count: 1,
+            identity: { nik, nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            highlights: [{ category: "nik", severity: "MS", label: "OK NIK" }],
+            findings: [{ severity: "MS", title: `e-KTP ${nik} Valid`, tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "transkrip_slta") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip_slta",
+            page_count: 1,
+            annotated_pdf_id: `tok-${nik}-dn`,
+            highlights: [{ category: "judul", severity: "MS", label: "OK", page: 0 }],
+            identity: { nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { title_ok: true, title_matched: "Daftar Nilai", bottom_stamp: true, legalisir_detected: false },
+            findings: [{ severity: "MS", title: `Daftar Nilai ${nik} Lengkap`, tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "surat_lamaran",
+            page_count: 2,
+            annotated_pdf_id: `tok-${nik}-sl`,
+            highlights: [{ category: "tujuan", severity: isTabB && tabBTms ? "TMS" : "MS", label: "Tujuan", page: 0 }],
+            identity: { nik, nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: {
+              tujuan_status: isTabB && tabBTms ? "tms" : "ms",
+              pernyataan_points: { count: 11, butir_count: 11, status: "ms" },
+              meterai_status: "ms",
+              ttd_status: "ms",
+            },
+            surat_lamaran_auth: {
+              eligible_auto_valid: !(isTabB && tabBTms),
+              meterai: { confidence: "high" },
+              signature: { confidence: "high", ink_color: "black" },
+            },
+            findings: isTabB && tabBTms
+              ? [{ severity: "TMS", title: "Tujuan Surat Salah Instansi (Tab B)", detail: "Cek tujuan", tms_id: "2g" }]
+              : [{ severity: "MS", title: `Surat Lamaran ${nik} Valid`, tms_id: "" }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  return { h, tabAId, tabBId };
+}
+
+test("runQuickSltaCheck({ tabId, background: true }) scans background tab without mutating active tab UI or globals", async () => {
+  const { h, tabAId, tabBId } = buildMultiTabScanHarness();
+  await h.flush();
+
+  // Foreground scan on active Tab A first so Tab A's UI & globals are populated
+  const resA = await h.ctx.runQuickSltaCheck(null);
+  await h.flush();
+  assert.equal(resA.ok, true);
+  assert.equal(h.getEl("inTglKtp").value, "2000-01-01");
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), "1111111111111111");
+  const tabASltaHtmlSnapshot = collectNodeText(h.getEl("sltaQuickResults"));
+  assert.match(tabASltaHtmlSnapshot, /1111111111111111/);
+
+  // Clear recorded messages before running background scan on Tab B
+  h.sentMessages.length = 0;
+
+  const progressUpdates = [];
+  const resB = await h.ctx.runQuickSltaCheck(null, {
+    tabId: tabBId,
+    background: true,
+    onProgress: (txt) => progressUpdates.push(txt),
+  });
+  await h.flush();
+
+  assert.equal(resB.ok, true);
+  assert.equal(resB.applicantKey, "2222222222222222");
+  assert.ok(progressUpdates.length >= 1, "onProgress should receive background scan updates");
+
+  // All SSCASN messages must target tabBId, NEVER tabAId
+  const sentToTabA = h.sentMessages.filter((m) => m.tabId === tabAId);
+  const sentToTabB = h.sentMessages.filter((m) => m.tabId === tabBId);
+  assert.equal(sentToTabA.length, 0, "No SSCASN messages may be sent to active Tab A during background scan");
+  for (const expectedType of [
+    "EXTRACT_SSCASN_DATA",
+    "EXPAND_KTP_SECTION",
+    "OPEN_AND_FETCH_DOC_BUTTON",
+    "FETCH_DOC_BLOB",
+    "SET_DOC_VALID",
+    "SET_SURAT_LAMARAN_VALID",
+    "APPLY_KTP_HIGHLIGHTS",
+    "APPLY_PDF_HIGHLIGHTS",
+  ]) {
+    assert.ok(
+      sentToTabB.some((m) => m.msg.type === expectedType),
+      `Expected ${expectedType} to be sent to tabB (${tabBId})`
+    );
+  }
+
+  // Tab A UI & globals remain 100% untouched
+  assert.equal(collectNodeText(h.getEl("sltaQuickResults")), tabASltaHtmlSnapshot);
+  assert.equal(h.getEl("inTglKtp").value, "2000-01-01");
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), "1111111111111111");
+
+  // tabResultsCache contains Tab B entry with stage: "ready" and NIK 2222...
+  const cacheMap = h.evalInCtx("tabResultsCache");
+  assert.ok(cacheMap.has(tabBId), "tabResultsCache must store entry for tabB");
+  const entryB = cacheMap.get(tabBId);
+  assert.equal(entryB.stage, "ready");
+  assert.equal(entryB.nik, "2222222222222222");
+  assert.ok(Array.isArray(entryB.quickResultNodes) && entryB.quickResultNodes.length > 0);
+});
+
+test("hydrateSidePanelFromTabCache(tabId) restores cached cards, form fields, detected docs, and interactive listeners", async () => {
+  const { h, tabAId, tabBId } = buildMultiTabScanHarness({ tabBTgl: "1985-03-04", tabBTms: true });
+  await h.flush();
+
+  await h.ctx.runQuickSltaCheck(null);
+  await h.flush();
+  await h.ctx.runQuickSltaCheck(null, { tabId: tabBId, background: true });
+  await h.flush();
+
+  // Switch active tab to Tab B and hydrate Side Panel from cache
+  h.tabs[0].active = false;
+  h.tabs[1].active = true;
+  h.sentMessages.length = 0;
+
+  const hydrated = h.ctx.hydrateSidePanelFromTabCache(tabBId);
+  assert.equal(hydrated, true);
+
+  // Side panel now reflects Tab B
+  const resultsText = collectNodeText(h.getEl("sltaQuickResults"));
+  assert.match(resultsText, /USIA TMS|2222222222222222|Tujuan Surat Salah Instansi/i);
+  assert.doesNotMatch(resultsText, /1111111111111111/);
+  assert.equal(h.getEl("inTglKtp").value, "1985-03-04");
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), "2222222222222222");
+  assert.equal(h.getEl("pageDocsSection").classList.contains("hidden"), false);
+  const docsText = collectNodeText(h.getEl("pageDocsList"));
+  assert.match(docsText, /Daftar Nilai B/);
+  assert.match(docsText, /Surat Lamaran B/);
+
+  // Interactive click listeners on restored cards still fire properly
+  const copyBtns = findButtons(h.getEl("sltaQuickResults"), (b) => /Salin TMS \[3o\]/i.test(b.textContent));
+  const fillBtns = findButtons(h.getEl("sltaQuickResults"), (b) => /Isi.*Kotak TMS/i.test(b.textContent));
+  assert.ok(copyBtns.length >= 1, "Restored card must contain Salin TMS [3o] button");
+  assert.ok(fillBtns.length >= 1, "Restored card must contain Isi ke Kotak TMS button");
+
+  copyBtns[0].trigger("click");
+  await h.flush();
+  assert.ok(h.copiedTexts.length >= 1, "Clicking cached Salin TMS button must copy TMS text");
+  assert.match(h.copiedTexts[0], /usia/i);
+
+  fillBtns[0].trigger("click");
+  await h.flush();
+  const fillMsg = h.sentMessages.find((m) => m.tabId === tabBId && m.msg.type === "FILL_TMS_TEXTAREA");
+  assert.ok(fillMsg, "Clicking cached Isi ke Kotak TMS button must send FILL_TMS_TEXTAREA to Tab B");
+
+  // Uncached tab returns false, and resetActiveSidePanelResults clears UI
+  assert.equal(h.ctx.hydrateSidePanelFromTabCache(99999), false);
+  h.ctx.resetActiveSidePanelResults("Tab belum discan");
+  assert.equal(h.getEl("sltaQuickResults").children.length, 0);
+  assert.equal(h.getEl("verifResults").children.length, 0);
+  assert.equal(h.getEl("formasiChecklist").children.length, 0);
+  assert.equal(h.getEl("pageDocsSection").classList.contains("hidden"), true);
+  assert.equal(h.getEl("pageStatus").textContent, "Tab belum discan");
+
+  // Switching back to Tab A restores Tab A from cache cleanly
+  h.tabs[0].active = true;
+  h.tabs[1].active = false;
+  assert.equal(h.ctx.hydrateSidePanelFromTabCache(tabAId), true);
+  assert.equal(h.getEl("inTglKtp").value, "2000-01-01");
+  assert.match(collectNodeText(h.getEl("sltaQuickResults")), /1111111111111111/);
 });

@@ -31,15 +31,18 @@ function cleanMetaField(val) {
   return s;
 }
 
-function buildSuratLamaranRef(baseRef = {}, explicitFormasi = "") {
+function buildSuratLamaranRef(baseRef = {}, explicitFormasi = "", ctx = null) {
   const out = { ...baseRef };
-  const pendidikan = cleanMetaField($("inProdi")?.value || CURRENT_APPLICANT_META.prodi);
-  const perguruanTinggi = cleanMetaField(CURRENT_APPLICANT_META.perguruan_tinggi);
-  const jabatan = cleanMetaField($("inJabatan")?.value || CURRENT_APPLICANT_META.jabatan);
-  const penempatan = cleanMetaField(CURRENT_APPLICANT_META.lokasi_formasi);
+  const identity = ctx?.identity || CURRENT_SSCASN_IDENTITY;
+  const meta = ctx?.meta || CURRENT_APPLICANT_META;
+  const snap = ctx?.formSnapshot || null;
+  const pendidikan = cleanMetaField((snap ? snap.prodi : $("inProdi")?.value) || meta.prodi);
+  const perguruanTinggi = cleanMetaField(meta.perguruan_tinggi);
+  const jabatan = cleanMetaField((snap ? snap.jabatan : $("inJabatan")?.value) || meta.jabatan);
+  const penempatan = cleanMetaField(meta.lokasi_formasi);
   const hasApplicantContext = Boolean(
-    CURRENT_SSCASN_IDENTITY.nik ||
-      CURRENT_APPLICANT_META.jenis_formasi ||
+    identity.nik ||
+      meta.jenis_formasi ||
       pendidikan ||
       perguruanTinggi ||
       jabatan ||
@@ -47,8 +50,8 @@ function buildSuratLamaranRef(baseRef = {}, explicitFormasi = "") {
   );
   const jenisKebutuhan = cleanMetaField(
     explicitFormasi ||
-      CURRENT_APPLICANT_META.jenis_formasi ||
-      (hasApplicantContext ? $("inFormasi")?.value : "")
+      meta.jenis_formasi ||
+      (hasApplicantContext ? (snap ? snap.formasi : $("inFormasi")?.value) : "")
   );
   if (pendidikan) out.pendidikan = pendidikan;
   if (perguruanTinggi) out.perguruan_tinggi = perguruanTinggi;
@@ -601,9 +604,9 @@ function renderFindingCard(item) {
 }
 
 function updateFormVisibility() {
-  const formasi = $("inFormasi").value;
-  $("wrapTglLulus").classList.toggle("hidden", formasi !== "Cum Laude");
-  $("wrapYoutube").classList.toggle("hidden", formasi !== "Disabilitas");
+  const formasi = $("inFormasi")?.value || "Umum";
+  $("wrapTglLulus")?.classList.toggle("hidden", formasi !== "Cum Laude");
+  $("wrapYoutube")?.classList.toggle("hidden", formasi !== "Disabilitas");
 }
 
 function resolveTmsGuardDocCardKind(rawType, docData = null) {
@@ -723,18 +726,128 @@ async function pushAgeGuardContextToTab(
   }
 }
 
-function runVerification(opts = {}) {
-  if (!RULES) return;
+const tabResultsCache = new Map();
+const tabPool = new Map();
+let currentActiveTabId = null;
+
+function replaceChildNodes(el, nodes = []) {
+  if (!el) return;
+  const list = Array.isArray(nodes) ? nodes.filter(Boolean) : [];
+  if (typeof el.replaceChildren === "function") {
+    el.replaceChildren(...list);
+    return;
+  }
+  el.innerHTML = "";
+  if (Array.isArray(el.children)) el.children.length = 0;
+  if (Array.isArray(el.childNodes)) el.childNodes.length = 0;
+  for (const node of list) {
+    if (typeof el.appendChild === "function") el.appendChild(node);
+  }
+}
+
+function hydrateSidePanelFromTabCache(tabId) {
+  const entry = tabResultsCache.get(tabId);
+  if (!entry || entry.stage !== "ready") return false;
+  currentActiveTabId = tabId;
+
+  CURRENT_SSCASN_IDENTITY = {
+    nik: entry.identity?.nik || entry.nik || "",
+    nama: entry.identity?.nama || "",
+    tempat_lahir: entry.identity?.tempat_lahir || "",
+    tgl_lahir: entry.identity?.tgl_lahir || "",
+    tempat_lahir_ijazah: entry.identity?.tempat_lahir_ijazah || "",
+    tgl_lahir_ijazah: entry.identity?.tgl_lahir_ijazah || "",
+  };
+  CURRENT_APPLICANT_META = {
+    no_register: entry.meta?.no_register || entry.noRegister || "",
+    tgl_lulus: entry.meta?.tgl_lulus || "",
+    tahun_lulus: entry.meta?.tahun_lulus || "",
+    ipk: entry.meta?.ipk || "",
+    prodi: entry.meta?.prodi || "",
+    jabatan: entry.meta?.jabatan || "",
+    jenis_formasi: entry.meta?.jenis_formasi || "",
+    lokasi_formasi: entry.meta?.lokasi_formasi || "",
+    perguruan_tinggi: entry.meta?.perguruan_tinggi || "",
+    meterai_info: entry.meta?.meterai_info || "",
+  };
+  DETECTED_PAGE_DOCS = Array.isArray(entry.detectedDocs) ? entry.detectedDocs.slice() : [];
+
+  const snap = entry.formSnapshot || {};
+  if ($("inFormasi")) $("inFormasi").value = snap.formasi || "Umum";
+  if ($("inJenjang")) $("inJenjang").value = snap.jenjang || "SLTA";
+  if ($("inJabatan")) $("inJabatan").value = snap.jabatan || "";
+  if ($("inProdi")) $("inProdi").value = snap.prodi || "";
+  if ($("inTglKtp")) $("inTglKtp").value = snap.tglKtp || "";
+  if ($("inTglIjazah")) $("inTglIjazah").value = snap.tglIjazah || "";
+  if ($("inIpk")) $("inIpk").value = snap.ipk || "";
+  if ($("inTglLulus")) $("inTglLulus").value = snap.tglLulus || "";
+  if ($("inYoutube")) $("inYoutube").value = snap.youtube || "";
   updateFormVisibility();
 
-  const formasi = $("inFormasi").value;
-  const jenjang = $("inJenjang").value;
-  const jabatan = $("inJabatan").value;
-  const prodi = $("inProdi").value;
-  const tglKtp = $("inTglKtp").value;
-  const tglIjazah = $("inTglIjazah").value;
-  const ipk = $("inIpk").value;
-  const tglLulus = $("inTglLulus").value;
+  renderDetectedPageDocs();
+  if ($("pageStatus")) {
+    $("pageStatus").textContent = entry.pageStatusText || "";
+  }
+
+  replaceChildNodes($("sltaQuickResults"), entry.quickResultNodes || []);
+  replaceChildNodes($("verifResults"), entry.verifResultNodes || []);
+  replaceChildNodes($("formasiChecklist"), entry.checklistNodes || []);
+  return true;
+}
+
+function resetActiveSidePanelResults(statusText = "") {
+  replaceChildNodes($("sltaQuickResults"), []);
+  replaceChildNodes($("verifResults"), []);
+  replaceChildNodes($("formasiChecklist"), []);
+  DETECTED_PAGE_DOCS = [];
+  CURRENT_SSCASN_IDENTITY = {
+    nik: "",
+    nama: "",
+    tempat_lahir: "",
+    tgl_lahir: "",
+    tempat_lahir_ijazah: "",
+    tgl_lahir_ijazah: "",
+  };
+  CURRENT_APPLICANT_META = {
+    no_register: "",
+    tgl_lulus: "",
+    tahun_lulus: "",
+    ipk: "",
+    prodi: "",
+    jabatan: "",
+    jenis_formasi: "",
+    lokasi_formasi: "",
+    perguruan_tinggi: "",
+    meterai_info: "",
+  };
+  ["inProdi", "inTglKtp", "inTglIjazah", "inIpk", "inTglLulus", "inYoutube"].forEach((id) => {
+    if ($(id)) $(id).value = "";
+  });
+  if ($("inFormasi")) $("inFormasi").value = "Umum";
+  if ($("inJabatan")) $("inJabatan").value = "";
+  updateFormVisibility();
+  renderDetectedPageDocs();
+  if ($("pageStatus") && typeof statusText === "string") {
+    $("pageStatus").textContent = statusText;
+  }
+}
+
+function runVerification(opts = {}) {
+  if (!RULES) return;
+  const targetCtx = opts?.targetCtx || null;
+  if (!targetCtx) {
+    updateFormVisibility();
+  }
+
+  const snap = targetCtx?.formSnapshot || null;
+  const formasi = snap ? snap.formasi || "Umum" : $("inFormasi").value;
+  const jenjang = snap ? snap.jenjang || "S-1" : $("inJenjang").value;
+  const jabatan = snap ? snap.jabatan || "" : $("inJabatan").value;
+  const prodi = snap ? snap.prodi || "" : $("inProdi").value;
+  const tglKtp = snap ? snap.tglKtp || "" : $("inTglKtp").value;
+  const tglIjazah = snap ? snap.tglIjazah || "" : $("inTglIjazah").value;
+  const ipk = snap ? snap.ipk || "" : $("inIpk").value;
+  const tglLulus = snap ? snap.tglLulus || "" : $("inTglLulus").value;
 
   const usiaChecks = window.VerdokRulesEngine.checkUsia(tglKtp, tglIjazah, jenjang, RULES);
   const prodiCheck = window.VerdokRulesEngine.checkProdi(jabatan, prodi, jenjang, RULES);
@@ -745,7 +858,9 @@ function runVerification(opts = {}) {
   findings.push(ipkCheck);
 
   if (!opts?.skipGuardSync) {
-    const applicantKey = CURRENT_SSCASN_IDENTITY?.nik || CURRENT_APPLICANT_META?.no_register || "";
+    const applicantKey = targetCtx
+      ? targetCtx.identity?.nik || targetCtx.meta?.no_register || ""
+      : CURRENT_SSCASN_IDENTITY?.nik || CURRENT_APPLICANT_META?.no_register || "";
     void pushTmsGuardContextToTab(opts?.tabId || null, {
       applicantKey,
       jenjang,
@@ -760,15 +875,11 @@ function runVerification(opts = {}) {
   const cumCheck = window.VerdokRulesEngine.checkCumLaudeDate(tglLulus, formasi);
   if (cumCheck) findings.push(cumCheck);
 
-  const container = $("verifResults");
-  container.innerHTML = "";
-  findings.forEach((f) => container.appendChild(renderFindingCard(f)));
+  const verifNodes = findings.map((f) => renderFindingCard(f));
 
   // Render checklist
-  const list = $("formasiChecklist");
-  list.innerHTML = "";
-  const items = RULES.formasi_checklist[formasi] || RULES.formasi_checklist["Umum"];
-  items.forEach((txt) => {
+  const items = RULES.formasi_checklist[formasi] || RULES.formasi_checklist["Umum"] || [];
+  const checklistNodes = items.map((txt) => {
     const li = document.createElement("li");
     const cb = document.createElement("input");
     cb.type = "checkbox";
@@ -776,8 +887,17 @@ function runVerification(opts = {}) {
     span.textContent = txt;
     li.appendChild(cb);
     li.appendChild(span);
-    list.appendChild(li);
+    return li;
   });
+
+  if (targetCtx) {
+    targetCtx.verifResultNodes = verifNodes;
+    targetCtx.checklistNodes = checklistNodes;
+  }
+  if (!targetCtx || opts?.syncActivePanel) {
+    replaceChildNodes($("verifResults"), verifNodes);
+    replaceChildNodes($("formasiChecklist"), checklistNodes);
+  }
 }
 
 async function refreshExcelStatus() {
@@ -900,33 +1020,47 @@ function inferJenjang(pendidikan, jabatan = "") {
 }
 
 async function readFromActiveTab(prefetchedData = null, opts = {}) {
-  const statusEl = $("pageStatus");
-  statusEl.textContent = "Membaca halaman aktif...";
+  const targetCtx = opts?.targetCtx || null;
+  const syncActivePanel = !targetCtx || Boolean(opts?.syncActivePanel);
+  const statusEl = syncActivePanel ? $("pageStatus") : null;
+  if (statusEl) statusEl.textContent = "Membaca halaman aktif...";
   try {
-    let activeTabId = null;
+    let targetTabId = opts?.tabId || null;
     let d = prefetchedData && Array.isArray(prefetchedData.docs) ? prefetchedData : null;
     if (!d) {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tab?.id) {
-        statusEl.textContent = "Tidak ada tab aktif.";
-        return;
+      if (!targetTabId) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id) {
+          if (statusEl) statusEl.textContent = "Tidak ada tab aktif.";
+          if (targetCtx) {
+            targetCtx.errorText = "Tidak ada tab aktif.";
+            targetCtx.pageStatusText = "Tidak ada tab aktif.";
+          }
+          return { ok: false, error: "Tidak ada tab aktif." };
+        }
+        targetTabId = tab.id;
       }
-      activeTabId = tab.id;
       let resp;
       try {
-        resp = await chrome.tabs.sendMessage(tab.id, { type: "EXTRACT_SSCASN_DATA" });
+        resp = await chrome.tabs.sendMessage(targetTabId, { type: "EXTRACT_SSCASN_DATA" });
       } catch {
-        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
-        resp = await chrome.tabs.sendMessage(tab.id, { type: "EXTRACT_SSCASN_DATA" });
+        await chrome.scripting.executeScript({ target: { tabId: targetTabId }, files: ["content.js"] });
+        resp = await chrome.tabs.sendMessage(targetTabId, { type: "EXTRACT_SSCASN_DATA" });
       }
 
       if (!resp?.ok) {
-        statusEl.textContent = `Gagal membaca halaman: ${resp?.error || "tidak diketahui"}`;
-        return;
+        const failMsg = `Gagal membaca halaman: ${resp?.error || "tidak diketahui"}`;
+        if (statusEl) statusEl.textContent = failMsg;
+        if (targetCtx) {
+          targetCtx.errorText = failMsg;
+          targetCtx.pageStatusText = failMsg;
+        }
+        return { ok: false, error: resp?.error || "tidak diketahui" };
       }
       d = resp.data;
     }
-    CURRENT_SSCASN_IDENTITY = {
+
+    const identity = {
       nik: d.nik || "",
       nama: d.nama || "",
       tempat_lahir: d.tempat_lahir_ktp || d.tempat_lahir_ijazah || "",
@@ -942,7 +1076,7 @@ async function readFromActiveTab(prefetchedData = null, opts = {}) {
       return RULES.jabatan.find((j) => j.jabatan.toLowerCase() === String(rawJab).toLowerCase()) || null;
     };
 
-    CURRENT_APPLICANT_META = {
+    const meta = {
       no_register: d.no_register || "",
       tgl_lulus: d.tgl_ijazah_doc || "",
       tahun_lulus: d.tahun_lulus || (d.tgl_ijazah_doc ? d.tgl_ijazah_doc.slice(0, 4) : ""),
@@ -955,22 +1089,24 @@ async function readFromActiveTab(prefetchedData = null, opts = {}) {
       meterai_info: d.meterai_info || "",
     };
 
-    $("inFormasi").value = d.formasi || "Umum";
-    $("inProdi").value = d.prodi || "";
-    $("inJenjang").value = d.prodi || d.jabatan ? inferJenjang(d.prodi, d.jabatan) : "S-1";
-    $("inJabatan").value = "";
+    const formSnapshot = {
+      formasi: d.formasi || "Umum",
+      prodi: d.prodi || "",
+      jenjang: d.prodi || d.jabatan ? inferJenjang(d.prodi, d.jabatan) : "S-1",
+      jabatan: "",
+      tglLulus: d.tgl_ijazah_doc || "",
+      tglKtp: d.tgl_lahir_ktp || "",
+      tglIjazah: d.tgl_lahir_ijazah || "",
+      ipk: d.ipk || "",
+      youtube: d.video_url || "",
+    };
     if (d.jabatan && RULES) {
       const matchedJab = matchJabRule(d.jabatan);
       if (matchedJab) {
-        $("inJabatan").value = matchedJab.jabatan;
-        CURRENT_APPLICANT_META.jabatan = matchedJab.jabatan;
+        formSnapshot.jabatan = matchedJab.jabatan;
+        meta.jabatan = matchedJab.jabatan;
       }
     }
-    $("inTglLulus").value = d.tgl_ijazah_doc || "";
-    $("inTglKtp").value = d.tgl_lahir_ktp || "";
-    $("inTglIjazah").value = d.tgl_lahir_ijazah || "";
-    $("inIpk").value = d.ipk || "";
-    $("inYoutube").value = d.video_url || "";
 
     // Enrich with Excel record if available
     let enrichedNote = "";
@@ -989,51 +1125,51 @@ async function readFromActiveTab(prefetchedData = null, opts = {}) {
           const lkData = await lk.json();
           const rec = lkData.results?.[d.nik] || lkData.results?.[d.no_register];
           if (rec) {
-            $("inFormasi").value = mapJenisFormasi(rec.jenis_formasi);
+            formSnapshot.formasi = mapJenisFormasi(rec.jenis_formasi);
             if (rec.jenis_formasi) {
-              CURRENT_APPLICANT_META.jenis_formasi = rec.jenis_formasi;
+              meta.jenis_formasi = rec.jenis_formasi;
             }
             if (rec.lokasi_formasi) {
-              CURRENT_APPLICANT_META.lokasi_formasi = rec.lokasi_formasi;
+              meta.lokasi_formasi = rec.lokasi_formasi;
             }
             if (rec.pendidikan || rec.jabatan) {
               if (rec.pendidikan) {
-                $("inProdi").value = rec.pendidikan;
-                CURRENT_APPLICANT_META.prodi = rec.pendidikan;
+                formSnapshot.prodi = rec.pendidikan;
+                meta.prodi = rec.pendidikan;
               }
-              $("inJenjang").value = inferJenjang(rec.pendidikan, rec.jabatan || d.jabatan);
+              formSnapshot.jenjang = inferJenjang(rec.pendidikan, rec.jabatan || d.jabatan);
             }
             if (rec.ipk) {
-              $("inIpk").value = rec.ipk;
-              CURRENT_APPLICANT_META.ipk = rec.ipk;
+              formSnapshot.ipk = rec.ipk;
+              meta.ipk = rec.ipk;
             }
-            if (rec.tgl_lahir_ktp) $("inTglKtp").value = rec.tgl_lahir_ktp;
-            if (rec.tgl_lahir_ijazah) $("inTglIjazah").value = rec.tgl_lahir_ijazah;
+            if (rec.tgl_lahir_ktp) formSnapshot.tglKtp = rec.tgl_lahir_ktp;
+            if (rec.tgl_lahir_ijazah) formSnapshot.tglIjazah = rec.tgl_lahir_ijazah;
             if (rec.tgl_ijazah) {
-              $("inTglLulus").value = rec.tgl_ijazah;
-              CURRENT_APPLICANT_META.tgl_lulus = rec.tgl_ijazah;
+              formSnapshot.tglLulus = rec.tgl_ijazah;
+              meta.tgl_lulus = rec.tgl_ijazah;
             }
             if (rec.tahun_lulus) {
-              CURRENT_APPLICANT_META.tahun_lulus = String(rec.tahun_lulus);
+              meta.tahun_lulus = String(rec.tahun_lulus);
             } else if (rec.tgl_ijazah) {
-              CURRENT_APPLICANT_META.tahun_lulus = rec.tgl_ijazah.slice(0, 4);
+              meta.tahun_lulus = rec.tgl_ijazah.slice(0, 4);
             }
-            if (rec.nik) CURRENT_SSCASN_IDENTITY.nik = rec.nik;
-            if (rec.nama_ktp) CURRENT_SSCASN_IDENTITY.nama = rec.nama_ktp;
-            if (rec.tempat_lahir_ktp && !CURRENT_SSCASN_IDENTITY.tempat_lahir) {
-              CURRENT_SSCASN_IDENTITY.tempat_lahir = rec.tempat_lahir_ktp;
+            if (rec.nik) identity.nik = rec.nik;
+            if (rec.nama_ktp) identity.nama = rec.nama_ktp;
+            if (rec.tempat_lahir_ktp && !identity.tempat_lahir) {
+              identity.tempat_lahir = rec.tempat_lahir_ktp;
             }
-            if (rec.tempat_lahir_ijazah && !CURRENT_SSCASN_IDENTITY.tempat_lahir_ijazah) {
-              CURRENT_SSCASN_IDENTITY.tempat_lahir_ijazah = rec.tempat_lahir_ijazah;
+            if (rec.tempat_lahir_ijazah && !identity.tempat_lahir_ijazah) {
+              identity.tempat_lahir_ijazah = rec.tempat_lahir_ijazah;
             }
-            if (rec.tgl_lahir_ktp) CURRENT_SSCASN_IDENTITY.tgl_lahir = rec.tgl_lahir_ktp;
-            if (rec.tgl_lahir_ijazah) CURRENT_SSCASN_IDENTITY.tgl_lahir_ijazah = rec.tgl_lahir_ijazah;
-            if (rec.link_disabilitas && rec.link_disabilitas !== "-") $("inYoutube").value = rec.link_disabilitas;
+            if (rec.tgl_lahir_ktp) identity.tgl_lahir = rec.tgl_lahir_ktp;
+            if (rec.tgl_lahir_ijazah) identity.tgl_lahir_ijazah = rec.tgl_lahir_ijazah;
+            if (rec.link_disabilitas && rec.link_disabilitas !== "-") formSnapshot.youtube = rec.link_disabilitas;
             if (rec.jabatan && RULES) {
               const matchedJab = matchJabRule(rec.jabatan);
               if (matchedJab) {
-                $("inJabatan").value = matchedJab.jabatan;
-                CURRENT_APPLICANT_META.jabatan = matchedJab.jabatan;
+                formSnapshot.jabatan = matchedJab.jabatan;
+                meta.jabatan = matchedJab.jabatan;
               }
             }
             enrichedNote = ` • Excel: ${rec.jenis_formasi}`;
@@ -1044,7 +1180,7 @@ async function readFromActiveTab(prefetchedData = null, opts = {}) {
       }
     }
 
-    if (!$("inJabatan").value && d.raw_snippet && RULES) {
+    if (!formSnapshot.jabatan && d.raw_snippet && RULES) {
       const lower = d.raw_snippet.toLowerCase();
       const matchedJab = RULES.jabatan.find((j) => {
         const jl = j.jabatan.toLowerCase();
@@ -1053,25 +1189,74 @@ async function readFromActiveTab(prefetchedData = null, opts = {}) {
         return false;
       });
       if (matchedJab) {
-        $("inJabatan").value = matchedJab.jabatan;
-        CURRENT_APPLICANT_META.jabatan = matchedJab.jabatan;
+        formSnapshot.jabatan = matchedJab.jabatan;
+        meta.jabatan = matchedJab.jabatan;
       }
     }
 
-    DETECTED_PAGE_DOCS = d.docs || [];
-    renderDetectedPageDocs();
-
+    const detectedDocs = d.docs || [];
     const meteraiNote = d.meterai_info ? ` • ${d.meterai_info}` : "";
-    statusEl.textContent = `Berhasil baca halaman (${d.nik ? "NIK " + d.nik : d.no_register ? "#" + d.no_register : "OK"}, ${DETECTED_PAGE_DOCS.length} dokumen${enrichedNote}${meteraiNote}).`;
-    runVerification({ skipGuardSync: Boolean(opts?.skipGuardSync), tabId: activeTabId });
+    const pageStatusText = `Berhasil baca halaman (${d.nik ? "NIK " + d.nik : d.no_register ? "#" + d.no_register : "OK"}, ${detectedDocs.length} dokumen${enrichedNote}${meteraiNote}).`;
+
+    if (targetCtx) {
+      targetCtx.tabId = targetTabId;
+      targetCtx.identity = identity;
+      targetCtx.meta = meta;
+      targetCtx.formSnapshot = formSnapshot;
+      targetCtx.detectedDocs = detectedDocs;
+      targetCtx.pageStatusText = pageStatusText;
+    }
+
+    if (syncActivePanel) {
+      CURRENT_SSCASN_IDENTITY = identity;
+      CURRENT_APPLICANT_META = meta;
+      DETECTED_PAGE_DOCS = detectedDocs;
+      $("inFormasi").value = formSnapshot.formasi;
+      $("inProdi").value = formSnapshot.prodi;
+      $("inJenjang").value = formSnapshot.jenjang;
+      $("inJabatan").value = formSnapshot.jabatan;
+      $("inTglLulus").value = formSnapshot.tglLulus;
+      $("inTglKtp").value = formSnapshot.tglKtp;
+      $("inTglIjazah").value = formSnapshot.tglIjazah;
+      $("inIpk").value = formSnapshot.ipk;
+      $("inYoutube").value = formSnapshot.youtube;
+      renderDetectedPageDocs();
+      if (statusEl) statusEl.textContent = pageStatusText;
+      if (!opts?.tabId && targetTabId) {
+        currentActiveTabId = targetTabId;
+      }
+    }
+
+    runVerification({
+      skipGuardSync: Boolean(opts?.skipGuardSync),
+      tabId: targetTabId,
+      targetCtx: targetCtx || undefined,
+      syncActivePanel,
+    });
+    return {
+      ok: true,
+      tabId: targetTabId,
+      identity,
+      meta,
+      formSnapshot,
+      detectedDocs,
+      pageStatusText,
+    };
   } catch (err) {
-    statusEl.textContent = `Tidak bisa membaca tab ini (${err.message}). Kamu tetap bisa isi manual atau drop PDF di Tab 2.`;
+    const errMsg = `Tidak bisa membaca tab ini (${err.message}). Kamu tetap bisa isi manual atau drop PDF di Tab 2.`;
+    if (statusEl) statusEl.textContent = errMsg;
+    if (targetCtx) {
+      targetCtx.errorText = errMsg;
+      targetCtx.pageStatusText = errMsg;
+    }
+    return { ok: false, error: err.message };
   }
 }
 
 function renderDetectedPageDocs() {
   const sec = $("pageDocsSection");
   const list = $("pageDocsList");
+  if (!sec || !list) return;
   list.innerHTML = "";
   if (!DETECTED_PAGE_DOCS.length) {
     sec.classList.add("hidden");
@@ -1082,7 +1267,7 @@ function renderDetectedPageDocs() {
     const row = document.createElement("div");
     row.className = "doc-row";
     const span = document.createElement("span");
-    span.textContent = `[${doc.kind.toUpperCase()}] ${doc.label}`;
+    span.textContent = `[${String(doc.kind || doc.docType || "doc").toUpperCase()}] ${doc.label}`;
     span.title = doc.url;
     const btn = document.createElement("button");
     btn.className = "btn btn-secondary";
@@ -1513,6 +1698,9 @@ function initTmsChips() {
 async function init() {
   const resp = await fetch(chrome.runtime.getURL("rules_2026.json"));
   RULES = await resp.json();
+  if (typeof globalThis !== "undefined") {
+    globalThis.runQuickSltaCheck = runQuickSltaCheck;
+  }
 
   // Populate Jabatan dropdown
   const jabSelect = $("inJabatan");
@@ -1646,29 +1834,105 @@ function renderIdentityMatrixCard({ ktpRef, ktpRaw, sscasn, transkrip, lamaran, 
   return card;
 }
 
-async function runQuickSltaCheck(prefetchedData = null) {
+async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const validPrefetch = prefetchedData && Array.isArray(prefetchedData.docs) ? prefetchedData : null;
+  const isBackground = Boolean(opts?.background);
+  const explicitTabId = opts?.tabId || null;
+  const onProgress = typeof opts?.onProgress === "function" ? opts.onProgress : null;
   const tStart = performance.now();
-  const btn = $("btnQuickSlta");
-  const out = $("sltaQuickResults");
-  const statusEl = $("pageStatus");
-  const loader = $("sltaLoader");
-  const loaderText = $("sltaLoaderText");
-  btn.disabled = true;
-  out.innerHTML = "";
-  loader.classList.remove("hidden");
-  loaderText.textContent = "⚡ Membaca biodata & meluncurkan scan paralel...";
-  statusEl.textContent = "";
+  const btn = !isBackground ? $("btnQuickSlta") : null;
+  const out = isBackground ? document.createElement("div") : $("sltaQuickResults");
+  const statusEl = !isBackground ? $("pageStatus") : null;
+  const loader = !isBackground ? $("sltaLoader") : null;
+  const loaderText = !isBackground ? $("sltaLoaderText") : null;
+  if (btn) btn.disabled = true;
+  if (out) out.innerHTML = "";
+  if (loader) loader.classList.remove("hidden");
+  const initProgressText = "⚡ Membaca biodata & meluncurkan scan paralel...";
+  if (loaderText) loaderText.textContent = initProgressText;
+  if (onProgress) onProgress(initProgressText);
+  if (statusEl) statusEl.textContent = "";
+
+  let targetTabId = explicitTabId;
+  const tabCtx = isBackground
+    ? {
+        tabId: targetTabId,
+        identity: {
+          nik: "",
+          nama: "",
+          tempat_lahir: "",
+          tgl_lahir: "",
+          tempat_lahir_ijazah: "",
+          tgl_lahir_ijazah: "",
+        },
+        meta: {
+          no_register: "",
+          tgl_lulus: "",
+          tahun_lulus: "",
+          ipk: "",
+          prodi: "",
+          jabatan: "",
+          jenis_formasi: "",
+          lokasi_formasi: "",
+          perguruan_tinggi: "",
+          meterai_info: "",
+        },
+        formSnapshot: {
+          formasi: "Umum",
+          jenjang: "SLTA",
+          jabatan: "",
+          prodi: "",
+          tglKtp: "",
+          tglIjazah: "",
+          ipk: "",
+          tglLulus: "",
+          youtube: "",
+        },
+        detectedDocs: [],
+        verifResultNodes: [],
+        checklistNodes: [],
+        pageStatusText: "",
+        errorText: "",
+      }
+    : null;
 
   try {
-    await readFromActiveTab(validPrefetch);
-    // Force SLTA / Pengadministrasi Perkantoran context
-    $("inJenjang").value = "SLTA";
-    if (RULES) {
-      const sltaJab = RULES.jabatan.find((j) => /pengadministrasi\s+perkantoran/i.test(j.jabatan));
-      if (sltaJab) $("inJabatan").value = sltaJab.jabatan;
+    const readRes = await readFromActiveTab(validPrefetch, {
+      tabId: targetTabId,
+      targetCtx: tabCtx,
+      syncActivePanel: !isBackground,
+    });
+    if (isBackground && readRes && !readRes.ok) {
+      if (targetTabId) {
+        tabResultsCache.set(targetTabId, {
+          tabId: targetTabId,
+          stage: "error",
+          errorText: readRes.error || "Gagal membaca halaman.",
+          updatedAt: Date.now(),
+        });
+      }
+      return { ok: false, error: readRes.error || "Gagal membaca halaman." };
     }
-    runVerification();
+    if (!targetTabId && readRes?.tabId) {
+      targetTabId = readRes.tabId;
+    }
+
+    // Force SLTA / Pengadministrasi Perkantoran context
+    if (tabCtx) {
+      tabCtx.formSnapshot.jenjang = "SLTA";
+      if (RULES) {
+        const sltaJab = RULES.jabatan.find((j) => /pengadministrasi\s+perkantoran/i.test(j.jabatan));
+        if (sltaJab) tabCtx.formSnapshot.jabatan = sltaJab.jabatan;
+      }
+      runVerification({ tabId: targetTabId, targetCtx: tabCtx, syncActivePanel: false });
+    } else {
+      $("inJenjang").value = "SLTA";
+      if (RULES) {
+        const sltaJab = RULES.jabatan.find((j) => /pengadministrasi\s+perkantoran/i.test(j.jabatan));
+        if (sltaJab) $("inJabatan").value = sltaJab.jabatan;
+      }
+      runVerification({ tabId: targetTabId });
+    }
 
     const online = await checkOcrHealth();
     if (!online) {
@@ -1679,26 +1943,57 @@ async function runQuickSltaCheck(prefetchedData = null) {
           detail: "Usia sudah dicek di bawah, tapi scan e-KTP & 2 PDF butuh ./start.sh menyala di http://127.0.0.1:8765.",
         })
       );
+      if (isBackground && targetTabId) {
+        tabResultsCache.set(targetTabId, {
+          tabId: targetTabId,
+          stage: "error",
+          errorText: "Local OCR Server offline (jalankan ./start.sh).",
+          updatedAt: Date.now(),
+        });
+      }
       return { ok: false, error: "Local OCR Server offline (jalankan ./start.sh)." };
     }
 
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id) return { ok: false, error: "Tab aktif tidak ditemukan." };
+    if (!targetTabId) {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) return { ok: false, error: "Tab aktif tidak ditemukan." };
+      targetTabId = tab.id;
+    }
+    if (!isBackground && targetTabId) {
+      currentActiveTabId = targetTabId;
+    }
 
-    const docKtp = DETECTED_PAGE_DOCS.find((d) => d.docType === "ktp");
-    const docTranskrip = DETECTED_PAGE_DOCS.find((d) => d.docType === "transkrip");
-    const docSurat = DETECTED_PAGE_DOCS.find((d) => d.docType === "surat_lamaran");
+    const pageDocs = tabCtx ? tabCtx.detectedDocs : DETECTED_PAGE_DOCS;
+    const ctxIdentity = tabCtx ? tabCtx.identity : CURRENT_SSCASN_IDENTITY;
+    const ctxMeta = tabCtx ? tabCtx.meta : CURRENT_APPLICANT_META;
+    const ctxForm = tabCtx
+      ? tabCtx.formSnapshot
+      : {
+          formasi: $("inFormasi")?.value || "Umum",
+          jenjang: $("inJenjang")?.value || "SLTA",
+          jabatan: $("inJabatan")?.value || "",
+          prodi: $("inProdi")?.value || "",
+          tglKtp: $("inTglKtp")?.value || "",
+          tglIjazah: $("inTglIjazah")?.value || "",
+          ipk: $("inIpk")?.value || "",
+          tglLulus: $("inTglLulus")?.value || "",
+          youtube: $("inYoutube")?.value || "",
+        };
+
+    const docKtp = pageDocs.find((d) => d.docType === "ktp");
+    const docTranskrip = pageDocs.find((d) => d.docType === "transkrip");
+    const docSurat = pageDocs.find((d) => d.docType === "surat_lamaran");
 
     let hasTms = false;
     let hasWarn = false;
     let docFetchFailed = false;
 
     const sscasnIdentity = {
-      nik: CURRENT_SSCASN_IDENTITY.nik || "",
-      nama: CURRENT_SSCASN_IDENTITY.nama || "",
-      tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
-      tgl_lahir: $("inTglKtp").value || CURRENT_SSCASN_IDENTITY.tgl_lahir || "",
-      tgl_lahir_ijazah: $("inTglIjazah").value || CURRENT_SSCASN_IDENTITY.tgl_lahir_ijazah || "",
+      nik: ctxIdentity.nik || "",
+      nama: ctxIdentity.nama || "",
+      tempat_lahir: ctxIdentity.tempat_lahir || "",
+      tgl_lahir: ctxForm.tglKtp || ctxIdentity.tgl_lahir || "",
+      tgl_lahir_ijazah: ctxForm.tglIjazah || ctxIdentity.tgl_lahir_ijazah || "",
     };
 
     const initialRef = {
@@ -1708,9 +2003,9 @@ async function runQuickSltaCheck(prefetchedData = null) {
       tgl_lahir: sscasnIdentity.tgl_lahir,
     };
 
-    const tglLulusSlta = ($("inTglLulus")?.value || CURRENT_APPLICANT_META.tgl_lulus || "").trim();
+    const tglLulusSlta = (ctxForm.tglLulus || ctxMeta.tgl_lulus || "").trim();
     const tahunLulusSlta = (
-      CURRENT_APPLICANT_META.tahun_lulus ||
+      ctxMeta.tahun_lulus ||
       (tglLulusSlta ? tglLulusSlta.slice(0, 4) : "")
     ).trim();
     const sltaTranskripRef = {
@@ -1726,7 +2021,9 @@ async function runQuickSltaCheck(prefetchedData = null) {
         doneFlags.dn ? "Daftar Nilai ✓" : "Daftar Nilai…",
         doneFlags.sl ? "Lamaran ✓" : "Lamaran…",
       ];
-      loaderText.textContent = `⚡ Scan paralel: ${p.join(" | ")}`;
+      const progressStr = `⚡ Scan paralel: ${p.join(" | ")}`;
+      if (loaderText) loaderText.textContent = progressStr;
+      if (onProgress) onProgress(progressStr);
     };
 
     const postBlobToOcr = async (blobResp, docType, referenceObj, flagKey) => {
@@ -1751,7 +2048,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       return ocrData;
     };
 
-    const fetchDocFromTab = async (doc, opts = {}) => {
+    const fetchDocFromTab = async (doc, fetchOpts = {}) => {
       if (!doc) return { ok: false, missing: true, error: "Dokumen tidak ditemukan di halaman." };
       const msg =
         doc.mode === "modal_button"
@@ -1760,17 +2057,17 @@ async function runQuickSltaCheck(prefetchedData = null) {
               buttonText: doc.buttonText,
               // Keep PDF viewers open so the verifier can visually inspect every document themselves
               autoClose: false,
-              excludeUrls: opts.excludeUrls || [],
+              excludeUrls: fetchOpts.excludeUrls || [],
             }
           : { type: "FETCH_DOC_BLOB", url: doc.url };
-      return chrome.tabs.sendMessage(tab.id, msg);
+      return chrome.tabs.sendMessage(targetTabId, msg);
     };
 
     updateProgressText();
 
     // PIPELINED PARALLEL EXECUTION:
     // 0) Expand KARTU TANDA PENDUDUK (KTP) accordion so verifier can inspect e-KTP alongside opened PDFs
-    const expandKtpPromise = sendTabMessageSafe(tab.id, {
+    const expandKtpPromise = sendTabMessageSafe(targetTabId, {
       type: "EXPAND_KTP_SECTION",
       waitForImg: !docKtp,
     }).catch((err) => ({ ok: false, error: err.message }));
@@ -1808,7 +2105,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       if (!awaitedExpand && (firstResult.errorResp || !hasKtpOcrIdentity(firstResult.data))) {
         let expandResp = await expandKtpPromise;
         if (!expandResp?.ktpImgUrl) {
-          expandResp = await sendTabMessageSafe(tab.id, {
+          expandResp = await sendTabMessageSafe(targetTabId, {
             type: "EXPAND_KTP_SECTION",
             waitForImg: true,
           }).catch(() => null);
@@ -1872,7 +2169,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     }
     const duplicateViewerUrl = isDuplicateSlOfDn(slBlobResp);
     if (slBlobResp?.ok && !duplicateViewerUrl) {
-      const slLamaranRef = buildSuratLamaranRef(initialRef, "Umum");
+      const slLamaranRef = buildSuratLamaranRef(initialRef, "Umum", tabCtx);
       slOcrPromise = postBlobToOcr(slBlobResp, "surat_lamaran", slLamaranRef, "sl")
         .then((data) => ({ data }))
         .catch((err) => ({ errorResp: { ok: false, error: err.message } }));
@@ -1999,8 +2296,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
       if (u.severity === "WARN") hasWarn = true;
       out.appendChild(renderFindingCard({ ...u, title: `1. ${u.title}` }));
     });
-    await pushTmsGuardContextToTab(tab.id, {
-      applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || CURRENT_APPLICANT_META.no_register || "",
+    await pushTmsGuardContextToTab(targetTabId, {
+      applicantKey: ktpRef.nik || ctxIdentity.nik || ctxMeta.no_register || "",
       jenjang: "SLTA",
       mode: "replace",
       usiaChecks,
@@ -2034,7 +2331,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       if (evalRes.allow) {
         transkripAutoValid.attempted = true;
         try {
-          const toggleResp = await sendTabMessageSafe(tab.id, {
+          const toggleResp = await sendTabMessageSafe(targetTabId, {
             type: "SET_DOC_VALID",
             buttonText: docTranskrip.buttonText,
           });
@@ -2091,7 +2388,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     // Guarded auto-select Alasan Tidak Valid dropdown for Transkrip ONLY when clearly TMS (never fills textarea!)
     if (!transkripAutoValid.ok && docTranskrip?.mode === "modal_button" && evalTrTms) {
       await tryAutoSelectTmsReason({
-        tabId: tab.id,
+        tabId: targetTabId,
         docKind: "transkrip",
         doc: docTranskrip,
         evalTms: evalTrTms,
@@ -2118,7 +2415,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       if (evalLamaran.allow) {
         lamaranAutoValid.attempted = true;
         try {
-          const toggleResp = await sendTabMessageSafe(tab.id, {
+          const toggleResp = await sendTabMessageSafe(targetTabId, {
             type: "SET_SURAT_LAMARAN_VALID",
             buttonText: docSurat.buttonText,
           });
@@ -2182,7 +2479,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
         lamaranData,
       });
       await tryAutoSelectTmsReason({
-        tabId: tab.id,
+        tabId: targetTabId,
         docKind: "surat_lamaran",
         doc: docSurat,
         evalTms: evalSlTms,
@@ -2262,7 +2559,9 @@ async function runQuickSltaCheck(prefetchedData = null) {
         detail: `Mode Cepat SLTA selesai dalam ${elapsedSec} dtk (OpenVINO paralel). Keputusan & klik Submit tetap 100% di tanganmu.`,
       })
     );
-    statusEl.textContent = `⚡ Mode Cepat SLTA selesai dalam ${elapsedSec} dtk!`;
+    const finalStatusText = `⚡ Mode Cepat SLTA selesai dalam ${elapsedSec} dtk!`;
+    if (statusEl) statusEl.textContent = finalStatusText;
+    if (tabCtx) tabCtx.pageStatusText = finalStatusText;
 
     // Fire visual highlighting ("arsir stabilo") asynchronously AFTER verdict & Auto-Valid render (zero latency impact!)
     const sltaHlJobs = [];
@@ -2295,10 +2594,10 @@ async function runQuickSltaCheck(prefetchedData = null) {
       });
     }
     if (sltaHlJobs.length > 0) {
-      void applyVisualHighlightsAsync({ tabId: tab.id, jobs: sltaHlJobs });
+      void applyVisualHighlightsAsync({ tabId: targetTabId, jobs: sltaHlJobs });
     }
 
-    return {
+    const summary = {
       ok: true,
       hasTms,
       hasWarn,
@@ -2307,15 +2606,61 @@ async function runQuickSltaCheck(prefetchedData = null) {
       ktpOcrSuspectedFields,
       matrixWarnCount,
       elapsedSec,
-      applicantKey: CURRENT_SSCASN_IDENTITY.nik || "",
+      applicantKey: ctxIdentity.nik || ktpRef.nik || ctxMeta.no_register || "",
+    };
+
+    let cacheEntry = null;
+    if (targetTabId) {
+      cacheEntry = {
+        tabId: targetTabId,
+        stage: "ready",
+        applicantKey: summary.applicantKey,
+        nik: ctxIdentity.nik || ktpRef.nik || "",
+        noRegister: ctxMeta.no_register || "",
+        identity: {
+          ...ctxIdentity,
+          nik: ctxIdentity.nik || ktpRef.nik || "",
+        },
+        meta: { ...ctxMeta },
+        pageStatusText: finalStatusText,
+        formSnapshot: { ...ctxForm },
+        detectedDocs: Array.isArray(pageDocs) ? pageDocs.slice() : [],
+        quickResultNodes: Array.from(out?.children || []),
+        verifResultNodes: tabCtx
+          ? (tabCtx.verifResultNodes || []).slice()
+          : Array.from($("verifResults")?.children || []),
+        checklistNodes: tabCtx
+          ? (tabCtx.checklistNodes || []).slice()
+          : Array.from($("formasiChecklist")?.children || []),
+        summary,
+        errorText: "",
+        updatedAt: Date.now(),
+      };
+      tabResultsCache.set(targetTabId, cacheEntry);
+      if (isBackground && targetTabId === currentActiveTabId) {
+        hydrateSidePanelFromTabCache(targetTabId);
+      }
+    }
+
+    return {
+      ...summary,
+      cacheEntry,
     };
   } catch (err) {
     lastOcrOnline = false;
-    statusEl.textContent = `Error Mode Cepat SLTA: ${err.message}`;
+    if (statusEl) statusEl.textContent = `Error Mode Cepat SLTA: ${err.message}`;
+    if (isBackground && targetTabId) {
+      tabResultsCache.set(targetTabId, {
+        tabId: targetTabId,
+        stage: "error",
+        errorText: err.message,
+        updatedAt: Date.now(),
+      });
+    }
     return { ok: false, error: err.message };
   } finally {
-    loader.classList.add("hidden");
-    btn.disabled = false;
+    if (loader) loader.classList.add("hidden");
+    if (btn) btn.disabled = false;
   }
 }
 

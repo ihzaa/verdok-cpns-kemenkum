@@ -688,6 +688,43 @@ window.VerdokRulesEngine = (function () {
     };
   }
 
+  function parseIsoDateUtcMs(str) {
+    const p = parseIsoDate(str);
+    if (!p) return null;
+    const ms = Date.UTC(p.year, p.month - 1, p.day);
+    const d = new Date(ms);
+    if (d.getUTCFullYear() !== p.year || d.getUTCMonth() !== p.month - 1 || d.getUTCDate() !== p.day) {
+      return null;
+    }
+    return ms;
+  }
+
+  function validateS1UsiaAndDobClean(usiaChecks, tglKtp, tglIjazah) {
+    const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
+    const usiaBlocker = usiaList.find((u) => {
+      const sev = String(u?.severity || "").toUpperCase();
+      return sev === "TMS" || sev === "WARN";
+    });
+    if (usiaBlocker) {
+      return {
+        ok: false,
+        reason: `Usia/Tanggal Lahir S-1 belum bersih (${usiaBlocker.title || "cek manual"}).`,
+      };
+    }
+    if (!usiaList.some((u) => String(u?.severity || "").toUpperCase() === "MS")) {
+      return { ok: false, reason: "Status usia S-1 belum terkonfirmasi MS." };
+    }
+    const ktpDob = String(tglKtp || "").trim();
+    const ijDob = String(tglIjazah || "").trim();
+    if (ktpDob && ijDob && ktpDob !== ijDob) {
+      return {
+        ok: false,
+        reason: "Tanggal Lahir KTP berbeda dengan Tanggal Lahir Ijazah pada SSCASN.",
+      };
+    }
+    return { ok: true, reason: "" };
+  }
+
   function evaluateS1TranskripAutoValid({
     usiaChecks = [],
     prodiCheck = null,
@@ -702,27 +739,9 @@ window.VerdokRulesEngine = (function () {
       return { allow: false, reason: "Dokumen Transkrip + Akreditasi gagal dibaca atau corrupt." };
     }
 
-    const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
-    const usiaBlocker = usiaList.find((u) => u.severity === "TMS" || u.severity === "WARN");
-    if (usiaBlocker) {
-      return {
-        allow: false,
-        reason: `Usia/Tanggal Lahir S-1 belum bersih (${usiaBlocker.title || "cek manual"}).`,
-      };
-    }
-    if (!usiaList.some((u) => u.severity === "MS")) {
-      return { allow: false, reason: "Status usia S-1 belum terkonfirmasi MS." };
-    }
-
-    if (
-      ktpRef?.tgl_lahir &&
-      sscasnIdentity?.tgl_lahir_ijazah &&
-      ktpRef.tgl_lahir !== sscasnIdentity.tgl_lahir_ijazah
-    ) {
-      return {
-        allow: false,
-        reason: "Tanggal Lahir KTP berbeda dengan Tanggal Lahir Ijazah pada SSCASN.",
-      };
+    const usiaOk = validateS1UsiaAndDobClean(usiaChecks, ktpRef?.tgl_lahir, sscasnIdentity?.tgl_lahir_ijazah);
+    if (!usiaOk.ok) {
+      return { allow: false, reason: usiaOk.reason };
     }
 
     if (ktpData?.cross_check?.has_mismatch) {
@@ -768,6 +787,12 @@ window.VerdokRulesEngine = (function () {
     if (checks.is_ptln) {
       return { allow: false, reason: "Lulusan PT Luar Negeri wajib cek manual penyetaraan ijazah, konversi IPK & akreditasi." };
     }
+    if (checks.non_s1_jenjang_found) {
+      return {
+        allow: false,
+        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3m).`,
+      };
+    }
     if (!checks.title_ok) {
       return { allow: false, reason: "Judul 'Transkrip Nilai / Transkrip Akademik' belum terkonfirmasi." };
     }
@@ -786,48 +811,81 @@ window.VerdokRulesEngine = (function () {
       return { allow: false, reason: "Program Studi di Transkrip berbeda dengan inputan SSCASN (cek visual)." };
     }
 
-    // S-1 Formasi Umum accreditation checks (Juknis Bab IV No. 4 — 9 Des 2026: toleransi salah satu PT/Prodi & jeda; toleransi tahun sama dihapus)
-    if (!checks.akred_present) {
+    // S-1 Formasi Umum accreditation checks (Juknis Bab IV No. 4 — 9 Des 2026: SS Akreditasi eksak ATAU keterangan inline kuat)
+    const pageCount = Number(transkripData.page_count) || 1;
+    const inlineBlockedByExtraPage =
+      pageCount >= 2 && (Boolean(checks.any_page_blurry) || Boolean(checks.has_sparse_extra_page));
+    const akredInlineMsOk =
+      !checks.akred_present && checks.akred_inline_ms === true && !inlineBlockedByExtraPage;
+
+    if (!checks.akred_present && !akredInlineMsOk) {
+      if (checks.akred_inline_ms === true && inlineBlockedByExtraPage) {
+        return {
+          allow: false,
+          reason: "PDF 2+ halaman dengan keterangan akreditasi inline memiliki halaman tambahan buram/kosong — cek visual manual.",
+        };
+      }
+      if (checks.akred_inline_detected) {
+        return {
+          allow: false,
+          reason: "Hanya terdeteksi petunjuk akreditasi lemah/inline pada Transkrip — cek visual bukti akreditasi.",
+        };
+      }
       return { allow: false, reason: "Bukti Akreditasi PT / Prodi belum terdeteksi dalam PDF." };
     }
-    if (!checks.akred_pt_ok && !checks.akred_prodi_ok) {
-      return { allow: false, reason: "Bukti Akreditasi Perguruan Tinggi (PT) maupun Program Studi belum terkonfirmasi." };
-    }
-    if (!checks.akred_source_ok) {
-      return { allow: false, reason: "Sumber resmi BAN-PT / Bianglala / LAM-PT / PDDIKTI / Kementerian belum terkonfirmasi." };
-    }
-    if (!["valid", "jeda"].includes(checks.akred_validity)) {
-      return {
-        allow: false,
-        reason:
-          checks.akred_validity === "same_year"
-            ? "Masa berlaku Akreditasi hanya sama tahun (tidak mencakup tanggal kelulusan — toleransi tahun sama dihapus pada Juknis 9 Des 2026)."
-            : "Masa berlaku Akreditasi terhadap tanggal kelulusan belum terkonfirmasi.",
-      };
-    }
-    if (checks.akred_pt_matches_ref === false) {
-      return {
-        allow: false,
-        reason: "Nama Perguruan Tinggi pada bukti Akreditasi berbeda dengan riwayat pendidikan SSCASN (cek visual 4a).",
-      };
-    }
-    if (checks.akred_pt_checked && checks.akred_pt_matches_ref !== true) {
-      return {
-        allow: false,
-        reason: "Nama Perguruan Tinggi pada bukti Akreditasi belum terkonfirmasi cocok dengan SSCASN (cek visual 4a).",
-      };
-    }
-    if (checks.akred_prodi_matches_ref === false) {
-      return {
-        allow: false,
-        reason: "Program Studi pada bukti Akreditasi berbeda dengan Prodi yang dilamar (cek visual 4d).",
-      };
-    }
-    if (checks.akred_prodi_ok && checks.akred_prodi_checked && checks.akred_prodi_matches_ref !== true) {
-      return {
-        allow: false,
-        reason: "Program Studi pada bukti Akreditasi belum terkonfirmasi cocok dengan Prodi yang dilamar (cek visual 4d).",
-      };
+
+    if (checks.akred_present) {
+      if (!checks.akred_pt_ok && !checks.akred_prodi_ok) {
+        return { allow: false, reason: "Bukti Akreditasi Perguruan Tinggi (PT) maupun Program Studi belum terkonfirmasi." };
+      }
+      if (!checks.akred_source_ok) {
+        return { allow: false, reason: "Sumber resmi BAN-PT / Bianglala / LAM-PT / PDDIKTI / Kementerian belum terkonfirmasi." };
+      }
+      if (checks.akred_grad_exact === false) {
+        return {
+          allow: false,
+          reason: "Tanggal kelulusan eksak (tanggal-bulan-tahun) tidak terbaca untuk validasi masa berlaku Akreditasi.",
+        };
+      }
+      if (checks.akred_multi_row_ambiguous) {
+        return {
+          allow: false,
+          reason: "Tabel Akreditasi multi-baris belum terisolasi per Program Studi pelamar — cek visual manual.",
+        };
+      }
+      if (!["valid", "jeda"].includes(checks.akred_validity)) {
+        return {
+          allow: false,
+          reason:
+            checks.akred_validity === "same_year"
+              ? "Masa berlaku Akreditasi hanya sama tahun (tidak mencakup tanggal kelulusan — toleransi tahun sama dihapus pada Juknis 9 Des 2026)."
+              : "Masa berlaku Akreditasi terhadap tanggal kelulusan belum terkonfirmasi.",
+        };
+      }
+      if (checks.akred_pt_matches_ref === false) {
+        return {
+          allow: false,
+          reason: "Nama Perguruan Tinggi pada bukti Akreditasi berbeda dengan riwayat pendidikan SSCASN (cek visual 4a).",
+        };
+      }
+      if (checks.akred_pt_checked && checks.akred_pt_matches_ref !== true) {
+        return {
+          allow: false,
+          reason: "Nama Perguruan Tinggi pada bukti Akreditasi belum terkonfirmasi cocok dengan SSCASN (cek visual 4a).",
+        };
+      }
+      if (checks.akred_prodi_matches_ref === false) {
+        return {
+          allow: false,
+          reason: "Program Studi pada bukti Akreditasi berbeda dengan Prodi yang dilamar (cek visual 4d).",
+        };
+      }
+      if (checks.akred_prodi_ok && checks.akred_prodi_checked && checks.akred_prodi_matches_ref !== true) {
+        return {
+          allow: false,
+          reason: "Program Studi pada bukti Akreditasi belum terkonfirmasi cocok dengan Prodi yang dilamar (cek visual 4d).",
+        };
+      }
     }
 
     const findings = Array.isArray(transkripData.findings) ? transkripData.findings : [];
@@ -858,14 +916,19 @@ window.VerdokRulesEngine = (function () {
       : checks.transkrip_tte
       ? "TTE/QR"
       : `toleransi tanpa cap basah (${checks.cap_basah_exempt_pt})`;
-    const akredScope =
-      checks.akred_pt_ok && checks.akred_prodi_ok
-        ? "PT+Prodi"
-        : checks.akred_pt_ok
-        ? "PT (toleransi salah satu)"
-        : "Prodi (toleransi salah satu)";
-    const akredValNote = checks.akred_validity === "jeda" ? "jeda sah" : "berlaku";
-    const akredLabel = `Akreditasi ${akredScope} (${akredValNote})`;
+    let akredLabel;
+    if (akredInlineMsOk) {
+      akredLabel = "Akreditasi Inline (Transkrip)";
+    } else {
+      const akredScope =
+        checks.akred_pt_ok && checks.akred_prodi_ok
+          ? "PT+Prodi"
+          : checks.akred_pt_ok
+          ? "PT (toleransi salah satu)"
+          : "Prodi (toleransi salah satu)";
+      const akredValNote = checks.akred_validity === "jeda" ? "jeda sah" : "berlaku";
+      akredLabel = `Akreditasi ${akredScope} (${akredValNote})`;
+    }
     return {
       allow: true,
       reason: `Transkrip (${checks.title_matched || "OK"}, ${authLabel}, IPK ${ocrIpk.toFixed(2)}) + Prodi MS + ${akredLabel} + identitas & usia S-1 bersih.`,
@@ -1206,6 +1269,475 @@ window.VerdokRulesEngine = (function () {
     };
   }
 
+  const METERAI_PROBLEM_RE =
+    /\b(?:berulang|ganda|duplikat|tidak\s+valid|invalid|warning|error|tms|palsu|batal|gagal|kadaluarsa|kedaluwarsa|tidak\s+sah|sudah\s+digunakan|pernah\s+dipakai)\b/i;
+
+  function hasProblematicMeteraiInfo(meteraiInfo) {
+    const text = String(meteraiInfo || "").trim();
+    return Boolean(text && METERAI_PROBLEM_RE.test(text));
+  }
+
+  /**
+   * Enforce strict identity cross-check (no mismatch, Nama confirmed match, optional NIK/DOB match).
+   */
+  function validateStrictIdentityCc(cc, { docLabel, requireNikOrDobMatch = false } = {}) {
+    const obj = cc || {};
+    if (obj.has_mismatch) {
+      return { ok: false, reason: `Identitas pada ${docLabel} berbeda dengan referensi e-KTP/SSCASN.` };
+    }
+    const fields = obj.fields || {};
+    const namaSt = fields.nama?.status || "";
+    const nikSt = fields.nik?.status || "";
+    const tglSt = fields.tgl_lahir?.status || "";
+    if (namaSt === "mismatch" || nikSt === "mismatch" || tglSt === "mismatch") {
+      return { ok: false, reason: `Identitas pada ${docLabel} berbeda dengan referensi e-KTP/SSCASN.` };
+    }
+    if (namaSt !== "match") {
+      return { ok: false, reason: `Nama pada ${docLabel} wajib terbaca & cocok dengan e-KTP/SSCASN.` };
+    }
+    if (requireNikOrDobMatch && nikSt !== "match" && tglSt !== "match") {
+      return {
+        ok: false,
+        reason: `NIK dan Tanggal Lahir pada ${docLabel} tidak terbaca/cocok dengan SSCASN.`,
+      };
+    }
+    return { ok: true, reason: "" };
+  }
+
+  /**
+   * 0ms biodata precheck for S-1 Strict MS hunting before opening any PDF.
+   */
+  function evaluateS1BiodataStrictMsPrecheck({
+    usiaChecks = [],
+    prodiCheck = null,
+    ipkCheck = null,
+    tglKtp = "",
+    tglIjazah = "",
+    jabatan = "",
+    prodi = "",
+    ipk = "",
+  } = {}) {
+    if (!String(jabatan || "").trim()) {
+      return { ok: false, reason: "Jabatan pada SSCASN kosong." };
+    }
+    if (!String(prodi || "").trim()) {
+      return { ok: false, reason: "Program Studi pada SSCASN kosong." };
+    }
+    const ipkRaw = String(ipk ?? "").trim();
+    if (!ipkRaw) {
+      return { ok: false, reason: "IPK pada SSCASN kosong." };
+    }
+    const ipkNum = /^\d+(?:[.,]\d+)?$/.test(ipkRaw) ? parseFloat(ipkRaw.replace(",", ".")) : NaN;
+    if (Number.isNaN(ipkNum) || ipkNum < 2.75) {
+      return { ok: false, reason: `IPK SSCASN (${ipkRaw}) belum memenuhi minimal 2,75.` };
+    }
+
+    const usiaOk = validateS1UsiaAndDobClean(usiaChecks, tglKtp, tglIjazah);
+    if (!usiaOk.ok) {
+      return usiaOk;
+    }
+
+    if (!prodiCheck || String(prodiCheck.severity || "").toUpperCase() !== "MS") {
+      return {
+        ok: false,
+        reason: `Kualifikasi Program Studi SSCASN belum MS (${prodiCheck?.title || "perlu Kompulir/tidak sesuai"}).`,
+      };
+    }
+    if (!ipkCheck || String(ipkCheck.severity || "").toUpperCase() !== "MS") {
+      return {
+        ok: false,
+        reason: `IPK SSCASN belum terkonfirmasi MS (${ipkCheck?.title || "minimal 2,75"}).`,
+      };
+    }
+
+    return { ok: true, reason: "Biodata S-1 (Usia, Prodi & IPK SSCASN) bersih MS." };
+  }
+
+  /**
+   * Strict S-1 Transkrip + Akreditasi evaluator (Stage 3 fail-closed gate before KTP/Lamaran).
+   */
+  function evaluateS1StrictMsTranskrip({
+    usiaChecks = [],
+    prodiCheck = null,
+    prodiOcrCheck = null,
+    ipkCheck = null,
+    transkripData = null,
+    ktpRef = {},
+    sscasnIdentity = {},
+    tglLulusRef = "",
+    tahunLulusRef = "",
+    perguruanTinggiRef = "",
+    strictProdiIpk = true,
+  } = {}) {
+    if (!transkripData || !transkripData.ok || transkripData.corrupt) {
+      return { ok: false, reason: "Dokumen Transkrip + Akreditasi gagal dibaca atau corrupt." };
+    }
+    if (transkripData.doc_type && transkripData.doc_type !== "transkrip") {
+      return { ok: false, reason: "Jenis dokumen bukan Transkrip Nilai S-1." };
+    }
+
+    const autoValid = evaluateS1TranskripAutoValid({
+      usiaChecks,
+      prodiCheck,
+      prodiOcrCheck,
+      ipkCheck,
+      transkripData,
+      ktpRef,
+      sscasnIdentity,
+    });
+    if (!autoValid.allow) {
+      return { ok: false, reason: autoValid.reason };
+    }
+
+    const checks = transkripData.checks || {};
+    if (checks.non_s1_jenjang_found) {
+      return {
+        ok: false,
+        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3m).`,
+      };
+    }
+
+    const idOk = validateStrictIdentityCc(transkripData.cross_check, {
+      docLabel: "Transkrip",
+      requireNikOrDobMatch: false,
+    });
+    if (!idOk.ok) {
+      return idOk;
+    }
+
+    if (strictProdiIpk !== false) {
+      const prodiFound = String(checks.prodi_found || "").trim();
+      if (!prodiFound || checks.prodi_matches_ref !== true) {
+        return {
+          ok: false,
+          reason: "Program Studi pada Transkrip wajib terbaca OCR dan cocok dengan SSCASN.",
+        };
+      }
+      if (!prodiOcrCheck || String(prodiOcrCheck.severity || "").toUpperCase() !== "MS") {
+        return {
+          ok: false,
+          reason: `Program Studi hasil OCR Transkrip belum MS (${prodiOcrCheck?.title || "cek manual"}).`,
+        };
+      }
+      if (checks.ipk_matches_ref !== true) {
+        return {
+          ok: false,
+          reason: "IPK pada Transkrip wajib terbaca OCR dan cocok dengan inputan SSCASN.",
+        };
+      }
+
+      if (checks.akred_present) {
+        if (!String(perguruanTinggiRef || "").trim()) {
+          return {
+            ok: false,
+            reason: "Nama Perguruan Tinggi pada SSCASN kosong — wajib ada untuk memverifikasi Akreditasi.",
+          };
+        }
+        if (checks.akred_pt_checked !== true || checks.akred_pt_matches_ref !== true) {
+          return {
+            ok: false,
+            reason: "Nama Perguruan Tinggi pada bukti Akreditasi belum terkonfirmasi cocok dengan SSCASN.",
+          };
+        }
+        if (checks.akred_multi_row_ambiguous) {
+          return {
+            ok: false,
+            reason: "Tabel Akreditasi multi-baris belum terisolasi per Program Studi pelamar.",
+          };
+        }
+
+        const gradDateFound = String(checks.grad_date_found || "").trim();
+        const gradMs = parseIsoDateUtcMs(gradDateFound);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(gradDateFound) || gradMs === null || checks.akred_grad_exact === false) {
+          return {
+            ok: false,
+            reason: "Tanggal Kelulusan/Yudisium eksak (YYYY-MM-DD) pada Transkrip belum terbaca OCR.",
+          };
+        }
+        if (!Array.isArray(checks.akred_ranges) || checks.akred_ranges.length === 0) {
+          return { ok: false, reason: "Rentang masa berlaku Akreditasi tidak terbaca OCR." };
+        }
+        if (!["valid", "jeda"].includes(checks.akred_validity)) {
+          return { ok: false, reason: "Masa berlaku Akreditasi tidak mencakup tanggal kelulusan." };
+        }
+
+        const gradYear = Number(gradDateFound.slice(0, 4));
+        const tahunMatch = String(tahunLulusRef || "").trim().match(/\b((?:19|20)\d{2})\b/);
+        const tglRefStr = String(tglLulusRef || "").trim();
+        const tglRefMs = parseIsoDateUtcMs(tglRefStr);
+        if (tglRefStr && /^\d{4}-\d{2}-\d{2}$/.test(tglRefStr) && tglRefMs !== null) {
+          const daysEarlier = (gradMs - tglRefMs) / 86400000;
+          if (daysEarlier > 60) {
+            return {
+              ok: false,
+              reason: `Tanggal Ijazah SSCASN (${tglRefStr}) lebih awal > 60 hari dari Tanggal Kelulusan OCR (${gradDateFound}).`,
+            };
+          }
+        }
+        const effRefYear = tahunMatch
+          ? Number(tahunMatch[1])
+          : tglRefMs !== null
+          ? new Date(tglRefMs).getUTCFullYear()
+          : null;
+        if (effRefYear !== null && Math.abs(gradYear - effRefYear) > 1) {
+          return {
+            ok: false,
+            reason: `Tahun kelulusan OCR (${gradYear}) berselisih > 1 tahun dengan Tahun Lulus SSCASN (${effRefYear}).`,
+          };
+        }
+      } else {
+        const pageCount = Number(transkripData.page_count) || 1;
+        if (checks.akred_inline_ms !== true) {
+          return {
+            ok: false,
+            reason: "Bukti Akreditasi tidak terlampir dan tidak ada keterangan Terakreditasi inline yang kuat.",
+          };
+        }
+        if (pageCount >= 2 && (checks.any_page_blurry || checks.has_sparse_extra_page)) {
+          return {
+            ok: false,
+            reason: "PDF 2+ halaman dengan akreditasi inline memiliki halaman tambahan buram/kosong.",
+          };
+        }
+      }
+    }
+
+    return { ok: true, reason: autoValid.reason };
+  }
+
+  function findBlockingFinding(findings, severities = ["TMS", "WARN"]) {
+    const list = Array.isArray(findings) ? findings : [];
+    return list.find((f) => severities.includes(String(f?.severity || "").toUpperCase())) || null;
+  }
+
+  function evaluateStrictMsKtp(ktpData) {
+    if (!ktpData || !ktpData.ok || ktpData.corrupt) {
+      return { ok: false, reason: "Dokumen e-KTP gagal dibaca atau corrupt." };
+    }
+    if (ktpData.doc_type && ktpData.doc_type !== "ktp") {
+      return { ok: false, reason: "Jenis dokumen bukan e-KTP." };
+    }
+    const ktpBlocker = findBlockingFinding(ktpData.findings, ["TMS", "WARN"]);
+    if (ktpBlocker) {
+      return { ok: false, reason: `e-KTP belum bersih (${ktpBlocker.title || "ada temuan TMS/WARN"}).` };
+    }
+    return validateStrictIdentityCc(ktpData.cross_check, {
+      docLabel: "e-KTP",
+      requireNikOrDobMatch: true,
+    });
+  }
+
+  function evaluateStrictMsSuratLamaran({
+    lamaranData,
+    ktpData,
+    ktpRef,
+    sscasnIdentity,
+    meteraiInfo,
+    strictLamaran,
+  }) {
+    if (!lamaranData || !lamaranData.ok || lamaranData.corrupt) {
+      return { ok: false, reason: "Dokumen Surat Lamaran gagal dibaca atau corrupt.", lamaranNeedsVisualCheck: false };
+    }
+    if (lamaranData.doc_type && lamaranData.doc_type !== "surat_lamaran") {
+      return { ok: false, reason: "Jenis dokumen bukan Surat Lamaran & Pernyataan.", lamaranNeedsVisualCheck: false };
+    }
+
+    const lmFindings = Array.isArray(lamaranData.findings) ? lamaranData.findings : [];
+    const lmTms = findBlockingFinding(lmFindings, ["TMS"]);
+    if (lmTms) {
+      return {
+        ok: false,
+        reason: `Surat Lamaran TMS (${lmTms.title || lmTms.tms_id || "tidak memenuhi syarat"}).`,
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+
+    const lmCc = lamaranData.cross_check || {};
+    const lmFields = lmCc.fields || {};
+    if (
+      lmCc.has_mismatch ||
+      lmFields.nama?.status === "mismatch" ||
+      lmFields.nik?.status === "mismatch" ||
+      lmFields.tgl_lahir?.status === "mismatch"
+    ) {
+      return { ok: false, reason: "Identitas pada Surat Lamaran berbeda dengan e-KTP.", lamaranNeedsVisualCheck: false };
+    }
+
+    const lamaranAutoValid = evaluateSuratLamaranAutoValid({ lamaranData, ktpData, ktpRef });
+    const lmWarn = findBlockingFinding(lmFindings, ["WARN"]);
+    const meteraiProblem = hasProblematicMeteraiInfo(meteraiInfo);
+
+    if (!strictLamaran) {
+      const lamaranNeedsVisualCheck = !lamaranAutoValid.allow || Boolean(lmWarn) || meteraiProblem;
+      return {
+        ok: true,
+        reason: lamaranNeedsVisualCheck
+          ? "Biodata, e-KTP & Transkrip+Akreditasi S-1 ketat MS (Surat Lamaran perlu cek visual singkat)."
+          : "Seluruh syarat S-1 (Biodata, e-KTP, Transkrip+Akreditasi & Surat Lamaran) bersih MS.",
+        lamaranNeedsVisualCheck,
+      };
+    }
+
+    if (!lamaranAutoValid.allow) {
+      return {
+        ok: false,
+        reason: lamaranAutoValid.reason || "Surat Lamaran belum memenuhi syarat Auto-Valid penuh.",
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+    if (lmWarn) {
+      return {
+        ok: false,
+        reason: `Surat Lamaran masih memiliki WARN (${lmWarn.title || "cek visual"}).`,
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+
+    const lmPageCount = Number(lamaranData.page_count) || 0;
+    if (lmPageCount < 2) {
+      return {
+        ok: false,
+        reason: `Surat Lamaran + Pernyataan wajib minimal 2 halaman (terbaca ${lmPageCount}).`,
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+
+    const pts = lamaranData.checks?.pernyataan_points || null;
+    if (!pts || typeof pts !== "object") {
+      return {
+        ok: false,
+        reason: "Hasil deteksi 11 butir Surat Pernyataan tidak tersedia.",
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+    if (!Array.isArray(pts.missing_numbers) || pts.missing_numbers.length > 0) {
+      return {
+        ok: false,
+        reason: "Ada butir pernyataan yang hilang/tidak terbaca pada Surat Pernyataan.",
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+    if (!Array.isArray(pts.extra_numbers) || pts.extra_numbers.length > 0) {
+      return {
+        ok: false,
+        reason: "Terdeteksi poin tambahan di luar 11 butir baku Surat Pernyataan.",
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+    const butirCount = Number(pts.butir_count);
+    if (!Number.isFinite(butirCount) || butirCount < 10) {
+      return {
+        ok: false,
+        reason: `Butir Surat Pernyataan terbaca ${Number.isFinite(butirCount) ? butirCount : 0}/11 (< 10).`,
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+
+    const hasNikOrDobRef = Boolean(
+      String(ktpRef?.nik || sscasnIdentity?.nik || "").trim() ||
+        String(ktpRef?.tgl_lahir || sscasnIdentity?.tgl_lahir || "").trim()
+    );
+    const lmIdOk = validateStrictIdentityCc(lmCc, {
+      docLabel: "Surat Lamaran",
+      requireNikOrDobMatch:
+        hasNikOrDobRef ||
+        lmFields.nik?.status === "unreadable" ||
+        lmFields.tgl_lahir?.status === "unreadable",
+    });
+    if (!lmIdOk.ok) {
+      return { ok: false, reason: lmIdOk.reason, lamaranNeedsVisualCheck: false };
+    }
+
+    if (meteraiProblem) {
+      return {
+        ok: false,
+        reason: `Terdeteksi catatan masalah meterai pada SSCASN (${String(meteraiInfo).trim()}).`,
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+
+    return {
+      ok: true,
+      reason: "Seluruh syarat S-1 ketat (Biodata, e-KTP, Transkrip+Akreditasi & Surat Lamaran penuh) bersih MS.",
+      lamaranNeedsVisualCheck: false,
+    };
+  }
+
+  /**
+   * Full Stage 4 Strict MS S-1 evaluator combining extra docs, e-KTP, Transkrip+Akreditasi, and Surat Lamaran.
+   */
+  function evaluateS1StrictMs({
+    usiaChecks = [],
+    prodiCheck = null,
+    prodiOcrCheck = null,
+    ipkCheck = null,
+    ktpData = null,
+    transkripData = null,
+    lamaranData = null,
+    ktpRef = {},
+    sscasnIdentity = {},
+    tglLulusRef = "",
+    tahunLulusRef = "",
+    perguruanTinggiRef = "",
+    docFetchFailed = false,
+    extraDocs = [],
+    meteraiInfo = "",
+    strictProdiIpk = true,
+    strictLamaran = false,
+  } = {}) {
+    if (docFetchFailed) {
+      return {
+        ok: false,
+        reason: "Ada dokumen yang gagal diunduh/diambil dari SSCASN.",
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+
+    const extras = Array.isArray(extraDocs) ? extraDocs.filter(Boolean) : [];
+    if (extras.length > 0) {
+      const extraLabels = extras
+        .map((d) => (typeof d === "string" ? d : d?.label || d?.buttonText || d?.docType || "dokumen tambahan"))
+        .slice(0, 3)
+        .join(", ");
+      return {
+        ok: false,
+        reason: `Terdapat dokumen tambahan di halaman detail (${extraLabels}) — wajib cek manual.`,
+        lamaranNeedsVisualCheck: false,
+      };
+    }
+
+    const ktpEval = evaluateStrictMsKtp(ktpData);
+    if (!ktpEval.ok) {
+      return { ok: false, reason: ktpEval.reason, lamaranNeedsVisualCheck: false };
+    }
+
+    const trEval = evaluateS1StrictMsTranskrip({
+      usiaChecks,
+      prodiCheck,
+      prodiOcrCheck,
+      ipkCheck,
+      transkripData,
+      ktpRef,
+      sscasnIdentity,
+      tglLulusRef,
+      tahunLulusRef,
+      perguruanTinggiRef,
+      strictProdiIpk,
+    });
+    if (!trEval.ok) {
+      return { ok: false, reason: trEval.reason, lamaranNeedsVisualCheck: false };
+    }
+
+    return evaluateStrictMsSuratLamaran({
+      lamaranData,
+      ktpData,
+      ktpRef,
+      sscasnIdentity,
+      meteraiInfo,
+      strictLamaran,
+    });
+  }
+
   function extractTopLevelPdfDicts(raw) {
     const dicts = [];
     const len = raw.length;
@@ -1328,6 +1860,9 @@ window.VerdokRulesEngine = (function () {
     evaluateTranskripAutoTmsReason,
     evaluateSuratLamaranAutoTmsReason,
     evaluateS1BiodataInstantTms,
+    evaluateS1BiodataStrictMsPrecheck,
+    evaluateS1StrictMsTranskrip,
+    evaluateS1StrictMs,
     parsePdfPageCountFromBytes,
   };
 })();

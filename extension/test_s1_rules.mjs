@@ -748,13 +748,62 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
   }
 });
 
-test("1-page S-1 Transkrip with inline accreditation (WARN 4a) stays fail-closed: blocks Auto-Valid and does NOT auto-select TMS 4a dropdown (still selects 3d if B&W)", () => {
+test("1-page S-1 Transkrip inline accreditation: strong inline MS allows Auto-Valid; weak clue (WARN 4a) blocks Auto-Valid & skips 4a dropdown (still selects 3d if B&W)", () => {
   const usiaChecks = engine.checkUsia("1999-10-19", "1999-10-19", "S-1", RULES);
   const prodiCheck = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Ilmu Hukum", "S-1", RULES);
+  const prodiOcrCheck = engine.checkProdi("Analis Hukum Ahli Pertama", "Ilmu Hukum", "S-1", RULES);
   const ipkCheck = engine.checkIpk("3.55", "S-1");
   const ktpRef = { nik: "3273011910990001", nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" };
 
-  const inlineTrData = {
+  // 1. Strong inline accreditation (akred_inline_ms: true, MS finding) -> Auto-Valid ALLOWED, no TMS dropdown
+  const strongInlineTrData = {
+    ok: true,
+    corrupt: false,
+    page_count: 1,
+    ipk_found: 3.55,
+    cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+    checks: {
+      transkrip_color: true,
+      title_ok: true,
+      title_matched: "Transkrip Akademik",
+      bottom_stamp: true,
+      ipk_found: 3.55,
+      ipk_matches_ref: true,
+      prodi_found: "Ilmu Hukum",
+      prodi_matches_ref: true,
+      akred_present: false,
+      akred_inline_detected: true,
+      akred_inline_ms: true,
+      akred_inline_text: "Status : TERAKREDITASI BAN-PT",
+    },
+    findings: [
+      { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+      { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
+    ],
+  };
+
+  const strongAutoValid = engine.evaluateS1TranskripAutoValid({
+    usiaChecks,
+    prodiCheck,
+    prodiOcrCheck,
+    ipkCheck,
+    transkripData: strongInlineTrData,
+    ktpRef,
+    sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
+  });
+  assert.equal(strongAutoValid.allow, true, "Strong inline accreditation MS must allow Auto-Valid when all other checks clean");
+  assert.match(strongAutoValid.reason, /Akreditasi Inline \(Transkrip\)/i);
+
+  const strongAutoTms = engine.evaluateTranskripAutoTmsReason({
+    usiaChecks,
+    prodiCheck,
+    ipkCheck,
+    transkripData: strongInlineTrData,
+  });
+  assert.equal(strongAutoTms.select, false, "Strong inline accreditation MS must NOT select TMS dropdown");
+
+  // 2. Weak inline clue (akred_inline_detected: true, akred_inline_ms: false, WARN 4a) -> Auto-Valid BLOCKED, no 4a dropdown
+  const weakInlineTrData = {
     ok: true,
     corrupt: false,
     page_count: 1,
@@ -770,7 +819,8 @@ test("1-page S-1 Transkrip with inline accreditation (WARN 4a) stays fail-closed
       prodi_matches_ref: true,
       akred_present: false,
       akred_inline_detected: true,
-      akred_inline_text: "Status : TERAKREDITASI BAN-PT",
+      akred_inline_ms: false,
+      akred_inline_text: "Cek keaslian pada laman PDDIKTI",
     },
     findings: [
       { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
@@ -782,24 +832,24 @@ test("1-page S-1 Transkrip with inline accreditation (WARN 4a) stays fail-closed
     usiaChecks,
     prodiCheck,
     ipkCheck,
-    transkripData: inlineTrData,
+    transkripData: weakInlineTrData,
     ktpRef,
     sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
   });
-  assert.equal(autoValid.allow, false, "Inline accreditation WARN 4a must NEVER auto-validate");
+  assert.equal(autoValid.allow, false, "Weak inline accreditation clue WARN 4a must NEVER auto-validate");
 
   const autoTms = engine.evaluateTranskripAutoTmsReason({
     usiaChecks,
     prodiCheck,
     ipkCheck,
-    transkripData: inlineTrData,
+    transkripData: weakInlineTrData,
   });
-  assert.equal(autoTms.select, false, "Inline accreditation WARN 4a must NEVER auto-select TMS 4a dropdown");
+  assert.equal(autoTms.select, false, "Weak inline accreditation clue WARN 4a must NEVER auto-select TMS 4a dropdown");
 
   // When combined with genuine B&W TMS 3d, auto-selects 3d (not 4a)
   const inlineBwData = {
-    ...inlineTrData,
-    checks: { ...inlineTrData.checks, transkrip_color: false, bottom_stamp: false, grayscale_bottom_stamp: true },
+    ...weakInlineTrData,
+    checks: { ...weakInlineTrData.checks, transkrip_color: false, bottom_stamp: false, grayscale_bottom_stamp: true },
     findings: [
       { severity: "TMS", title: "Transkrip Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
       { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" },
@@ -813,4 +863,592 @@ test("1-page S-1 Transkrip with inline accreditation (WARN 4a) stays fail-closed
   });
   assert.equal(autoTmsBw.select, true);
   assert.equal(autoTmsBw.tmsId, "3d");
+});
+
+test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_multi_row_ambiguous, non_s1_jenjang_found, and 2-page blurry/sparse inline MS", () => {
+  // 1. Explicit akred_grad_exact === false (year-only fallback) blocks SS accreditation
+  const yearOnly = makeCleanS1Inputs();
+  yearOnly.transkripData.checks.akred_grad_exact = false;
+  yearOnly.transkripData.checks.akred_grad_used = "2023";
+  const yearOnlyRes = engine.evaluateS1TranskripAutoValid(yearOnly);
+  assert.equal(yearOnlyRes.allow, false);
+  assert.match(yearOnlyRes.reason, /tanggal|kelulusan|eksak/i);
+
+  // Explicit akred_grad_exact === true still passes
+  const exactGrad = makeCleanS1Inputs();
+  exactGrad.transkripData.checks.akred_grad_exact = true;
+  assert.equal(engine.evaluateS1TranskripAutoValid(exactGrad).allow, true);
+
+  // 2. Multi-row Bianglala ambiguous blocks Auto-Valid
+  const ambig = makeCleanS1Inputs();
+  ambig.transkripData.checks.akred_multi_row_ambiguous = true;
+  const ambigRes = engine.evaluateS1TranskripAutoValid(ambig);
+  assert.equal(ambigRes.allow, false);
+  assert.match(ambigRes.reason, /multi-baris|program studi|ambig/i);
+
+  // 3. Disguised non-S1 jenjang on Transkrip blocks Auto-Valid
+  const nonS1 = makeCleanS1Inputs();
+  nonS1.transkripData.checks.non_s1_jenjang_found = "D-IV";
+  const nonS1Res = engine.evaluateS1TranskripAutoValid(nonS1);
+  assert.equal(nonS1Res.allow, false);
+  assert.match(nonS1Res.reason, /D-IV|non-S-?1|jenjang/i);
+
+  // 4. 2-page inline MS blocked when has_sparse_extra_page or any_page_blurry is true, allowed when both false
+  const make2PageInline = (overrides = {}) => {
+    const inp = makeCleanS1Inputs();
+    inp.transkripData.page_count = 2;
+    inp.transkripData.checks = {
+      ...inp.transkripData.checks,
+      akred_present: false,
+      akred_pt_ok: false,
+      akred_prodi_ok: false,
+      akred_source_ok: false,
+      akred_validity: "unverified",
+      akred_inline_ms: true,
+      akred_inline_detected: true,
+      any_page_blurry: false,
+      has_sparse_extra_page: false,
+      ...overrides,
+    };
+    inp.transkripData.findings = [
+      { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+      { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
+    ];
+    return inp;
+  };
+  assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline()).allow, true);
+  assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline({ has_sparse_extra_page: true })).allow, false);
+  assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline({ any_page_blurry: true })).allow, false);
+});
+
+test("evaluateS1BiodataStrictMsPrecheck validates 0ms SSCASN strict MS readiness and blocks gaps/Kompulir/TMS", () => {
+  assert.equal(typeof engine.evaluateS1BiodataStrictMsPrecheck, "function");
+
+  const msUsia = engine.checkUsia("1999-10-19", "1999-10-19", "S-1", RULES);
+  const msProdi = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Ilmu Hukum", "S-1", RULES);
+  const msIpk = engine.checkIpk("3.52", "S-1");
+
+  const clean = engine.evaluateS1BiodataStrictMsPrecheck({
+    usiaChecks: msUsia,
+    prodiCheck: msProdi,
+    ipkCheck: msIpk,
+    tglKtp: "1999-10-19",
+    tglIjazah: "1999-10-19",
+    jabatan: "Analis Hukum Ahli Pertama",
+    prodi: "S-1 Ilmu Hukum",
+    ipk: "3.52",
+  });
+  assert.equal(clean.ok, true);
+
+  // Comma decimal IPK also works
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: msUsia,
+      prodiCheck: msProdi,
+      ipkCheck: engine.checkIpk("2,75", "S-1"),
+      tglKtp: "1999-10-19",
+      tglIjazah: "1999-10-19",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+      ipk: "2,75",
+    }).ok,
+    true
+  );
+
+  // Rejects empty jabatan / prodi / ipk
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: msUsia,
+      prodiCheck: msProdi,
+      ipkCheck: msIpk,
+      tglKtp: "1999-10-19",
+      tglIjazah: "1999-10-19",
+      jabatan: "",
+      prodi: "S-1 Ilmu Hukum",
+      ipk: "3.52",
+    }).ok,
+    false
+  );
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: msUsia,
+      prodiCheck: msProdi,
+      ipkCheck: msIpk,
+      tglKtp: "1999-10-19",
+      tglIjazah: "1999-10-19",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "   ",
+      ipk: "3.52",
+    }).ok,
+    false
+  );
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: msUsia,
+      prodiCheck: msProdi,
+      ipkCheck: msIpk,
+      tglKtp: "1999-10-19",
+      tglIjazah: "1999-10-19",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+      ipk: "",
+    }).ok,
+    false
+  );
+
+  // Rejects Kompulir WARN prodi & Prodi TMS
+  const kompulirProdi = engine.checkProdi("Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV", RULES);
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: msUsia,
+      prodiCheck: kompulirProdi,
+      ipkCheck: msIpk,
+      tglKtp: "1999-10-19",
+      tglIjazah: "1999-10-19",
+      jabatan: "Pranata Komputer Ahli Pertama",
+      prodi: "D-IV Teknologi Rekayasa Perangkat Lunak",
+      ipk: "3.52",
+    }).ok,
+    false
+  );
+
+  // Rejects Usia TMS & KTP/Ijazah DOB conflict
+  const tmsUsia = engine.checkUsia("1985-01-01", "1985-01-01", "S-1", RULES);
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: tmsUsia,
+      prodiCheck: msProdi,
+      ipkCheck: msIpk,
+      tglKtp: "1985-01-01",
+      tglIjazah: "1985-01-01",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+      ipk: "3.52",
+    }).ok,
+    false
+  );
+  const conflictUsia = engine.checkUsia("1999-10-19", "1999-10-20", "S-1", RULES);
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: conflictUsia,
+      prodiCheck: msProdi,
+      ipkCheck: msIpk,
+      tglKtp: "1999-10-19",
+      tglIjazah: "1999-10-20",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+      ipk: "3.52",
+    }).ok,
+    false
+  );
+  // Explicit tglKtp !== tglIjazah rejected even if usiaChecks mocked MS
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: msUsia,
+      prodiCheck: msProdi,
+      ipkCheck: msIpk,
+      tglKtp: "1999-10-19",
+      tglIjazah: "1999-10-20",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+      ipk: "3.52",
+    }).ok,
+    false
+  );
+
+  // Rejects IPK < 2.75
+  assert.equal(
+    engine.evaluateS1BiodataStrictMsPrecheck({
+      usiaChecks: msUsia,
+      prodiCheck: msProdi,
+      ipkCheck: engine.checkIpk("2.74", "S-1"),
+      tglKtp: "1999-10-19",
+      tglIjazah: "1999-10-19",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+      ipk: "2.74",
+    }).ok,
+    false
+  );
+});
+
+function makeStrictMsTranskripInputs() {
+  const base = makeCleanS1Inputs();
+  base.prodiOcrCheck = { severity: "MS", title: 'Prodi MS — Cocok dengan "S-1 Ilmu Hukum"', tms_id: "" };
+  base.transkripData.page_count = 2;
+  base.transkripData.checks = {
+    ...base.transkripData.checks,
+    grad_date_found: "2023-07-15",
+    akred_grad_used: "2023-07-15",
+    akred_grad_exact: true,
+    akred_multi_row_ambiguous: false,
+    non_s1_jenjang_found: "",
+    any_page_blurry: false,
+    has_sparse_extra_page: false,
+    akred_pt_checked: true,
+    akred_pt_matches_ref: true,
+    akred_prodi_checked: true,
+    akred_prodi_matches_ref: true,
+    akred_ranges: [["2020-01-01", "2025-01-01"]],
+    akred_validity: "valid",
+  };
+  return {
+    ...base,
+    tglLulusRef: "2023-08-01",
+    tahunLulusRef: "2023",
+    perguruanTinggiRef: "Universitas Padjadjaran",
+    strictProdiIpk: true,
+  };
+}
+
+test("evaluateS1StrictMsTranskrip passes on clean SS Akreditasi & strong inline MS, and closes every loophole", () => {
+  assert.equal(typeof engine.evaluateS1StrictMsTranskrip, "function");
+
+  // 1. Clean 2-page SS Akreditasi (valid & jeda)
+  assert.equal(engine.evaluateS1StrictMsTranskrip(makeStrictMsTranskripInputs()).ok, true);
+  const jedaInp = makeStrictMsTranskripInputs();
+  jedaInp.transkripData.checks.akred_validity = "jeda";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(jedaInp).ok, true);
+
+  // Valid SSCASN graduation consistency: Yudisium 2023-07-15 vs Ijazah 2023-06-01 (44 days earlier <= 60) -> PASS
+  const within60 = makeStrictMsTranskripInputs();
+  within60.tglLulusRef = "2023-06-01";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(within60).ok, true);
+
+  // 2. Clean 1-page strong inline MS (akred_present: false, akred_inline_ms: true)
+  const inlineOk = makeStrictMsTranskripInputs();
+  inlineOk.transkripData.page_count = 1;
+  inlineOk.transkripData.checks = {
+    title_ok: true,
+    title_matched: "Transkrip Akademik",
+    bottom_stamp: true,
+    transkrip_tte: false,
+    transkrip_color: true,
+    legalisir_detected: false,
+    ipk_found: 3.52,
+    ipk_matches_ref: true,
+    prodi_found: "Ilmu Hukum",
+    prodi_matches_ref: true,
+    is_ptln: false,
+    non_s1_jenjang_found: "",
+    any_page_blurry: false,
+    has_sparse_extra_page: false,
+    akred_present: false,
+    akred_inline_ms: true,
+    akred_inline_detected: true,
+  };
+  inlineOk.transkripData.findings = [
+    { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+    { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
+  ];
+  assert.equal(engine.evaluateS1StrictMsTranskrip(inlineOk).ok, true);
+
+  // 3. Reject every loophole!
+  // a) OCR didn't read Prodi / prodi_matches_ref: null
+  const noProdiFound = makeStrictMsTranskripInputs();
+  noProdiFound.transkripData.checks.prodi_found = "";
+  noProdiFound.transkripData.checks.prodi_matches_ref = null;
+  assert.equal(engine.evaluateS1StrictMsTranskrip(noProdiFound).ok, false);
+
+  // b) OCR didn't match IPK (ipk_matches_ref: null)
+  const noIpkMatch = makeStrictMsTranskripInputs();
+  noIpkMatch.transkripData.checks.ipk_matches_ref = null;
+  assert.equal(engine.evaluateS1StrictMsTranskrip(noIpkMatch).ok, false);
+
+  // c) Exact graduation date not read by OCR when akred_present: true
+  const noGradDate = makeStrictMsTranskripInputs();
+  noGradDate.transkripData.checks.grad_date_found = "";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(noGradDate).ok, false);
+
+  // d) Empty akred_ranges when akred_present: true
+  const noRanges = makeStrictMsTranskripInputs();
+  noRanges.transkripData.checks.akred_ranges = [];
+  assert.equal(engine.evaluateS1StrictMsTranskrip(noRanges).ok, false);
+
+  // e) Year discrepancy > 1 between grad_date_found and tahunLulusRef
+  const yearMismatch = makeStrictMsTranskripInputs();
+  yearMismatch.transkripData.checks.grad_date_found = "2020-05-01";
+  yearMismatch.tahunLulusRef = "2023";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(yearMismatch).ok, false);
+
+  // f) SSCASN tglLulusRef > 60 days earlier than OCR Yudisium grad_date_found
+  const ijazahTooEarly = makeStrictMsTranskripInputs();
+  ijazahTooEarly.tglLulusRef = "2023-01-01";
+  ijazahTooEarly.transkripData.checks.grad_date_found = "2023-08-15";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(ijazahTooEarly).ok, false);
+
+  // g) Empty perguruanTinggiRef or akred_pt_checked: false when akred_present: true
+  const noPtRef = makeStrictMsTranskripInputs();
+  noPtRef.perguruanTinggiRef = "";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(noPtRef).ok, false);
+
+  const ptUnchecked = makeStrictMsTranskripInputs();
+  ptUnchecked.transkripData.checks.akred_pt_checked = false;
+  assert.equal(engine.evaluateS1StrictMsTranskrip(ptUnchecked).ok, false);
+
+  // h) akred_multi_row_ambiguous: true
+  const multiRowAmbig = makeStrictMsTranskripInputs();
+  multiRowAmbig.transkripData.checks.akred_multi_row_ambiguous = true;
+  assert.equal(engine.evaluateS1StrictMsTranskrip(multiRowAmbig).ok, false);
+
+  // i) non_s1_jenjang_found: "D-III"
+  const nonS1D3 = makeStrictMsTranskripInputs();
+  nonS1D3.transkripData.checks.non_s1_jenjang_found = "D-III";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(nonS1D3).ok, false);
+
+  // j) Transkrip nama status "unreadable" even when tgl_lahir is "match" (AND identity rule)
+  const namaUnreadable = makeStrictMsTranskripInputs();
+  namaUnreadable.transkripData.cross_check.fields.nama.status = "unreadable";
+  namaUnreadable.transkripData.cross_check.fields.tgl_lahir.status = "match";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(namaUnreadable).ok, false);
+
+  // k) Weak inline clue (akred_inline_ms: false, akred_inline_detected: true)
+  const weakInline = makeStrictMsTranskripInputs();
+  weakInline.transkripData.page_count = 1;
+  weakInline.transkripData.checks = {
+    ...weakInline.transkripData.checks,
+    akred_present: false,
+    akred_inline_ms: false,
+    akred_inline_detected: true,
+  };
+  weakInline.transkripData.findings = [
+    { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual", tms_id: "4a" },
+  ];
+  assert.equal(engine.evaluateS1StrictMsTranskrip(weakInline).ok, false);
+
+  // l) 2-page inline MS with sparse or blurry extra page rejected
+  const sparse2pInline = makeStrictMsTranskripInputs();
+  sparse2pInline.transkripData.page_count = 2;
+  sparse2pInline.transkripData.checks = {
+    ...sparse2pInline.transkripData.checks,
+    akred_present: false,
+    akred_inline_ms: true,
+    akred_inline_detected: true,
+    has_sparse_extra_page: true,
+  };
+  assert.equal(engine.evaluateS1StrictMsTranskrip(sparse2pInline).ok, false);
+
+  const blurry2pInline = makeStrictMsTranskripInputs();
+  blurry2pInline.transkripData.page_count = 2;
+  blurry2pInline.transkripData.checks = {
+    ...blurry2pInline.transkripData.checks,
+    akred_present: false,
+    akred_inline_ms: true,
+    akred_inline_detected: true,
+    any_page_blurry: true,
+  };
+  assert.equal(engine.evaluateS1StrictMsTranskrip(blurry2pInline).ok, false);
+
+  // m) Boundary: 60 days earlier passes, 61 days earlier rejects; ±1 year passes
+  const exactly60 = makeStrictMsTranskripInputs();
+  exactly60.transkripData.checks.grad_date_found = "2023-07-15";
+  exactly60.tglLulusRef = "2023-05-16";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(exactly60).ok, true);
+
+  const days61 = makeStrictMsTranskripInputs();
+  days61.transkripData.checks.grad_date_found = "2023-07-15";
+  days61.tglLulusRef = "2023-05-15";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(days61).ok, false);
+
+  const plus1Year = makeStrictMsTranskripInputs();
+  plus1Year.transkripData.checks.grad_date_found = "2023-12-20";
+  plus1Year.tahunLulusRef = "2024";
+  plus1Year.tglLulusRef = "2024-01-15";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(plus1Year).ok, true);
+
+  // n) strictProdiIpk: false relaxes OCR Prodi/IPK/grad_date/PT requirement while keeping strict identity & Auto-Valid guards
+  const relaxedOcr = makeStrictMsTranskripInputs();
+  relaxedOcr.strictProdiIpk = false;
+  relaxedOcr.prodiOcrCheck = null;
+  relaxedOcr.perguruanTinggiRef = "";
+  relaxedOcr.transkripData.checks.prodi_found = "";
+  relaxedOcr.transkripData.checks.prodi_matches_ref = null;
+  relaxedOcr.transkripData.checks.ipk_matches_ref = null;
+  relaxedOcr.transkripData.checks.grad_date_found = "";
+  relaxedOcr.transkripData.checks.akred_pt_checked = false;
+  relaxedOcr.transkripData.checks.akred_pt_matches_ref = null;
+  assert.equal(engine.evaluateS1StrictMsTranskrip(relaxedOcr).ok, true);
+
+  const relaxedStillChecksNama = makeStrictMsTranskripInputs();
+  relaxedStillChecksNama.strictProdiIpk = false;
+  relaxedStillChecksNama.transkripData.cross_check.fields.nama.status = "unreadable";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(relaxedStillChecksNama).ok, false);
+});
+
+function makeStrictMsAllInputs(overrides = {}) {
+  const trInputs = makeStrictMsTranskripInputs();
+  return {
+    ...trInputs,
+    ktpData: {
+      ok: true,
+      corrupt: false,
+      doc_type: "ktp",
+      cross_check: {
+        has_mismatch: false,
+        fields: {
+          nik: { status: "match" },
+          nama: { status: "match" },
+          tgl_lahir: { status: "match" },
+        },
+      },
+      findings: [{ severity: "MS", title: "Identitas e-KTP Cocok dengan SSCASN", tms_id: "" }],
+    },
+    lamaranData: {
+      ok: true,
+      corrupt: false,
+      doc_type: "surat_lamaran",
+      page_count: 2,
+      checks: {
+        tujuan_status: "ms",
+        pernyataan_points: {
+          present_numbers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+          missing_numbers: [],
+          extra_numbers: [],
+          butir_count: 11,
+          complete: true,
+        },
+        lamaran_fields: { checked: true, has_issue: false },
+      },
+      surat_lamaran_auth: {
+        eligible_auto_valid: true,
+        meterai: { confidence: "high", kind: "meterai_tempel", colored: true },
+        signature: { confidence: "high", kind: "ttd_basah", ink_color: "black" },
+        block_reasons: [],
+      },
+      cross_check: {
+        has_mismatch: false,
+        fields: {
+          nik: { status: "match" },
+          nama: { status: "match" },
+          tgl_lahir: { status: "match" },
+        },
+      },
+      findings: [{ severity: "MS", title: "Surat Lamaran & Pernyataan MS", tms_id: "" }],
+    },
+    docFetchFailed: false,
+    extraDocs: [],
+    meteraiInfo: "Berkas menggunakan meterai tempel",
+    strictLamaran: false,
+    ...overrides,
+  };
+}
+
+test("evaluateS1StrictMs handles default relaxed Surat Lamaran, opt-in strictLamaran, KTP AND identity, docFetchFailed, and extraDocs", () => {
+  assert.equal(typeof engine.evaluateS1StrictMs, "function");
+
+  // 1. Fully clean passes with lamaranNeedsVisualCheck: false
+  const cleanAll = engine.evaluateS1StrictMs(makeStrictMsAllInputs());
+  assert.equal(cleanAll.ok, true);
+  assert.equal(cleanAll.lamaranNeedsVisualCheck, false);
+
+  // 2. Default (strictLamaran: false): PASSES with lamaranNeedsVisualCheck: true when Surat Lamaran has WARN (meterai/TTD/butir)
+  const warnLamaran = makeStrictMsAllInputs();
+  warnLamaran.lamaranData.surat_lamaran_auth.eligible_auto_valid = false;
+  warnLamaran.lamaranData.surat_lamaran_auth.meterai.confidence = "low";
+  warnLamaran.lamaranData.findings.push({
+    severity: "WARN",
+    title: "Meterai Tempel Perlu Cek Visual",
+    tms_id: "",
+  });
+  const relaxedPass = engine.evaluateS1StrictMs(warnLamaran);
+  assert.equal(relaxedPass.ok, true);
+  assert.equal(relaxedPass.lamaranNeedsVisualCheck, true);
+
+  // 3. Default (strictLamaran: false): REJECTS when Surat Lamaran has TMS (2g / 2a), cross_check mismatch, or corrupt
+  const tms2g = makeStrictMsAllInputs();
+  tms2g.lamaranData.findings.push({ severity: "TMS", title: "Tujuan Salah Instansi", tms_id: "2g" });
+  assert.equal(engine.evaluateS1StrictMs(tms2g).ok, false);
+
+  const tms2a = makeStrictMsAllInputs();
+  tms2a.lamaranData.findings.push({ severity: "TMS", title: "Surat Pernyataan Tidak Terlampir", tms_id: "2a" });
+  assert.equal(engine.evaluateS1StrictMs(tms2a).ok, false);
+
+  const lmMismatch = makeStrictMsAllInputs();
+  lmMismatch.lamaranData.cross_check.has_mismatch = true;
+  assert.equal(engine.evaluateS1StrictMs(lmMismatch).ok, false);
+
+  const lmCorrupt = makeStrictMsAllInputs();
+  lmCorrupt.lamaranData.corrupt = true;
+  assert.equal(engine.evaluateS1StrictMs(lmCorrupt).ok, false);
+
+  // 4. Opt-in (strictLamaran: true): PASSES when full strict Surat Lamaran passes
+  const strictClean = engine.evaluateS1StrictMs(makeStrictMsAllInputs({ strictLamaran: true }));
+  assert.equal(strictClean.ok, true);
+  assert.equal(strictClean.lamaranNeedsVisualCheck, false);
+
+  // Opt-in (strictLamaran: true) also allows butir_count === 10 + nama match + tgl_lahir match (nik unreadable)
+  const strictButir10 = makeStrictMsAllInputs({ strictLamaran: true });
+  strictButir10.lamaranData.checks.pernyataan_points.butir_count = 10;
+  strictButir10.lamaranData.cross_check.fields.nik.status = "unreadable";
+  assert.equal(engine.evaluateS1StrictMs(strictButir10).ok, true);
+
+  // Opt-in (strictLamaran: true): REJECTS WARN, <10 butir, missing/extra points, unreadable Nama, or problem meteraiInfo
+  const strictWarn = makeStrictMsAllInputs({ strictLamaran: true });
+  strictWarn.lamaranData.surat_lamaran_auth.eligible_auto_valid = false;
+  strictWarn.lamaranData.findings.push({ severity: "WARN", title: "Meterai Perlu Cek", tms_id: "" });
+  assert.equal(engine.evaluateS1StrictMs(strictWarn).ok, false);
+
+  const strictLowButir = makeStrictMsAllInputs({ strictLamaran: true });
+  strictLowButir.lamaranData.checks.pernyataan_points.butir_count = 9;
+  assert.equal(engine.evaluateS1StrictMs(strictLowButir).ok, false);
+
+  const strictMissingPt = makeStrictMsAllInputs({ strictLamaran: true });
+  strictMissingPt.lamaranData.checks.pernyataan_points.missing_numbers = [8];
+  assert.equal(engine.evaluateS1StrictMs(strictMissingPt).ok, false);
+
+  const strictExtraPt = makeStrictMsAllInputs({ strictLamaran: true });
+  strictExtraPt.lamaranData.checks.pernyataan_points.extra_numbers = [12];
+  assert.equal(engine.evaluateS1StrictMs(strictExtraPt).ok, false);
+
+  const strictPage1 = makeStrictMsAllInputs({ strictLamaran: true });
+  strictPage1.lamaranData.page_count = 1;
+  assert.equal(engine.evaluateS1StrictMs(strictPage1).ok, false);
+
+  const strictLmNamaUnreadable = makeStrictMsAllInputs({ strictLamaran: true });
+  strictLmNamaUnreadable.lamaranData.cross_check.fields.nama.status = "unreadable";
+  assert.equal(engine.evaluateS1StrictMs(strictLmNamaUnreadable).ok, false);
+
+  for (const badMeterai of [
+    "Berkas menggunakan meterai berulang",
+    "Berkas menggunakan meterai tidak valid",
+    "Berkas menggunakan meterai ganda / duplikat",
+  ]) {
+    assert.equal(
+      engine.evaluateS1StrictMs(makeStrictMsAllInputs({ strictLamaran: true, meteraiInfo: badMeterai })).ok,
+      false,
+      `strictLamaran must reject meteraiInfo="${badMeterai}"`
+    );
+  }
+
+  // 5. Rejects docFetchFailed, extraDocs, missing/corrupt ktpData, KTP mismatch, KTP nama unreadable, KTP only-nama-matched
+  assert.equal(engine.evaluateS1StrictMs(makeStrictMsAllInputs({ docFetchFailed: true })).ok, false);
+  assert.equal(
+    engine.evaluateS1StrictMs(
+      makeStrictMsAllInputs({ extraDocs: [{ docType: "disabilitas", label: "Surat Disabilitas" }] })
+    ).ok,
+    false
+  );
+  assert.equal(engine.evaluateS1StrictMs(makeStrictMsAllInputs({ ktpData: null })).ok, false);
+
+  const ktpCorrupt = makeStrictMsAllInputs();
+  ktpCorrupt.ktpData.corrupt = true;
+  assert.equal(engine.evaluateS1StrictMs(ktpCorrupt).ok, false);
+
+  const ktpMismatch = makeStrictMsAllInputs();
+  ktpMismatch.ktpData.cross_check.has_mismatch = true;
+  assert.equal(engine.evaluateS1StrictMs(ktpMismatch).ok, false);
+
+  const ktpNamaUnreadable = makeStrictMsAllInputs();
+  ktpNamaUnreadable.ktpData.cross_check.fields.nama.status = "unreadable";
+  assert.equal(engine.evaluateS1StrictMs(ktpNamaUnreadable).ok, false);
+
+  const ktpOnlyNama = makeStrictMsAllInputs();
+  ktpOnlyNama.ktpData.cross_check.fields.nik.status = "unreadable";
+  ktpOnlyNama.ktpData.cross_check.fields.tgl_lahir.status = "unreadable";
+  assert.equal(engine.evaluateS1StrictMs(ktpOnlyNama).ok, false);
+
+  // KTP with nama match + NIK match (tgl_lahir unreadable) passes
+  const ktpNamaAndNik = makeStrictMsAllInputs();
+  ktpNamaAndNik.ktpData.cross_check.fields.tgl_lahir.status = "unreadable";
+  assert.equal(engine.evaluateS1StrictMs(ktpNamaAndNik).ok, true);
 });

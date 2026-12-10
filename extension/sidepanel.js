@@ -5253,6 +5253,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
 
   function handleMultiTabActivated(activeInfo) {
+    if (autoMode !== "slta") return;
     const tabId = activeInfo?.tabId;
     const windowId = activeInfo?.windowId;
     if (!tabId) return;

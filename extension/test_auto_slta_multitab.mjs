@@ -1797,3 +1797,45 @@ test("Sole tab guard: detail tab returning to /list when tabPool.size === 1 is N
   h.getEl("btnToggleAutoSlta").trigger("click");
   await h.flush();
 });
+
+test("Switching to Mode S-1 prevents handleMultiTabActivated from hydrating cached SLTA results into Side Panel", async () => {
+  const { h, windowId } = buildPoolOrchestratorHarness({ holdOcr: false, standbyCount: 2 });
+  await h.flush();
+
+  await fillStandbyPoolReady(h, 2);
+  const cache = h.evalInCtx("tabResultsCache");
+  const tab2Id = h.tabs[1].id;
+  assert.equal(cache.get(303)?.stage, "ready");
+  assert.equal(cache.get(tab2Id)?.stage, "ready");
+
+  // Switch to S-1 mode (stops Auto SLTA while cached SLTA tabs remain in tabResultsCache)
+  h.getEl("btnModeS1").trigger("click");
+  await h.flush();
+
+  h.ctx.resetActiveSidePanelResults("Mode S-1 siap");
+  h.getEl("inJenjang").value = "S-1";
+  h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik = '9999999999999999'");
+
+  // Activating previously-cached SLTA Tab 2 while in S-1 mode must NOT hydrate SLTA cache
+  h.tabs[0].active = false;
+  h.tabs[1].active = true;
+  h.emitTabActivated({ tabId: tab2Id, windowId });
+  await h.flush();
+
+  assert.equal(
+    h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"),
+    "9999999999999999",
+    "Mode S-1 must not be overwritten by cached SLTA identity on tab activation"
+  );
+  assert.equal(h.getEl("inJenjang").value, "S-1", "inJenjang must remain S-1");
+  assert.equal(h.getEl("pageStatus").textContent, "Mode S-1 siap");
+  assert.doesNotMatch(collectNodeText(h.getEl("sltaQuickResults")), /3201010000000002/);
+
+  // Switching back to SLTA mode re-enables instant cache hydration on tab activation
+  h.getEl("btnModeSlta").trigger("click");
+  await h.flush();
+  h.emitTabActivated({ tabId: tab2Id, windowId });
+  await h.flush();
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), "3201010000000002");
+  assert.match(collectNodeText(h.getEl("sltaQuickResults")), /3201010000000002/);
+});

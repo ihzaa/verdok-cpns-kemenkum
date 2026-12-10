@@ -1090,3 +1090,43 @@ test("Closing a tab mid-OCR or while queued removes it cleanly without calling s
     await h.flush();
   }
 });
+
+test("Promoted running tab hides #sltaLoader when background OCR fails mid-flight", async () => {
+  const extractGate = createDeferred();
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs: [
+      { id: 303, windowId: 1, active: true, url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026" },
+      { id: 101, windowId: 1, active: false, url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/detail/101" },
+    ],
+    initialStorage: { autoSltaMultiTab: true, autoSltaStandbyCount: 5 },
+    onMessage: async (msg, tabId) => {
+      if (msg.type === "EXTRACT_SSCASN_DATA" && tabId === 101) {
+        return extractGate.promise;
+      }
+      return { ok: true };
+    },
+  });
+  await h.flush();
+
+  const pool = h.evalInCtx("tabPool");
+  pool.set(101, { tabId: 101, role: "detail", stage: "ocr_queued", nik: "3201010000000101" });
+  h.evalInCtx("currentActiveTabId = 303");
+
+  // Start tab 101 as background OCR (runQuickSltaCheck has local loader = null)
+  h.ctx.enqueueSltaOcrTab(101);
+  await h.flush();
+  assert.equal(h.evalInCtx("ocrRunningTabId"), 101);
+
+  // User switches to tab 101 while its background OCR is running -> promote shows #sltaLoader
+  h.evalInCtx("currentActiveTabId = 101");
+  h.ctx.promoteTabInOcrQueue(101);
+  assert.equal(h.getEl("sltaLoader").classList.contains("hidden"), false, "promoteTabInOcrQueue must show #sltaLoader for active running tab");
+
+  // Background OCR fails mid-flight -> #sltaLoader must be hidden, not stuck visible
+  extractGate.resolve({ ok: false, error: "Gagal ekstrak biodata" });
+  await h.flush();
+
+  assert.equal(pool.get(101).stage, "error");
+  assert.equal(h.evalInCtx("ocrRunningTabId"), null);
+  assert.equal(h.getEl("sltaLoader").classList.contains("hidden"), true, "#sltaLoader must be hidden when promoted active tab errors mid-OCR");
+});

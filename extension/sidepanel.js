@@ -5079,6 +5079,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             ocrTrackedInPoolTabs.delete(nextTabId);
           } else {
             const entryAfter = tabPool.get(nextTabId);
+            if (nextTabId === currentActiveTabId && $("sltaLoader")) {
+              $("sltaLoader").classList.add("hidden");
+            }
             if (summary?.ok) {
               if (entryAfter) {
                 entryAfter.stage = "ready";
@@ -5088,7 +5091,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               }
               if (nextTabId === currentActiveTabId) {
                 hydrateSidePanelFromTabCache(nextTabId);
-                if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
               }
             } else {
               const errMsg = summary?.error || thrownErr?.message || "";

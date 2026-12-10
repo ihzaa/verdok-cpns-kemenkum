@@ -1267,7 +1267,7 @@ def _has_intervening_other_prodi_lines(
         if not _adj_line_is_other_prodi_row(ln, ref_p_clean):
             continue
         if _EXPLICIT_PRODI_HEADER_RE.search(ln):
-            if not ref_p_clean and hdr_prodi:
+            if not ref_p_clean and hdr_prodi and _line_matches_prodi(ln, hdr_prodi):
                 continue
             if ref_p_clean and _line_matches_prodi(ln, ref_p_clean):
                 continue
@@ -1344,11 +1344,13 @@ def _extract_row_scoped_prodi_ranges(
                 lines[idx + 1], page_has_expiry_header
             )
         if not row_ranges and idx - 1 >= 0 and not _adj_line_is_other_prodi_row(lines[idx - 1], ref_p_clean):
-            has_prior_other_entity = any(
-                _adj_line_is_other_prodi_row(lines[k], ref_p_clean)
-                for k in range(max(0, idx - 4), idx - 1)
-                if not _extract_line_ranges(lines[k], page_has_expiry_header)
-            )
+            has_prior_other_entity = False
+            for k in range(idx - 2, -1, -1):
+                if _extract_line_ranges(lines[k], page_has_expiry_header):
+                    break
+                if _adj_line_is_other_prodi_row(lines[k], ref_p_clean):
+                    has_prior_other_entity = True
+                    break
             if not has_prior_other_entity:
                 row_ranges = _extract_ranges_from_text(f"{lines[idx - 1]}\n{line}") or _extract_line_ranges(
                     lines[idx - 1], page_has_expiry_header

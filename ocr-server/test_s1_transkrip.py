@@ -1855,6 +1855,55 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertEqual(r_st2["validity_status"], "expired_or_mismatch", r_st2)
         self.assertFalse(r_st2["akred_multi_row_ambiguous"])
 
+        # Round 3 #1: >=4 boilerplate/SK/strata/grade lines between preceding Prodi and its range must STILL block idx-1 borrow
+        stacked_deep_4plus = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Program Studi\n"
+            "Teknik Mesin\n"
+            "S1\n"
+            "1234/SK/BAN-PT/Akred/S/I/2020\n"
+            "B\n"
+            "Masih Berlaku\n"
+            "2020-01-01 s.d. 2025-01-01\n"
+            "Ilmu Hukum\n"
+            "S1\n"
+            "5678/SK/BAN-PT/Akred/S/I/2015\n"
+            "B\n"
+            "Kedaluwarsa\n"
+            "2015-01-01 s.d. 2020-01-01\n"
+        )
+        r_deep = analyze_accreditation(
+            [stacked_deep_4plus],
+            stacked_deep_4plus,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertNotEqual(r_deep["validity_status"], "valid", r_deep)
+        self.assertTrue(r_deep["akred_multi_row_ambiguous"], r_deep)
+
+        # Round 3 #2: ref_prodi="" with multiple explicit "Program Studi : ..." headers must fail closed
+        multi_explicit_hdrs = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Program Studi : Teknik Mesin\n"
+            "2020-01-01 s.d. 2025-01-01\n"
+            "Program Studi : Ilmu Hukum\n"
+            "2015-01-01 s.d. 2020-01-01\n"
+        )
+        r_multi_hdr_empty = analyze_accreditation(
+            [multi_explicit_hdrs],
+            multi_explicit_hdrs,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertNotEqual(r_multi_hdr_empty["validity_status"], "valid", r_multi_hdr_empty)
+        self.assertTrue(r_multi_hdr_empty["akred_multi_row_ambiguous"], r_multi_hdr_empty)
+
     def test_grad_date_exact_flag_and_extra_labels(self):
         self.assertEqual(extract_graduation_date_from_transkrip("Lulus pada tanggal : 14 Agustus 2023"), "2023-08-14")
         self.assertEqual(extract_graduation_date_from_transkrip("Graduated on: 20 July 2024"), "2024-07-20")

@@ -473,8 +473,8 @@ window.VerdokRulesEngine = (function () {
     }
 
     // 3. Match in KOMPULIR KUALDIK ("Kualifikasi Pendidikan yang Akan Dibahas")
-    //    Checked BEFORE bare-name jenjang mismatch (3m) so explicit Col E entries like
-    //    Pemeriksa Paten 'D-IV Teknik Tekstil' stay WARN PERLU KOMPULIR instead of premature TMS 3m.
+    //    Checked BEFORE bare-name jenjang mismatch (3n) so explicit Col E entries like
+    //    Pemeriksa Paten 'D-IV Teknik Tekstil' stay WARN PERLU KOMPULIR instead of premature TMS 3n.
     const GENERIC_PRODI_TOKENS = new Set(["ilmu", "teknik", "pendidikan", "studi"]);
     const dibahasPool = [
       ...(Array.isArray(jab.prodi_dibahas) ? jab.prodi_dibahas : []),
@@ -511,7 +511,7 @@ window.VerdokRulesEngine = (function () {
       };
     }
 
-    // 4. Bare-name match in prodi_ms with wrong jenjang (e.g. D-IV Hukum on S-1-only Analis Hukum -> TMS 3m)
+    // 4. Bare-name match in prodi_ms with wrong jenjang (e.g. D-IV Hukum on S-1-only Analis Hukum -> TMS 3n)
     const msHit = jab.prodi_ms.find((p) => {
       const npBare = stripJenjangPrefix(normalizeProdi(p));
       if (npBare === normBare) return true;
@@ -524,7 +524,7 @@ window.VerdokRulesEngine = (function () {
           severity: "TMS",
           title: `Jenjang Tidak Sesuai (${effJenjang} vs syarat ${reqJenjang})`,
           detail: `Prodi cocok (${msHit}), tetapi jenjang pendidikan berbeda.`,
-          tms_id: "3m",
+          tms_id: "3n",
         };
       }
       return {
@@ -548,7 +548,7 @@ window.VerdokRulesEngine = (function () {
       return {
         severity: "MS",
         title: "IPK Tidak Berlaku (Jenjang SLTA/Sederajat)",
-        detail: "Pastikan mengunggah Daftar Nilai Kelulusan (halaman belakang Ijazah) atau Transkrip Nilai SLTA asli (termasuk yang hanya menampilkan nilai semester 1–6; bukan buku rapor).",
+        detail: "Pastikan mengunggah Daftar Nilai / Transkrip Nilai / Transkrip Nilai Rapor / Semester asli (bukan buku rapor atau SKHUN/SKHU).",
         tms_id: "",
       };
     }
@@ -640,7 +640,7 @@ window.VerdokRulesEngine = (function () {
     if (checks.non_slta_level) {
       return {
         allow: false,
-        reason: `Dokumen bukan jenjang SLTA — terdeteksi ${checks.non_slta_level} (TMS 3m).`,
+        reason: `Dokumen bukan jenjang SLTA — terdeteksi ${checks.non_slta_level} (TMS 3n).`,
       };
     }
     if (checks.legalisir_detected) {
@@ -650,6 +650,12 @@ window.VerdokRulesEngine = (function () {
       return {
         allow: false,
         reason: "Kondisi berkas hilang/rusak (legalisir + ket. kehilangan kepolisian + ket. pengganti sekolah) — wajib cek visual manual.",
+      };
+    }
+    if (checks.skhu_detected) {
+      return {
+        allow: false,
+        reason: `Dokumen ${checks.skhu_label || "SKHU/SKHUN"} tidak memenuhi syarat SLTA (wajib Transkrip / Daftar Nilai — TMS 3f).`,
       };
     }
     if (!checks.title_ok) {
@@ -790,7 +796,7 @@ window.VerdokRulesEngine = (function () {
     if (checks.non_s1_jenjang_found) {
       return {
         allow: false,
-        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3m).`,
+        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3n).`,
       };
     }
     if (!checks.title_ok) {
@@ -811,24 +817,14 @@ window.VerdokRulesEngine = (function () {
       return { allow: false, reason: "Program Studi di Transkrip berbeda dengan inputan SSCASN (cek visual)." };
     }
 
-    // S-1 Formasi Umum accreditation checks (Juknis Bab IV No. 4 — 9 Des 2026: SS Akreditasi eksak ATAU keterangan inline kuat)
-    const pageCount = Number(transkripData.page_count) || 1;
-    const inlineBlockedByExtraPage =
-      pageCount >= 2 && (Boolean(checks.any_page_blurry) || Boolean(checks.has_sparse_extra_page));
-    const akredInlineMsOk =
-      !checks.akred_present && checks.akred_inline_ms === true && !inlineBlockedByExtraPage;
-
-    if (!checks.akred_present && !akredInlineMsOk) {
-      if (checks.akred_inline_ms === true && inlineBlockedByExtraPage) {
+    // S-1 Formasi Umum accreditation check: separate official SS/Sertifikat/Surat Akreditasi is MANDATORY.
+    // Inline accreditation notes inside Transcript are TMS 4a and NEVER satisfy accreditation.
+    if (!checks.akred_present) {
+      if (checks.akred_inline_detected || checks.akred_inline_ms) {
         return {
           allow: false,
-          reason: "PDF 2+ halaman dengan keterangan akreditasi inline memiliki halaman tambahan buram/kosong — cek visual manual.",
-        };
-      }
-      if (checks.akred_inline_detected) {
-        return {
-          allow: false,
-          reason: "Hanya terdeteksi petunjuk akreditasi lemah/inline pada Transkrip — cek visual bukti akreditasi.",
+          reason:
+            "Keterangan akreditasi di dalam Transkrip tidak memenuhi syarat — wajib melampirkan SS/bukti Akreditasi resmi terpisah (TMS 4a).",
         };
       }
       return { allow: false, reason: "Bukti Akreditasi PT / Prodi belum terdeteksi dalam PDF." };
@@ -916,19 +912,14 @@ window.VerdokRulesEngine = (function () {
       : checks.transkrip_tte
       ? "TTE/QR"
       : `toleransi tanpa cap basah (${checks.cap_basah_exempt_pt})`;
-    let akredLabel;
-    if (akredInlineMsOk) {
-      akredLabel = "Akreditasi Inline (Transkrip)";
-    } else {
-      const akredScope =
-        checks.akred_pt_ok && checks.akred_prodi_ok
-          ? "PT+Prodi"
-          : checks.akred_pt_ok
-          ? "PT (toleransi salah satu)"
-          : "Prodi (toleransi salah satu)";
-      const akredValNote = checks.akred_validity === "jeda" ? "jeda sah" : "berlaku";
-      akredLabel = `Akreditasi ${akredScope} (${akredValNote})`;
-    }
+    const akredScope =
+      checks.akred_pt_ok && checks.akred_prodi_ok
+        ? "PT+Prodi"
+        : checks.akred_pt_ok
+        ? "PT (toleransi salah satu)"
+        : "Prodi (toleransi salah satu)";
+    const akredValNote = checks.akred_validity === "jeda" ? "jeda sah" : "berlaku";
+    const akredLabel = `Akreditasi ${akredScope} (${akredValNote})`;
     return {
       allow: true,
       reason: `Transkrip (${checks.title_matched || "OK"}, ${authLabel}, IPK ${ocrIpk.toFixed(2)}) + Prodi MS + ${akredLabel} + identitas & usia S-1 bersih.`,
@@ -1039,16 +1030,17 @@ window.VerdokRulesEngine = (function () {
 
   const TRANSKRIP_TMS_OPTION_MAP = {
     "3f": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3s": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3m": "Transkrip Nilai tidak memenuhi persyaratan",
     "3t": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3u": "Transkrip Nilai tidak memenuhi persyaratan",
     "3d": "Dokumen tidak asli atau fotocopian",
     "3j": "IPK/Nilai tidak memenuhi syarat minimum instansi",
     "3l": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
-    "3m": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
+    "3n": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
     "5a": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3n": "Transkrip Nilai tidak memenuhi persyaratan",
     "3o": "Transkrip Nilai tidak memenuhi persyaratan",
     "3p": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3q": "Transkrip Nilai tidak memenuhi persyaratan",
     "3e": "Transkrip tidak dibubuhi TTD/TTE pejabat yang berwenang",
     "3g": "Transkrip Nilai tidak memenuhi persyaratan",
     "4a": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak terlampir",
@@ -1063,16 +1055,17 @@ window.VerdokRulesEngine = (function () {
   const TRANSKRIP_TMS_PRIORITY = [
     "2m",
     "3f",
-    "3s",
-    "3t",
     "3m",
+    "3t",
+    "3u",
+    "3n",
     "3d",
     "3j",
     "3l",
     "5a",
-    "3n",
     "3o",
     "3p",
+    "3q",
     "3e",
     "3g",
     "4a",
@@ -1086,19 +1079,20 @@ window.VerdokRulesEngine = (function () {
   // Priority used on B&W/white-paper documents confirmed to have NO grayscale stamp & NO legalisir
   // (e.g. unstamped SMA Daftar Nilai where missing the only colored stamp makes color_ratio=0%):
   // promotes 3g ("Transkrip Nilai tidak memenuhi persyaratan") ahead of 3d ("Dokumen tidak asli atau fotocopian")
-  // while keeping structural/eligibility TMS (2m/3f/3s/3t/3j/3l/3m/5a/3n/3o/3p/3e) above 3g.
+  // while keeping structural/eligibility TMS (2m/3f/3m/3t/3u/3j/3l/3n/5a/3o/3p/3q/3e) above 3g.
   const TRANSKRIP_TMS_PRIORITY_UNSTAMPED = [
     "2m",
     "3f",
-    "3s",
+    "3m",
     "3t",
+    "3u",
     "3j",
     "3l",
-    "3m",
-    "5a",
     "3n",
+    "5a",
     "3o",
     "3p",
+    "3q",
     "3e",
     "3g",
     "3d",
@@ -1236,7 +1230,7 @@ window.VerdokRulesEngine = (function () {
       const sev = String(u.severity || "").toUpperCase();
       if (sev === "TMS") {
         hits.push({
-          tmsId: String(u.tms_id || "3p").trim().toLowerCase(),
+          tmsId: String(u.tms_id || "3q").trim().toLowerCase(),
           reason: u.title || "Usia S-1 TMS",
         });
       } else if (
@@ -1244,7 +1238,7 @@ window.VerdokRulesEngine = (function () {
         /melampaui\s+batas\s+usia/i.test(`${u.title || ""} ${u.detail || ""}`)
       ) {
         hits.push({
-          tmsId: "3p",
+          tmsId: "3q",
           reason: u.title || "Konflik Tgl Lahir melampaui batas usia S-1 (TMS)",
         });
       }
@@ -1393,7 +1387,7 @@ window.VerdokRulesEngine = (function () {
     if (checks.non_s1_jenjang_found) {
       return {
         ok: false,
-        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3m).`,
+        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3n).`,
       };
     }
 
@@ -1486,19 +1480,10 @@ window.VerdokRulesEngine = (function () {
           };
         }
       } else {
-        const pageCount = Number(transkripData.page_count) || 1;
-        if (checks.akred_inline_ms !== true) {
-          return {
-            ok: false,
-            reason: "Bukti Akreditasi tidak terlampir dan tidak ada keterangan Terakreditasi inline yang kuat.",
-          };
-        }
-        if (pageCount >= 2 && (checks.any_page_blurry || checks.has_sparse_extra_page)) {
-          return {
-            ok: false,
-            reason: "PDF 2+ halaman dengan akreditasi inline memiliki halaman tambahan buram/kosong.",
-          };
-        }
+        return {
+          ok: false,
+          reason: "Bukti/SS Akreditasi resmi PT/Prodi wajib terlampir (keterangan akreditasi inline pada Transkrip tidak berlaku).",
+        };
       }
     }
 
@@ -1840,6 +1825,76 @@ window.VerdokRulesEngine = (function () {
     return rootCounts.length === 1 ? rootCounts[0] : null;
   }
 
+  function normalizeTmsGuardCardKind(rawType, docData = null) {
+    let dt = String(rawType || "").trim().toLowerCase();
+    if (!dt || dt === "auto") {
+      dt = String(docData?.doc_type || "").trim().toLowerCase();
+    }
+    if (dt === "transkrip" || dt === "transkrip_slta") return "transkrip";
+    if (dt === "surat_lamaran") return "surat_lamaran";
+    if (dt === "akreditasi" || dt === "disabilitas" || dt === "oap") return dt;
+    return "";
+  }
+
+  function collectActiveTmsGuardItems({
+    usiaChecks = [],
+    prodiCheck = null,
+    ipkCheck = null,
+    transkripData = null,
+    lamaranData = null,
+    docData = null,
+    docType = "",
+    source = "",
+  } = {}) {
+    const items = [];
+    const seen = new Set();
+
+    const pushIfTms = (itemSource, cardKind, f) => {
+      if (!f || !cardKind) return;
+      if (String(f.severity || "").trim().toUpperCase() !== "TMS") return;
+      const tmsId = String(f.tms_id || "").trim().toLowerCase();
+      const title = String(f.title || f.detail || (tmsId ? `TMS ${tmsId.toUpperCase()}` : "Temuan TMS")).trim();
+      const detail = String(f.detail || "").trim();
+      const dedupeKey = `${itemSource}|${cardKind}|${tmsId}|${title.toLowerCase()}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+      items.push({
+        key: dedupeKey,
+        source: itemSource,
+        cardKind,
+        tmsId,
+        title,
+        detail,
+      });
+    };
+
+    const bioSource = source || "biodata";
+    const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
+    for (const u of usiaList) {
+      pushIfTms(bioSource, "transkrip", u);
+    }
+    pushIfTms(bioSource, "transkrip", prodiCheck);
+    pushIfTms(bioSource, "transkrip", ipkCheck);
+
+    const pushDocFindings = (data, explicitType, defaultSource) => {
+      if (!data || !data.ok || data.corrupt || !Array.isArray(data.findings)) return;
+      const cardKind = normalizeTmsGuardCardKind(explicitType, data);
+      if (!cardKind) return;
+      const src = source || defaultSource || `doc:${cardKind}`;
+      for (const f of data.findings) {
+        pushIfTms(src, cardKind, f);
+      }
+    };
+
+    pushDocFindings(transkripData, "transkrip", "doc:transkrip");
+    pushDocFindings(lamaranData, "surat_lamaran", "doc:surat_lamaran");
+    if (docData) {
+      pushDocFindings(docData, docType, "");
+    }
+
+    return items;
+  }
+
   return {
     calcExactAgeOnCutoff,
     checkUsia,
@@ -1863,6 +1918,7 @@ window.VerdokRulesEngine = (function () {
     evaluateS1BiodataStrictMsPrecheck,
     evaluateS1StrictMsTranskrip,
     evaluateS1StrictMs,
+    collectActiveTmsGuardItems,
     parsePdfPageCountFromBytes,
   };
 })();

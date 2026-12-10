@@ -1131,6 +1131,102 @@ async function scanPageDoc(doc) {
   }
 }
 
+function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) {
+  const checks = transkripData?.checks;
+  const prodiOcrFound = checks?.prodi_found || "";
+  const prodiOcrCheck =
+    prodiOcrFound && jabatan
+      ? window.VerdokRulesEngine.checkProdi(jabatan, prodiOcrFound, "S-1", RULES)
+      : null;
+  const isOfficialPair = (candProdi) => {
+    if (!candProdi || !prodi) return false;
+    if (typeof window.VerdokRulesEngine?.isOfficialMsEquivalentPair === "function") {
+      return window.VerdokRulesEngine.isOfficialMsEquivalentPair(jabatan, candProdi, prodi, RULES);
+    }
+    return Boolean(window.VerdokRulesEngine?.isHukumSynonymPair?.(candProdi, prodi));
+  };
+
+  if (
+    checks?.prodi_matches_ref === false &&
+    prodiCheck?.severity === "MS" &&
+    prodiOcrCheck?.severity === "MS" &&
+    isOfficialPair(prodiOcrFound)
+  ) {
+    checks.prodi_matches_ref = true;
+    if (Array.isArray(transkripData.findings)) {
+      transkripData.findings = transkripData.findings.map((f) =>
+        f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
+          ? {
+              severity: "MS",
+              title: `Prodi di Transkrip Sesuai (${prodiOcrFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
+              detail: `Program Studi "${prodiOcrFound}" pada Transkrip disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
+              tms_id: "",
+            }
+          : f
+      );
+    }
+  }
+
+  const akredProdiFound = checks?.akred_prodi_found || "";
+  if (
+    checks?.akred_prodi_matches_ref === false &&
+    prodiCheck?.severity === "MS" &&
+    (!prodiOcrCheck || prodiOcrCheck.severity === "MS") &&
+    isOfficialPair(akredProdiFound)
+  ) {
+    checks.akred_prodi_matches_ref = true;
+    if (Array.isArray(transkripData.findings)) {
+      transkripData.findings = transkripData.findings.map((f) =>
+        f && f.severity === "WARN" && /Prodi pada Akreditasi Berbeda/i.test(f.title || "")
+          ? {
+              severity: "MS",
+              title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
+              detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
+              tms_id: "",
+            }
+          : f
+      );
+    }
+  }
+
+  // Fail-closed reconciliation against pre-restart/cached older OCR server responses:
+  // Inline accreditation in Transkrip is TMS 4a on 1-page PDFs (WARN 4a on 2+ pages), NEVER MS!
+  if (checks && !checks.akred_present) {
+    checks.akred_inline_ms = false;
+    const pageCount = Number(transkripData.page_count) || 1;
+    const inlineText = String(checks.akred_inline_text || "").trim();
+    const snippetNote = inlineText ? ` ("${inlineText}")` : "";
+    if (Array.isArray(transkripData.findings)) {
+      transkripData.findings = transkripData.findings.map((f) => {
+        if (!f) return f;
+        const isLegacyInlineMs =
+          f.severity === "MS" && /Akreditasi Inline/i.test(String(f.title || ""));
+        const isLegacyInlineWarn =
+          f.severity === "WARN" &&
+          String(f.tms_id || "").trim().toLowerCase() === "4a" &&
+          /Keterangan Akreditasi di Transkrip/i.test(String(f.title || ""));
+        if (!isLegacyInlineMs && !isLegacyInlineWarn) return f;
+        if (pageCount <= 1) {
+          return {
+            severity: "TMS",
+            title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)",
+            detail: `Hanya 1 halaman Transkrip. Keterangan akreditasi di dalam Transkrip${snippetNote} TIDAK memenuhi syarat (TMS 4a) — wajib lampirkan SS/bukti Akreditasi resmi yang mencakup tanggal kelulusan.`,
+            tms_id: "4a",
+          };
+        }
+        return {
+          severity: "WARN",
+          title: "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis",
+          detail: `PDF berisi ${pageCount} halaman, tetapi bukti akreditasi resmi tidak terbaca OCR. Catatan: keterangan akreditasi inline${snippetNote} TIDAK berlaku (TMS 4a jika hal 2+ bukan SS Akreditasi).`,
+          tms_id: "4a",
+        };
+      });
+    }
+  }
+
+  return { prodiOcrFound, prodiOcrCheck };
+}
+
 async function sendFileToOcr(file, options = {}) {
   const online = await checkOcrHealth();
   if (!online) {
@@ -1178,6 +1274,15 @@ async function sendFileToOcr(file, options = {}) {
     const resp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
     const data = await resp.json();
     $("ocrStatus").textContent = `Selesai: ${file.name} (${data.page_count || 0} hal • jenis: ${data.doc_type || docType})`;
+
+    const effDocType = String(data?.doc_type || docType || "").trim().toLowerCase();
+    if (effDocType === "transkrip" && data?.ok && !data?.corrupt && RULES) {
+      const jabatan = ($("inJabatan")?.value || "").trim();
+      const prodi = ($("inProdi")?.value || CURRENT_APPLICANT_META?.prodi || "").trim();
+      const jenjang = inferJenjang(prodi, jabatan);
+      const prodiCheck = jabatan && prodi ? window.VerdokRulesEngine?.checkProdi?.(jabatan, prodi, jenjang, RULES) : null;
+      reconcileS1TranskripOcr({ transkripData: data, jabatan, prodi, prodiCheck });
+    }
 
     const out = $("ocrResults");
     out.innerHTML = "";
@@ -2261,102 +2366,6 @@ async function runQuickSltaCheck(prefetchedData = null) {
       }
     }
     s1ActiveAbortCtrls.clear();
-  }
-
-  function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) {
-    const checks = transkripData?.checks;
-    const prodiOcrFound = checks?.prodi_found || "";
-    const prodiOcrCheck =
-      prodiOcrFound && jabatan
-        ? window.VerdokRulesEngine.checkProdi(jabatan, prodiOcrFound, "S-1", RULES)
-        : null;
-    const isOfficialPair = (candProdi) => {
-      if (!candProdi || !prodi) return false;
-      if (typeof window.VerdokRulesEngine?.isOfficialMsEquivalentPair === "function") {
-        return window.VerdokRulesEngine.isOfficialMsEquivalentPair(jabatan, candProdi, prodi, RULES);
-      }
-      return Boolean(window.VerdokRulesEngine?.isHukumSynonymPair?.(candProdi, prodi));
-    };
-
-    if (
-      checks?.prodi_matches_ref === false &&
-      prodiCheck?.severity === "MS" &&
-      prodiOcrCheck?.severity === "MS" &&
-      isOfficialPair(prodiOcrFound)
-    ) {
-      checks.prodi_matches_ref = true;
-      if (Array.isArray(transkripData.findings)) {
-        transkripData.findings = transkripData.findings.map((f) =>
-          f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
-            ? {
-                severity: "MS",
-                title: `Prodi di Transkrip Sesuai (${prodiOcrFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
-                detail: `Program Studi "${prodiOcrFound}" pada Transkrip disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
-                tms_id: "",
-              }
-            : f
-        );
-      }
-    }
-
-    const akredProdiFound = checks?.akred_prodi_found || "";
-    if (
-      checks?.akred_prodi_matches_ref === false &&
-      prodiCheck?.severity === "MS" &&
-      (!prodiOcrCheck || prodiOcrCheck.severity === "MS") &&
-      isOfficialPair(akredProdiFound)
-    ) {
-      checks.akred_prodi_matches_ref = true;
-      if (Array.isArray(transkripData.findings)) {
-        transkripData.findings = transkripData.findings.map((f) =>
-          f && f.severity === "WARN" && /Prodi pada Akreditasi Berbeda/i.test(f.title || "")
-            ? {
-                severity: "MS",
-                title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
-                detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
-                tms_id: "",
-              }
-            : f
-        );
-      }
-    }
-
-    // Fail-closed reconciliation against pre-restart/cached older OCR server responses:
-    // Inline accreditation in Transkrip is TMS 4a on 1-page PDFs (WARN 4a on 2+ pages), NEVER MS!
-    if (checks && !checks.akred_present) {
-      checks.akred_inline_ms = false;
-      const pageCount = Number(transkripData.page_count) || 1;
-      const inlineText = String(checks.akred_inline_text || "").trim();
-      const snippetNote = inlineText ? ` ("${inlineText}")` : "";
-      if (Array.isArray(transkripData.findings)) {
-        transkripData.findings = transkripData.findings.map((f) => {
-          if (!f) return f;
-          const isLegacyInlineMs =
-            f.severity === "MS" && /Akreditasi Inline/i.test(String(f.title || ""));
-          const isLegacyInlineWarn =
-            f.severity === "WARN" &&
-            String(f.tms_id || "").trim().toLowerCase() === "4a" &&
-            /Keterangan Akreditasi di Transkrip/i.test(String(f.title || ""));
-          if (!isLegacyInlineMs && !isLegacyInlineWarn) return f;
-          if (pageCount <= 1) {
-            return {
-              severity: "TMS",
-              title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)",
-              detail: `Hanya 1 halaman Transkrip. Keterangan akreditasi di dalam Transkrip${snippetNote} TIDAK memenuhi syarat (TMS 4a) — wajib lampirkan SS/bukti Akreditasi resmi yang mencakup tanggal kelulusan.`,
-              tms_id: "4a",
-            };
-          }
-          return {
-            severity: "WARN",
-            title: "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis",
-            detail: `PDF berisi ${pageCount} halaman, tetapi bukti akreditasi resmi tidak terbaca OCR. Catatan: keterangan akreditasi inline${snippetNote} TIDAK berlaku (TMS 4a jika hal 2+ bukan SS Akreditasi).`,
-            tms_id: "4a",
-          };
-        });
-      }
-    }
-
-    return { prodiOcrFound, prodiOcrCheck };
   }
 
   // --- Mode Cepat S-1 Formasi Umum (Pipelined Parallel: e-KTP + Transkrip/Akreditasi + Surat Lamaran) ---

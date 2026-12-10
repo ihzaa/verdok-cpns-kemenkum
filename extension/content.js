@@ -2038,7 +2038,7 @@
     const nonAgeItems = [];
     for (const rawIt of rawContextItems) {
       if (!rawIt) continue;
-      const isAgeCode = ["3n", "3o", "3p"].includes(rawIt.tmsId) && /usia/i.test(rawIt.title || "");
+      const isAgeCode = ["3o", "3p", "3q"].includes(rawIt.tmsId) && /usia/i.test(rawIt.title || "");
       if (ageBlocked && isAgeCode) continue;
       const targetKind = resolveTmsCardKind(rawIt.cardKind, docSummary);
       const dedupeKey = `${targetKind}|${rawIt.tmsId}|${String(rawIt.title || "").toLowerCase()}`;

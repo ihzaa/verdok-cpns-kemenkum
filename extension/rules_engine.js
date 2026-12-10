@@ -655,7 +655,7 @@ window.VerdokRulesEngine = (function () {
     if (checks.skhu_detected) {
       return {
         allow: false,
-        reason: `Dokumen ${checks.skhu_label || "SKHU/SKHUN"} tidak memenuhi syarat SLTA (wajib Transkrip / Daftar Nilai — TMS 3f).`,
+        reason: `Dokumen ${checks.skhu_label || "SKHU/SKHUN"} tidak memenuhi syarat SLTA (wajib Transkrip / Daftar Nilai — TMS 3m).`,
       };
     }
     if (!checks.title_ok) {

@@ -55,7 +55,7 @@ test("collectActiveTmsGuardItems extracts Surat Lamaran 2g TMS and ignores 2f/MS
 test("collectActiveTmsGuardItems extracts Biodata TMS (usia, prodi 3l, ipk 3j) and ignores Biodata WARNs", () => {
   const items = engine.collectActiveTmsGuardItems({
     usiaChecks: [
-      { severity: "TMS", title: "USIA TMS (Terlalu Tua)", detail: "36 thn", tms_id: "3p" },
+      { severity: "TMS", title: "USIA TMS (Terlalu Tua)", detail: "36 thn", tms_id: "3q" },
       { severity: "WARN", title: "PERBEDAAN Tgl Lahir KTP vs Ijazah!", detail: "Cek", tms_id: "" },
     ],
     prodiCheck: { severity: "TMS", title: "Prodi Tidak Cocok", detail: "Tidak sesuai", tms_id: "3l" },
@@ -66,7 +66,7 @@ test("collectActiveTmsGuardItems extracts Biodata TMS (usia, prodi 3l, ipk 3j) a
   assert.deepEqual(
     JSON.parse(JSON.stringify(items)).map((x) => ({ cardKind: x.cardKind, source: x.source, tmsId: x.tmsId })),
     [
-      { cardKind: "transkrip", source: "biodata", tmsId: "3p" },
+      { cardKind: "transkrip", source: "biodata", tmsId: "3q" },
       { cardKind: "transkrip", source: "biodata", tmsId: "3l" },
       { cardKind: "transkrip", source: "biodata", tmsId: "3j" },
     ]
@@ -80,7 +80,7 @@ test("collectActiveTmsGuardItems extracts Biodata TMS (usia, prodi 3l, ipk 3j) a
   assert.equal(warnOnly.length, 0);
 });
 
-test("collectActiveTmsGuardItems maps Transkrip TMS (3d/3f/3s/4a/2m) and ignores WARN-only, !ok, and corrupt: true", () => {
+test("collectActiveTmsGuardItems maps Transkrip TMS (3d/3f/3t/4a/2m) and ignores WARN-only, !ok, and corrupt: true", () => {
   const trItems = engine.collectActiveTmsGuardItems({
     transkripData: {
       ok: true,
@@ -152,7 +152,7 @@ test("collectActiveTmsGuardItems handles single docData normalization, ktp ignor
     docData: {
       ok: true,
       corrupt: false,
-      findings: [{ severity: "TMS", title: "BUKAN SLTA! Terdeteksi Dokumen S-1", tms_id: "3m" }],
+      findings: [{ severity: "TMS", title: "BUKAN SLTA! Terdeteksi Dokumen S-1", tms_id: "3n" }],
     },
   });
   assert.equal(sltaDoc.length, 1);
@@ -1733,4 +1733,102 @@ test("Full-Stack Live Wire: WARN-only and corrupt:true PDFs produce zero banner 
   assert.equal(corruptRun.c.doc.getElementById("verdok-age-guard-modal"), null);
   corruptRun.c.submitBtn.click();
   assert.equal(corruptRun.c.getSubmitCalls(), 1, "corrupt:true SUBMIT VERIFIKASI must proceed immediately");
+});
+
+test("Audit fixes: content.js deduplicates S-1 Usia 3q cleanly and Tab 2 sendFileToOcr fails-closed on legacy 1-page inline MS", async () => {
+  // 1) content.js evaluatePageTmsGuard deduplicates S-1 3q usia while keeping non-age 3n (Jenjang)
+  const h = buildContentTmsHarness({
+    nik: "3214165102060091",
+    tglKtpDmy: "26-11-1990",
+    tglIjazahDmy: "26-11-1990",
+    jabatan: "Analis Hukum Ahli Pertama",
+    prodi: "S-1 Ilmu Hukum",
+  });
+  const ctxRes = await h.dispatch({
+    type: "SET_PAGE_TMS_GUARD_CONTEXT",
+    applicantKey: "3214165102060091",
+    mode: "replace",
+    jenjang: "S-1",
+    hasUsiaTms: true,
+    tmsItems: [
+      { key: "bio|transkrip|3q|usia", source: "biodata", cardKind: "transkrip", tmsId: "3q", title: "USIA TMS (Terlalu Tua)", detail: "" },
+    ],
+  });
+  assert.equal(ctxRes.guard.blocked, true);
+  assert.equal(ctxRes.guard.tmsId, "3q");
+  assert.equal(ctxRes.guard.items.length, 1, "S-1 3q biodata item must deduplicate cleanly against ageBlocked");
+  assert.doesNotMatch(ctxRes.guard.headline, /\+\s*1 TMS Lain/);
+
+  // Adding 3n (Jenjang) + usia keeps 3n distinct even if ageBlocked is true
+  const ctxWith3n = await h.dispatch({
+    type: "SET_PAGE_TMS_GUARD_CONTEXT",
+    applicantKey: "3214165102060091",
+    mode: "merge_source",
+    source: "biodata",
+    tmsItems: [
+      { key: "bio|transkrip|3q|usia", source: "biodata", cardKind: "transkrip", tmsId: "3q", title: "USIA TMS (Terlalu Tua)", detail: "" },
+      { key: "bio|transkrip|3n|usia_mismatch", source: "biodata", cardKind: "transkrip", tmsId: "3n", title: "Jenjang D-IV Usia Sekolah Berbeda", detail: "" },
+    ],
+  });
+  assert.equal(ctxWith3n.guard.items.length, 2, "3n is Jenjang (not Usia) so must never be swallowed");
+
+  // 2) Tab 2 manual Scan OCR reconciles legacy 1-page S-1 MS Akreditasi Inline -> TMS 4a BEFORE guard push & render
+  const w = buildWiredLiveExtension({
+    contentOpts: {
+      nik: "3214165102060092",
+      noReg: "3038112421930092",
+      nama: "BUDI INLINE",
+      tglKtpDmy: "19-10-1999",
+      tglIjazahDmy: "19-10-1999",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+    },
+    onAnalyze: async (dt) => {
+      if (dt === "transkrip" || dt === "auto") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip",
+            page_count: 1,
+            checks: {
+              title_ok: true,
+              bottom_stamp: true,
+              ipk_found: 3.55,
+              ipk_matches_ref: true,
+              prodi_found: "Ilmu Hukum",
+              prodi_matches_ref: true,
+              akred_present: false,
+              akred_inline_detected: true,
+              akred_inline_ms: true,
+              akred_inline_text: "Terakreditasi A BAN-PT",
+            },
+            findings: [
+              { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", detail: "", tms_id: "" },
+            ],
+          }),
+        };
+      }
+      return undefined;
+    },
+  });
+  await w.sp.waitInit();
+  await w.sp.getEl("btnReadPage").listeners.click[0]();
+  const docsList = w.sp.getEl("pageDocsList");
+  const trRow = docsList.children.find((r) => /Transkrip/i.test(r.children?.[0]?.textContent || r.textContent || ""));
+  assert.ok(trRow, "Transkrip card must appear in pageDocsList");
+  const trScanBtn = trRow.children.find((c) => c.tagName === "BUTTON" || c.textContent === "Scan OCR");
+  await trScanBtn.listeners.click[0]();
+
+  const ocrCardsHtml = (w.sp.getEl("ocrResults").children || [])
+    .map((ch) => readNodeText(ch))
+    .join("\n");
+  assert.match(
+    ocrCardsHtml,
+    /TMS|4a/i,
+    `Tab 2 scan must show reconciled TMS 4a finding (status=${w.sp.getEl("ocrStatus").textContent}, calls=${JSON.stringify(w.sp.analyzeCalls)}, msgs=${JSON.stringify(w.sp.sentMessages.map((m) => m.type))})`
+  );
+  const trSt = await w.c.dispatch({ type: "GET_PAGE_TMS_GUARD_STATUS" });
+  assert.equal(trSt.guard.blocked, true, "Tab 2 manual scan of legacy 1p inline akred must still lock Transkrip Valid card via TMS 4a");
+  assert.ok(trSt.guard.items.some((it) => it.tmsId === "4a"));
 });

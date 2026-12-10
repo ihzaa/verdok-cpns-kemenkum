@@ -747,3 +747,70 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
     assert.equal(r.kompulir_status, "tms", `Expected kompulir_status='tms' for ${jab} / ${prodi}`);
   }
 });
+
+test("1-page S-1 Transkrip with inline accreditation (WARN 4a) stays fail-closed: blocks Auto-Valid and does NOT auto-select TMS 4a dropdown (still selects 3d if B&W)", () => {
+  const usiaChecks = engine.checkUsia("1999-10-19", "1999-10-19", "S-1", RULES);
+  const prodiCheck = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Ilmu Hukum", "S-1", RULES);
+  const ipkCheck = engine.checkIpk("3.55", "S-1");
+  const ktpRef = { nik: "3273011910990001", nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" };
+
+  const inlineTrData = {
+    ok: true,
+    corrupt: false,
+    page_count: 1,
+    ipk_found: 3.55,
+    cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+    checks: {
+      transkrip_color: true,
+      title_ok: true,
+      title_matched: "Transkrip Akademik",
+      bottom_stamp: true,
+      ipk_found: 3.55,
+      ipk_matches_ref: true,
+      prodi_matches_ref: true,
+      akred_present: false,
+      akred_inline_detected: true,
+      akred_inline_text: "Status : TERAKREDITASI BAN-PT",
+    },
+    findings: [
+      { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+      { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" },
+    ],
+  };
+
+  const autoValid = engine.evaluateS1TranskripAutoValid({
+    usiaChecks,
+    prodiCheck,
+    ipkCheck,
+    transkripData: inlineTrData,
+    ktpRef,
+    sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
+  });
+  assert.equal(autoValid.allow, false, "Inline accreditation WARN 4a must NEVER auto-validate");
+
+  const autoTms = engine.evaluateTranskripAutoTmsReason({
+    usiaChecks,
+    prodiCheck,
+    ipkCheck,
+    transkripData: inlineTrData,
+  });
+  assert.equal(autoTms.select, false, "Inline accreditation WARN 4a must NEVER auto-select TMS 4a dropdown");
+
+  // When combined with genuine B&W TMS 3d, auto-selects 3d (not 4a)
+  const inlineBwData = {
+    ...inlineTrData,
+    checks: { ...inlineTrData.checks, transkrip_color: false, bottom_stamp: false, grayscale_bottom_stamp: true },
+    findings: [
+      { severity: "TMS", title: "Transkrip Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
+      { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" },
+    ],
+  };
+  const autoTmsBw = engine.evaluateTranskripAutoTmsReason({
+    usiaChecks,
+    prodiCheck,
+    ipkCheck,
+    transkripData: inlineBwData,
+  });
+  assert.equal(autoTmsBw.select, true);
+  assert.equal(autoTmsBw.tmsId, "3d");
+});

@@ -505,15 +505,31 @@ test("Auto S-1 Umum (WITHOUT Cari TMS) plays 'tling' when detail opens, while WI
   h.advanceMs(200);
   await h.tick();
 
-  // Case 4: S-1 TMS Hunt ON + 1-page Transkrip hit -> CHIMES "tms_found" ONCE!
+  // Case 4: S-1 TMS Hunt ON + bare 1-page Transkrip HIT (TMS 4a) -> CHIMES "tms_found" ONCE!
   pdfPageCountResp = { ok: true, page_count: 1 };
+  analyzeFindings = [{ severity: "TMS", title: "Bukti Akreditasi PT & Prodi Tidak Terlampir (Hanya 1 Halaman Transkrip)", detail: "TMS 4a", tms_id: "4a" }];
   currentDetail = makeS1Detail({ nik: "3271000000004004", ipk: "3.60" });
   pageState = currentDetail;
   h.advanceMs(200);
   await h.tick();
-  assert.equal(h.soundEvents.length, 3, "S-1 TMS Hunt 1-page Transkrip hit must chime!");
+  assert.equal(h.soundEvents.length, 3, "S-1 TMS Hunt bare 1-page Transkrip TMS 4a hit must chime!");
   assert.equal(h.soundEvents[2].kind, "tms_found");
   assert.equal(h.soundEvents[2].detailKey, "3271000000004004");
+
+  // Return to list
+  pageState = { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 };
+  h.advanceMs(200);
+  await h.tick();
+
+  // Case 4b: S-1 TMS Hunt ON + 1-page Transkrip with inline Terakreditasi/BAN-PT (WARN 4a, zero TMS) -> SKIPS SILENTLY!
+  pdfPageCountResp = { ok: true, page_count: 1 };
+  analyzeFindings = [{ severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", detail: "WARN 4a", tms_id: "4a" }];
+  currentDetail = makeS1Detail({ nik: "3271000000004044", ipk: "3.60" });
+  pageState = currentDetail;
+  h.advanceMs(200);
+  await h.tick();
+  assert.equal(h.soundEvents.length, 3, "S-1 TMS Hunt 1-page inline accreditation (WARN 4a) skip must stay SILENT!");
+  assert.equal(pageState.pageType, "list", "S-1 TMS Hunt 1-page inline accreditation must auto-exit to list");
 
   // Return to list
   pageState = { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 };

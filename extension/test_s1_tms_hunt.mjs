@@ -794,7 +794,11 @@ test("S-1 TMS Hunt: 2-page Transkrip skips & auto-exits WITHOUT KTP/Lamaran/OCR,
   const trOpensFor2 = openDocCalls.filter((c) => c.nik === applicants[1].nik && /Transkrip/i.test(c.buttonText));
   assert.equal(trOpensFor2.length, 1, "must reuse prefetched Transkrip blob without re-downloading");
   assert.equal(h.sentMessages.filter((m) => m.type === "EXPAND_KTP_SECTION").length, 1, "must expand KTP on HIT");
-  assert.ok(analyzeDocTypes.some((c) => c.nik === applicants[1].nik && c.docType === "transkrip"));
+  assert.equal(
+    analyzeDocTypes.filter((c) => c.nik === applicants[1].nik && c.docType === "transkrip").length,
+    1,
+    "1-page HIT must reuse prefetched Transkrip OCR without calling /analyze twice"
+  );
   assert.ok(analyzeDocTypes.some((c) => c.nik === applicants[1].nik && c.docType === "surat_lamaran"));
   assert.ok(analyzeDocTypes.some((c) => c.nik === applicants[1].nik && c.docType === "ktp"));
   assert.ok(h.sentMessages.some((m) => m.type === "SELECT_DOC_TMS_REASON" && /Akreditasi/i.test(m.optionText)));
@@ -1701,4 +1705,257 @@ test("Auto S-1 stability: auto-skips non-S1 detail (Hunt ON & normal + delayed S
   assert.equal(sltaExitCalls, 0, "Auto SLTA must NEVER call EXIT_DETAIL_TO_LIST");
   assert.equal(hSlta.getEl("btnToggleAutoSlta").className.includes("btn-auto-off"), true);
   assert.match(hSlta.getEl("autoSltaStatus").textContent, /Auto SLTA dijeda: halaman detail ini bukan SLTA/i);
+});
+
+test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT (WARN 4a, no TMS) auto-skips WITHOUT KTP/Lamaran; 1-page inline + B&W (TMS 3d) still hits; /analyze error falls back safely; mid-analyze stop aborts cleanly", async () => {
+  // Case A: 1-page Transkrip with inline "Terakreditasi" (WARN 4a, zero TMS) -> auto-skips & closes without KTP/Lamaran
+  let activeDetail = {
+    nik: "3273011910990701",
+    reg: "3038000000000701",
+    b64: PDF_1_PAGE_B64,
+  };
+  let analyzeCallsA = [];
+  const hA = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        if (!activeDetail) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: activeDetail.nik,
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: activeDetail.nik, no_register: activeDetail.reg }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: activeDetail.b64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${activeDetail.nik}-${msg.buttonText}` };
+      }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") {
+        const nik = activeDetail?.nik || "";
+        activeDetail = null;
+        return { ok: true, method: "close", nik };
+      }
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/pdf-page-count")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, is_pdf: true }) };
+      }
+      if (url.endsWith("/analyze")) {
+        const dt = init?.body?.get?.("doc_type") || "auto";
+        analyzeCallsA.push(dt);
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            corrupt: false,
+            doc_type: "transkrip",
+            page_count: 1,
+            ipk_found: 3.55,
+            identity: { nama: "ANDI PRATAMA", tgl_lahir: "1999-10-19" },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { akred_present: false, akred_inline_detected: true, akred_inline_text: "Terakreditasi B BAN-PT", bottom_stamp: true, title_ok: true },
+            findings: [
+              { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+              { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hA.waitInit();
+  await hA.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(activeDetail, null, "1-page inline accreditation transcript (WARN 4a, zero TMS) must auto-skip & exit");
+  assert.equal(hA.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 1);
+  assert.equal(hA.sentMessages.filter((m) => m.type === "EXPAND_KTP_SECTION").length, 0, "must NOT expand KTP when skipping inline-akred 1-page");
+  assert.deepEqual(analyzeCallsA, ["transkrip"], "must call /analyze ONLY for transkrip (no KTP/Lamaran)");
+  assert.match(hA.getEl("autoSltaStatus").textContent, /akreditasi inline/i);
+
+  // Case B: 1-page Transkrip with inline "Terakreditasi" (WARN 4a) + Black-and-White (TMS 3d) -> HIT, reuses OCR once, selects TMS 3d (NOT 4a)
+  let analyzeCallsB = [];
+  let exitCallsB = 0;
+  const hB = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: "3273011910990702",
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: "3273011910990702", no_register: "3038000000000702" }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_1_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/702-${msg.buttonText}` };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png" };
+      if (msg.type === "EXPAND_KTP_SECTION") return { ok: true, expanded: true };
+      if (msg.type === "SELECT_DOC_TMS_REASON") return { ok: true, selected: msg.optionText };
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { exitCallsB += 1; return { ok: true }; }
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/pdf-page-count")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, is_pdf: true }) };
+      }
+      if (url.endsWith("/analyze")) {
+        const dt = init?.body?.get?.("doc_type") || "auto";
+        analyzeCallsB.push(dt);
+        if (dt === "transkrip") {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              corrupt: false,
+              doc_type: "transkrip",
+              page_count: 1,
+              ipk_found: 3.55,
+              identity: { nama: "ANDI PRATAMA", tgl_lahir: "1999-10-19" },
+              cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+              checks: { akred_present: false, akred_inline_detected: true, transkrip_color: false, bottom_stamp: false, grayscale_bottom_stamp: true, title_ok: true },
+              findings: [
+                { severity: "TMS", title: "Transkrip Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
+                { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            corrupt: false,
+            doc_type: dt,
+            page_count: 2,
+            identity: { nik: "3273011910990702", nama: "ANDI PRATAMA", tgl_lahir: "1999-10-19" },
+            cross_check: { has_mismatch: false, fields: {} },
+            findings: [{ severity: "MS", title: "OK", tms_id: "" }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hB.waitInit();
+  await hB.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(exitCallsB, 0, "1-page inline-akred + B&W TMS 3d must stay open (HIT)");
+  assert.equal(analyzeCallsB.filter((d) => d === "transkrip").length, 1, "must reuse prefetched Transkrip OCR without calling /analyze twice");
+  const tmsSelectB = hB.sentMessages.find((m) => m.type === "SELECT_DOC_TMS_REASON");
+  assert.ok(tmsSelectB, "must auto-select TMS reason for 3d");
+  assert.match(tmsSelectB.optionText, /tidak asli|fotocopian/i);
+  assert.doesNotMatch(tmsSelectB.optionText, /Akreditasi/i);
+
+  // Case C: 1-page /analyze error (HTTP 500) -> fail-safe fallback_full, NEVER auto-skips!
+  let exitCallsC = 0;
+  let analyzeCallsC = 0;
+  const hC = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: "3273011910990703",
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: "3273011910990703", no_register: "3038000000000703" }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_1_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/703-${msg.buttonText}` };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png" };
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { exitCallsC += 1; return { ok: true }; }
+      return { ok: true };
+    },
+    onFetch: async (url) => {
+      if (url.endsWith("/pdf-page-count")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, is_pdf: true }) };
+      }
+      if (url.endsWith("/analyze")) {
+        analyzeCallsC += 1;
+        return { ok: false, status: 500, json: async () => ({ detail: "OCR server error" }) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hC.waitInit();
+  await hC.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(exitCallsC, 0, "1-page /analyze error must NEVER auto-skip (fail-safe fallback_full)");
+  assert.ok(analyzeCallsC >= 1);
+
+  // Case D: Stopping Auto S-1 while 1-page /analyze is pending -> aborts cleanly (zero EXIT_DETAIL_TO_LIST, zero KTP/Lamaran)
+  let resolveAnalyzeD = null;
+  let exitCallsD = 0;
+  let ktpExpandCallsD = 0;
+  const hD = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: "3273011910990704",
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: "3273011910990704", no_register: "3038000000000704" }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_1_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/704-${msg.buttonText}` };
+      }
+      if (msg.type === "EXPAND_KTP_SECTION") { ktpExpandCallsD += 1; return { ok: true }; }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { exitCallsD += 1; return { ok: true }; }
+      return { ok: true };
+    },
+    onFetch: async (url) => {
+      if (url.endsWith("/pdf-page-count")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, is_pdf: true }) };
+      }
+      if (url.endsWith("/analyze")) {
+        return new Promise((resolve) => {
+          resolveAnalyzeD = () =>
+            resolve({
+              ok: true,
+              json: async () => ({
+                ok: true,
+                corrupt: false,
+                doc_type: "transkrip",
+                page_count: 1,
+                checks: { akred_present: false, akred_inline_detected: true },
+                findings: [{ severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip", tms_id: "4a" }],
+              }),
+            });
+        });
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hD.waitInit();
+  await hD.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(typeof resolveAnalyzeD === "function", "1-page /analyze request must be in flight");
+  // Stop Auto S-1 mid-analyze!
+  await hD.clickBtn("btnToggleAutoSlta");
+  resolveAnalyzeD();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(exitCallsD, 0, "stopping Auto S-1 mid-analyze must abort and NEVER exit");
+  assert.equal(ktpExpandCallsD, 0, "stopping Auto S-1 mid-analyze must abort and NEVER run quick check");
 });

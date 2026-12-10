@@ -3065,6 +3065,45 @@ async function runQuickSltaCheck(prefetchedData = null) {
     return bytes;
   }
 
+  async function analyzeTranskripForHunt(blobResp, s1TranskripRef = {}) {
+    if (!blobResp?.ok || !blobResp.base64) {
+      return { ok: false, ocrData: null, error: "Data Transkrip kosong." };
+    }
+    const ctype = String(blobResp.contentType || "");
+    const ext = ctype.includes("pdf")
+      ? "pdf"
+      : ctype.includes("png")
+      ? "png"
+      : ctype.includes("jpeg") || ctype.includes("jpg")
+      ? "jpg"
+      : "bin";
+    try {
+      const file = await base64ToFile(blobResp.base64, ctype || "application/pdf", `s1_transkrip.${ext}`);
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("doc_type", "transkrip");
+      fd.append("formasi", "Umum");
+      if (s1TranskripRef && Object.values(s1TranskripRef).some(Boolean)) {
+        fd.append("reference_json", JSON.stringify(s1TranskripRef));
+      }
+      const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
+      if (!ocrResp.ok) {
+        return { ok: false, ocrData: null, error: `OCR HTTP ${ocrResp.status} saat cek Transkrip 1 halaman.` };
+      }
+      const ocrData = await ocrResp.json().catch(() => null);
+      if (ocrData?.ok && !ocrData.corrupt) {
+        return { ok: true, ocrData, error: "" };
+      }
+      return {
+        ok: false,
+        ocrData,
+        error: ocrData?.corrupt ? "PDF Transkrip rusak/corrupt." : "Hasil /analyze Transkrip tidak valid.",
+      };
+    } catch (err) {
+      return { ok: false, ocrData: null, error: err?.message || "Gagal menghubungi /analyze." };
+    }
+  }
+
   async function countTranskripPagesFast(blobResp, s1TranskripRef = {}) {
     if (!blobResp?.ok || !blobResp.base64) {
       return { ok: false, error: "Data Transkrip kosong." };
@@ -3112,31 +3151,16 @@ async function runQuickSltaCheck(prefetchedData = null) {
     }
 
     // 2) Full /analyze fallback for compressed (/ObjStm) or incremental PDFs (result reused on HIT!)
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("doc_type", "transkrip");
-      fd.append("formasi", "Umum");
-      if (s1TranskripRef && Object.values(s1TranskripRef).some(Boolean)) {
-        fd.append("reference_json", JSON.stringify(s1TranskripRef));
-      }
-      const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
-      if (!ocrResp.ok) {
-        return { ok: false, error: `OCR HTTP ${ocrResp.status} saat fallback hitung halaman.` };
-      }
-      const ocrData = await ocrResp.json();
-      if (ocrData?.ok && !ocrData.corrupt && Number(ocrData.page_count) >= 1) {
-        return {
-          ok: true,
-          pageCount: Number(ocrData.page_count),
-          source: "analyze_fallback",
-          prefetchedOcrData: ocrData,
-        };
-      }
-      return { ok: false, error: "Jumlah halaman Transkrip tidak terbaca pada /analyze." };
-    } catch (err) {
-      return { ok: false, error: err?.message || "Gagal fallback /analyze." };
+    const fbRes = await analyzeTranskripForHunt(blobResp, s1TranskripRef);
+    if (fbRes.ok && Number(fbRes.ocrData?.page_count) >= 1) {
+      return {
+        ok: true,
+        pageCount: Number(fbRes.ocrData.page_count),
+        source: "analyze_fallback",
+        prefetchedOcrData: fbRes.ocrData,
+      };
     }
+    return { ok: false, error: fbRes.error || "Jumlah halaman Transkrip tidak terbaca pada /analyze." };
   }
 
   async function runS1TmsHuntProbe(tabId, st) {
@@ -3248,11 +3272,42 @@ async function runQuickSltaCheck(prefetchedData = null) {
         return { action: "fallback_full", reason: countRes.error || "Jumlah halaman Transkrip tidak terbaca." };
       }
       if (countRes.pageCount <= 1) {
+        let ocrData = countRes.prefetchedOcrData || null;
+        if (!ocrData) {
+          setAutoSltaStatus("🎯 Transkrip 1 hal: mengecek apakah ada keterangan Terakreditasi/BAN-PT...");
+          const ocrRes = await analyzeTranskripForHunt(trBlobResp, s1TranskripRef);
+          if (!autoSltaEnabled || !isS1TmsHuntActive()) {
+            return { action: "aborted" };
+          }
+          if (!ocrRes.ok || !ocrRes.ocrData?.ok || ocrRes.ocrData?.corrupt) {
+            return {
+              action: "fallback_full",
+              reason: ocrRes.error || "Gagal mengecek isi Transkrip 1 halaman.",
+              prefetchedTranskripBlob: trBlobResp,
+            };
+          }
+          ocrData = ocrRes.ocrData;
+        }
+        const tmsFinding = Array.isArray(ocrData.findings)
+          ? ocrData.findings.find((f) => String(f?.severity || "").toUpperCase() === "TMS")
+          : null;
+        if (tmsFinding) {
+          return {
+            action: "hit",
+            hitReason: tmsFinding.title || "Transkrip 1 halaman polos tanpa akreditasi (TMS 4a)",
+            prefetchedTranskripBlob: trBlobResp,
+            prefetchedTranskripOcr: ocrData,
+          };
+        }
         return {
-          action: "hit",
-          hitReason: "Transkrip hanya 1 halaman (kemungkinan tanpa akreditasi / TMS 4a)",
-          prefetchedTranskripBlob: trBlobResp,
-          prefetchedTranskripOcr: countRes.prefetchedOcrData || null,
+          action: "skip",
+          pageCount: Number(ocrData.page_count) || countRes.pageCount,
+          skipReason: ocrData.checks?.akred_inline_detected
+            ? "Transkrip 1 hal ada ket. akreditasi inline"
+            : "Transkrip 1 hal bukan mutlak TMS",
+          nik,
+          noRegister,
+          nama,
         };
       }
       return {
@@ -4399,7 +4454,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
               action: probe?.action || "unknown",
               page_count: Number(probe?.pageCount) || 0,
               hit_reason: probe?.hitReason || "",
-              reason: probe?.reason || "",
+              reason: probe?.skipReason || probe?.reason || "",
             },
           });
           if (!autoSltaEnabled || !isS1TmsHuntActive() || probe?.action === "aborted") {
@@ -4424,7 +4479,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
             s1HuntSkippedCount += 1;
             renderS1TmsHuntUi();
             const handledKey = st.applicantKey || skipNik || "handled";
-            const pgTag = probe.pageCount ? `Transkrip ${probe.pageCount} hal` : "Biodata bukan TMS";
+            const pgTag = probe.skipReason || (probe.pageCount ? `Transkrip ${probe.pageCount} hal` : "Biodata bukan TMS");
             setAutoSltaStatus(`⏭️ Skip #${s1HuntSkippedCount} (${pgTag}) — menutup pelamar & cari berikutnya...`);
             const exitResp = await sendTabMessageSafe(tab.id, { type: "EXIT_DETAIL_TO_LIST" }).catch((err) => ({
               ok: false,

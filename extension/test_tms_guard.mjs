@@ -590,6 +590,12 @@ function buildContentTmsHarness({
         this.key = o.key || "";
       }
     },
+    Event: class {
+      constructor(t, o = {}) {
+        this.type = t;
+        Object.assign(this, o);
+      }
+    },
     setTimeout,
     clearTimeout,
     setInterval,
@@ -1459,4 +1465,272 @@ test("sidepanel Tab 1 runVerification merges biodata TMS and Tab 2 sendFileToOcr
   const slMsg = h.sentMessages.find((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" && m.source === "doc:surat_lamaran");
   assert.ok(slMsg, "Scanning SSCASN Surat Lamaran from Tab 2 must push merge_source for doc:surat_lamaran");
   assert.equal(slMsg.tmsItems[0].tmsId, "2g");
+});
+
+// --- 4. Full-Stack Live-Wire Integration Tests ---
+
+function buildWiredLiveExtension({ contentOpts = {}, onAnalyze }) {
+  const c = buildContentTmsHarness(contentOpts);
+  const slSelect = makeEl("select", { value: "" });
+  slSelect.options = [
+    { value: "", text: "-- Pilih Alasan --" },
+    { value: "fmt", text: "Surat pernyataan tidak sesuai format yang disyaratkan" },
+  ];
+  slSelect.selectedIndex = 0;
+  c.slCard.appendChild(slSelect);
+
+  const wireMsgTypes = new Set([
+    "EXTRACT_SSCASN_DATA",
+    "SET_PAGE_TMS_GUARD_CONTEXT",
+    "SET_PAGE_AGE_GUARD_CONTEXT",
+    "SET_DOC_VALID",
+    "SET_SURAT_LAMARAN_VALID",
+    "SELECT_DOC_TMS_REASON",
+  ]);
+
+  const sp = buildSidepanelGuardHarness({
+    onMessage: async (msg) => {
+      if (wireMsgTypes.has(msg.type)) {
+        return c.dispatch(msg);
+      }
+      return undefined;
+    },
+    onFetch: async (url, init) => {
+      if (!url.endsWith("/analyze")) return undefined;
+      return onAnalyze(init.body.get("doc_type"));
+    },
+  });
+
+  return { c, sp, slSelect };
+}
+
+test("Full-Stack Live Wire (Screenshot 2g): Transkrip auto-Valid, Lamaran auto-TMS dropdown, banner & per-card/submit guards active", async () => {
+  const { c, sp, slSelect } = buildWiredLiveExtension({
+    contentOpts: {
+      nik: "3214165102060003",
+      noReg: "3038112421939999",
+      nama: "WINDI SRI ASTUTI",
+      tglKtpDmy: "13-02-2006",
+      tglIjazahDmy: "13-02-2006",
+      jabatan: "PENGADMINISTRASI PERKANTORAN",
+      prodi: "SLTA SEDERAJAT",
+      transkripChecked: false,
+      lamaranChecked: false,
+    },
+    onAnalyze: async (dt) => {
+      if (dt === "ktp") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            page_count: 1,
+            identity: { nik: "3214165102060003", nama: "WINDI SRI ASTUTI", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            findings: [{ severity: "MS", title: "OCR e-KTP Terbaca", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "transkrip_slta") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip_slta",
+            page_count: 1,
+            identity: { nama: "WINDI SRI ASTUTI", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { title_ok: true, title_matched: "Transkrip Nilai", bottom_stamp: true, legalisir_detected: false },
+            findings: [{ severity: "MS", title: "Scan Berwarna Terdeteksi", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "surat_lamaran",
+            page_count: 2,
+            identity: { nik: "3214165102060003", nama: "WINDI SRI ASTUTI", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { tujuan_status: "tms" },
+            surat_lamaran_auth: { eligible_auto_valid: false, meterai: { confidence: "high", kind: "e_meterai" }, signature: { confidence: "high", kind: "wet", ink_color: "black" } },
+            findings: [
+              { severity: "TMS", title: 'Tujuan Surat Salah Instansi: "Mahkamah Agung" (Wajib Kementerian Hukum RI)', tms_id: "2g" },
+              { severity: "WARN", title: 'Beda Penempatan: "PTP - MAHKAMAH AGUNG RI"', tms_id: "2f" },
+            ],
+          }),
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await sp.waitInit();
+  await sp.getEl("btnQuickSlta").listeners.click[0]();
+
+  // 1) Transkrip auto-toggled Valid via real content.js; Surat Lamaran stayed Tidak Valid & selected TMS dropdown
+  assert.equal(c.trCb.checked, true, "Clean Transkrip SLTA should auto-toggle Valid through live content.js");
+  assert.equal(c.slCb.checked, false, "TMS Surat Lamaran must stay Tidak Valid");
+  assert.equal(slSelect.value, "fmt", "Surat Lamaran dropdown should auto-select 2g format option");
+
+  // 2) Sticky banner active on content DOM
+  const banner = c.doc.getElementById("verdok-age-guard-banner");
+  assert.ok(banner, "Sticky guard banner must appear on SSCASN detail page");
+  assert.match(readNodeText(banner), /2G|Surat Lamaran/i);
+
+  // 3) Clicking Surat Lamaran Valid is HELD by modal (then dismissed with Tahan)
+  c.slCb.click();
+  assert.equal(c.slCb.checked, false, "Manual Valid click on TMS Surat Lamaran must be HELD");
+  const holdModal = c.doc.getElementById("verdok-age-guard-modal");
+  assert.ok(holdModal);
+  c.doc.getElementById("verdok-age-btn-hold").click();
+  assert.equal(c.doc.getElementById("verdok-age-guard-modal"), null);
+
+  // 4) SUBMIT VERIFIKASI is ALLOWED when Surat Lamaran is Tidak Valid (even though Transkrip is Valid!)
+  c.submitBtn.click();
+  assert.equal(c.getSubmitCalls(), 1, "SUBMIT VERIFIKASI must proceed once TMS Surat Lamaran stays Tidak Valid");
+
+  // 5) If verifier overrides Surat Lamaran to Valid without Submit override, SUBMIT VERIFIKASI is HELD again
+  c.slCb.click();
+  c.doc.getElementById("verdok-age-btn-override").click();
+  assert.equal(c.slCb.checked, true, "Override should allow toggle after confirmation");
+
+  c.submitBtn.click();
+  assert.equal(c.getSubmitCalls(), 1, "SUBMIT VERIFIKASI must be HELD when TMS Surat Lamaran is Valid");
+  assert.ok(c.doc.getElementById("verdok-age-guard-modal"), "Submit hold modal must appear when TMS card is Valid");
+});
+
+test("Full-Stack Live Wire: WARN-only and corrupt:true PDFs produce zero banner and zero modal blocks", async () => {
+  // Part A: WARN-only (2f + 3g + 4b)
+  const warnRun = buildWiredLiveExtension({
+    contentOpts: {
+      nik: "3214165102060088",
+      noReg: "3038112421930088",
+      nama: "RINA WARN",
+      tglKtpDmy: "13-02-2006",
+      tglIjazahDmy: "13-02-2006",
+      jabatan: "PENGADMINISTRASI PERKANTORAN",
+      prodi: "SLTA SEDERAJAT",
+    },
+    onAnalyze: async (dt) => {
+      if (dt === "ktp") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            identity: { nik: "3214165102060088", nama: "RINA WARN", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            findings: [{ severity: "MS", title: "KTP OK", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "transkrip_slta") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip_slta",
+            page_count: 1,
+            identity: { nama: "RINA WARN", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            findings: [
+              { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+              { severity: "WARN", title: "Cek visual akreditasi", tms_id: "4b" },
+            ],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "surat_lamaran",
+            page_count: 2,
+            identity: { nik: "3214165102060088", nama: "RINA WARN", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            findings: [{ severity: "WARN", title: "Beda Penempatan", tms_id: "2f" }],
+          }),
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await warnRun.sp.waitInit();
+  await warnRun.sp.getEl("btnQuickSlta").listeners.click[0]();
+
+  assert.equal(warnRun.c.doc.getElementById("verdok-age-guard-banner"), null, "WARN-only must NOT show guard banner");
+  warnRun.c.slCb.click();
+  assert.equal(warnRun.c.slCb.checked, true, "WARN-only Surat Lamaran Valid click must not be blocked");
+  assert.equal(warnRun.c.doc.getElementById("verdok-age-guard-modal"), null);
+  warnRun.c.submitBtn.click();
+  assert.equal(warnRun.c.getSubmitCalls(), 1, "WARN-only SUBMIT VERIFIKASI must proceed immediately");
+
+  // Part B: corrupt: true (3b/2c)
+  const corruptRun = buildWiredLiveExtension({
+    contentOpts: {
+      nik: "3214165102060077",
+      noReg: "3038112421930077",
+      nama: "DODI CORRUPT",
+      tglKtpDmy: "13-02-2006",
+      tglIjazahDmy: "13-02-2006",
+      jabatan: "PENGADMINISTRASI PERKANTORAN",
+      prodi: "SLTA SEDERAJAT",
+    },
+    onAnalyze: async (dt) => {
+      if (dt === "ktp") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            identity: { nik: "3214165102060077", nama: "DODI CORRUPT", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            findings: [{ severity: "MS", title: "KTP OK", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "transkrip_slta") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            corrupt: true,
+            doc_type: "transkrip_slta",
+            page_count: 1,
+            findings: [{ severity: "TMS", title: "File PDF Corrupt / Tidak Bisa Dibuka", tms_id: "3b" }],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            corrupt: true,
+            doc_type: "surat_lamaran",
+            page_count: 1,
+            findings: [{ severity: "TMS", title: "File PDF Corrupt / Tidak Bisa Dibuka", tms_id: "2c" }],
+          }),
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await corruptRun.sp.waitInit();
+  await corruptRun.sp.getEl("btnQuickSlta").listeners.click[0]();
+
+  assert.equal(corruptRun.c.doc.getElementById("verdok-age-guard-banner"), null, "corrupt:true must NEVER show guard banner");
+  corruptRun.c.trCb.click();
+  corruptRun.c.slCb.click();
+  assert.equal(corruptRun.c.trCb.checked, true);
+  assert.equal(corruptRun.c.slCb.checked, true);
+  assert.equal(corruptRun.c.doc.getElementById("verdok-age-guard-modal"), null);
+  corruptRun.c.submitBtn.click();
+  assert.equal(corruptRun.c.getSubmitCalls(), 1, "corrupt:true SUBMIT VERIFIKASI must proceed immediately");
 });

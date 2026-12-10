@@ -552,6 +552,7 @@ function buildSidepanelHuntHarness({ initialStorage = {}, onMessage, onFetch, ru
       createElement: (tag) => new StubEl(tag),
       querySelectorAll: () => [],
     },
+    AbortController,
     AbortSignal: { timeout: () => undefined },
     chrome: {
       runtime: {
@@ -1958,4 +1959,78 @@ test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT (WARN 4a, 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(exitCallsD, 0, "stopping Auto S-1 mid-analyze must abort and NEVER exit");
   assert.equal(ktpExpandCallsD, 0, "stopping Auto S-1 mid-analyze must abort and NEVER run quick check");
+});
+
+test("S-1 TMS Hunt: stopping Auto S-1 aborts hung 1-page /analyze fetch immediately so Stop+Start unblocks, and 20s timeout falls back safely", async () => {
+  // 1) Hung /analyze fetch is aborted immediately on Stop so autoSltaInFlight clears and restart works!
+  let capturedSignals = [];
+  let analyzeCount = 0;
+  const hAbort = buildSidepanelHuntHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: "3273011910990711",
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: "3273011910990711", no_register: "3038000000000711" }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_1_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/711-${msg.buttonText}` };
+      }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") return { ok: true, method: "close", nik: "3273011910990711" };
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/pdf-page-count")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, is_pdf: true }) };
+      }
+      if (url.endsWith("/analyze")) {
+        analyzeCount += 1;
+        capturedSignals.push(init?.signal || null);
+        if (analyzeCount === 1) {
+          // Hang until aborted via AbortSignal!
+          return new Promise((_resolve, reject) => {
+            if (init?.signal) {
+              init.signal.addEventListener("abort", () => reject(new Error("AbortError")));
+            }
+          });
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            corrupt: false,
+            doc_type: "transkrip",
+            page_count: 1,
+            checks: { akred_present: false, akred_inline_detected: true },
+            findings: [{ severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip", tms_id: "4a" }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hAbort.waitInit();
+  await hAbort.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(analyzeCount, 1);
+  assert.ok(capturedSignals[0], "1-page /analyze fetch MUST receive an AbortSignal");
+  assert.equal(capturedSignals[0].aborted, false);
+
+  // Stop while hung -> must abort signal immediately and clear autoSltaInFlight
+  await hAbort.clickBtn("btnToggleAutoSlta");
+  assert.equal(capturedSignals[0].aborted, true, "stopAutoSlta must immediately abort in-flight 1-page /analyze");
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Restart -> MUST NOT be wedged by stale autoSltaInFlight=true!
+  await hAbort.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(analyzeCount, 2, "restarting Auto S-1 after aborting hung /analyze must run fresh probe");
+  assert.equal(hAbort.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 1);
 });

@@ -876,7 +876,12 @@ def build_document_highlights(
             f_4a_tms = next((f for f in f_list if f.get("tms_id") == "4a" and f.get("severity") == "TMS"), None)
             if f_4a_tms:
                 _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "TMS", "page_banner", "NO AKREDITASI (4a)", f_4a_tms["title"])
-            elif chk.get("akred_inline_detected") and not ak_pages:
+            elif (
+                chk.get("akred_inline_detected")
+                and not ak_pages
+                and formasi != "Cum Laude"
+                and any(f.get("tms_id") == "4a" for f in f_list)
+            ):
                 inline_marked = False
                 for p_idx in tr_pages:
                     for r in page_rows.get(p_idx) or []:

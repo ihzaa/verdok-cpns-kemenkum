@@ -2884,6 +2884,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
   const S1_HUNT_MAX_UNCHANGED_REFRESHES = 5;
   const S1_HUNT_UNCHANGED_BACKOFF_MS = 2000;
   const S1_HUNT_STUCK_EXIT_MS = 4000;
+  const S1_HUNT_ANALYZE_TIMEOUT_MS = 20000;
+  let s1HuntAnalyzeAbortCtrl = null;
   let s1HuntSkippedNiks = new Set();
   let s1HuntSkippedRegs = new Set();
   let s1NonTargetSkippedNiks = new Set();
@@ -3077,6 +3079,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
       : ctype.includes("jpeg") || ctype.includes("jpg")
       ? "jpg"
       : "bin";
+    let ctrl = null;
+    let timeoutId = null;
     try {
       const file = await base64ToFile(blobResp.base64, ctype || "application/pdf", `s1_transkrip.${ext}`);
       const fd = new FormData();
@@ -3086,7 +3090,23 @@ async function runQuickSltaCheck(prefetchedData = null) {
       if (s1TranskripRef && Object.values(s1TranskripRef).some(Boolean)) {
         fd.append("reference_json", JSON.stringify(s1TranskripRef));
       }
-      const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
+      const fetchOpts = { method: "POST", body: fd };
+      if (typeof AbortController === "function") {
+        ctrl = new AbortController();
+        s1HuntAnalyzeAbortCtrl = ctrl;
+        timeoutId = setTimeout(() => {
+          try {
+            ctrl.abort();
+          } catch {
+            // ignore abort error
+          }
+        }, S1_HUNT_ANALYZE_TIMEOUT_MS);
+        fetchOpts.signal = ctrl.signal;
+      } else if (typeof AbortSignal?.timeout === "function") {
+        const sig = AbortSignal.timeout(S1_HUNT_ANALYZE_TIMEOUT_MS);
+        if (sig) fetchOpts.signal = sig;
+      }
+      const ocrResp = await fetch(`${OCR_SERVER}/analyze`, fetchOpts);
       if (!ocrResp.ok) {
         return { ok: false, ocrData: null, error: `OCR HTTP ${ocrResp.status} saat cek Transkrip 1 halaman.` };
       }
@@ -3101,6 +3121,11 @@ async function runQuickSltaCheck(prefetchedData = null) {
       };
     } catch (err) {
       return { ok: false, ocrData: null, error: err?.message || "Gagal menghubungi /analyze." };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (ctrl && s1HuntAnalyzeAbortCtrl === ctrl) {
+        s1HuntAnalyzeAbortCtrl = null;
+      }
     }
   }
 
@@ -3939,6 +3964,14 @@ async function runQuickSltaCheck(prefetchedData = null) {
     s1HuntPendingExit = null;
     s1HuntUnchangedRefreshCount = 0;
     s1HuntLastExhaustedSig = "";
+    if (s1HuntAnalyzeAbortCtrl) {
+      try {
+        s1HuntAnalyzeAbortCtrl.abort();
+      } catch {
+        // ignore abort error
+      }
+      s1HuntAnalyzeAbortCtrl = null;
+    }
     if (autoSltaPollTimer) {
       clearInterval(autoSltaPollTimer);
       autoSltaPollTimer = null;
@@ -3977,6 +4010,14 @@ async function runQuickSltaCheck(prefetchedData = null) {
     s1HuntPendingExit = null;
     s1HuntUnchangedRefreshCount = 0;
     s1HuntLastExhaustedSig = "";
+    if (s1HuntAnalyzeAbortCtrl) {
+      try {
+        s1HuntAnalyzeAbortCtrl.abort();
+      } catch {
+        // ignore abort error
+      }
+      s1HuntAnalyzeAbortCtrl = null;
+    }
     autoSltaListEmptyTicks = 0;
     autoSltaFilterAppliedOnList = false;
     autoSltaCooldownUntil = 0;

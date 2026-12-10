@@ -1317,6 +1317,14 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             "Akreditasi B",
             "SK LAM-PTKes No. 0123",
             "Accredited A by BAN-PT",
+            "Akreditasi : No. 2533/SK/2019",
+            "Akreditasi : Nomor 123/2020",
+            "Akreditasi : Peringkat B",
+            "Akreditasi (B)",
+            "Akreditasi : (Unggul)",
+            "Akreditasi\n: Baik Sekali",
+            "Akreditasi :\nUnggul",
+            "Ter-\nakreditasi B",
         ):
             ok, snippet = detect_inline_accreditation(f"TRANSKRIP NILAI\n{positive}\nIPK : 3.50")
             self.assertTrue(ok, f"Expected inline accreditation match for: {positive!r}")
@@ -1327,6 +1335,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             "TRANSKRIP NILAI\n12 Manajemen Akreditasi Rumah Sakit 2 A\nIPK : 3.50",
             "TRANSKRIP NILAI\n24. Akreditasi Puskesmas dan Klinik 2 B\nIPK : 3.50",
             "TRANSKRIP NILAI\n31 Sistem Penjaminan Mutu dan Akreditasi 3 A\nIPK : 3.50",
+            "TRANSKRIP NILAI\n12 Akreditasi\nRumah Sakit 2 A\nIPK : 3.50",
         ):
             ok, snippet = detect_inline_accreditation(negative)
             self.assertFalse(ok, f"Unexpected inline accreditation match ({snippet!r}) for: {negative!r}")

@@ -671,6 +671,34 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         )
         self.assertIn(1, res.get("highlight_alert_pages") or [])
 
+    def test_cumlaude_transkrip_with_inline_terakreditasi_has_no_4a_inline_highlight(self):
+        lines = [
+            "UNIVERSITAS INDONESIA",
+            "TRANSKRIP AKADEMIK",
+            "Nama : BUDI SANTOSO",
+            "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+            "Program Studi : Ilmu Hukum",
+            "Status : Terakreditasi Unggul",
+            "NO MATAKULIAH SKS NILAI",
+            "1 Hukum Pidana 4 A",
+            "IPK : 3.92",
+            "Predikat Kelulusan : Dengan Pujian (Cum Laude)",
+        ]
+        pdf_bytes = _make_pdf([{"lines": lines, "color_stamp": True}])
+        ref = {
+            "nama": "BUDI SANTOSO",
+            "tgl_lahir": "1999-10-19",
+            "ipk": "3.92",
+            "prodi": "S-1 Ilmu Hukum",
+            "tahun_lulus": "2023",
+        }
+        res = inspector.analyze_bytes(pdf_bytes, "cumlaude_inline.pdf", "transkrip", "Cum Laude", 8, ref)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["checks"].get("akred_inline_detected"))
+        self.assertFalse(any(f.get("tms_id") == "4a" for f in res["findings"]), res["findings"])
+        hls = res.get("highlights") or []
+        self.assertFalse(any(h["category"] == "akred_inline" for h in hls), hls)
+
 
 if __name__ == "__main__":
     unittest.main()

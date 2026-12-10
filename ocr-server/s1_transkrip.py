@@ -147,26 +147,39 @@ _INLINE_AKRED_STRONG_RE = re.compile(
     r"\bpddikti\b|pangkalan\s+data\s+pendidikan\s+tinggi|bianglala|"
     r"\bakred[il1]tas[il1]?\s+(?:institusi|perguruan\s+tinggi|program\s+studi|prodi|ban[\s\-]*pt|lam[\s\-]*\w+)\b|"
     r"\b(?:status|peringkat|sk|no\.?|nomor|keputusan|sertifikat|surat\s+keterangan)\s+akred[il1]tas[il1]?\b|"
-    r"\bakred[il1]tas[il1]?\s*[:=\-–—]\s*(?:[\"'“”‘’]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])\b|\d|sk\b|ban|lam)",
+    r"\bakred[il1]tas[il1]?\s*[:=\-–—]\s*(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])\b|\d|sk\b|no\.?|nomor\b|peringkat\b|status\b|sertifikat\b|ban|lam)|"
+    r"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*\(\s*(?:unggul|baik(?:\s+sekali)?|[abc])\s*\)",
     re.IGNORECASE,
 )
 _INLINE_AKRED_GRADE_LINE_RE = re.compile(
     r"\bakred[il1]tas[il1]?\s+[\"'“”‘’]?(?:unggul|baik(?:\s+sekali)?|[abc])[\"'“”‘’]?\b",
     re.IGNORECASE,
 )
+_INLINE_AKRED_LABEL_END_RE = re.compile(r"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*$", re.IGNORECASE)
 _INLINE_COURSE_ROW_PREFIX_RE = re.compile(r"^\s*\d{1,3}\s*[.)]?\s+")
 
 
 def detect_inline_accreditation(text: str) -> tuple[bool, str]:
     """Detect inline accreditation statements printed inside a transcript page without matching course rows."""
-    for raw_line in (text or "").splitlines():
-        line = re.sub(r"\s+", " ", raw_line).strip()
-        if not line:
-            continue
+    unwrapped = re.sub(
+        r"(\bter)-\s*\n\s*(akred[il1]tas[il1]?\b)",
+        r"\1\2",
+        text or "",
+        flags=re.IGNORECASE,
+    )
+    lines = [re.sub(r"\s+", " ", raw).strip() for raw in unwrapped.splitlines()]
+    lines = [ln for ln in lines if ln]
+
+    for idx, line in enumerate(lines):
         if _INLINE_AKRED_STRONG_RE.search(line):
             return True, line[:120]
-        if not _INLINE_COURSE_ROW_PREFIX_RE.match(line) and _INLINE_AKRED_GRADE_LINE_RE.search(line):
+        is_course_row = bool(_INLINE_COURSE_ROW_PREFIX_RE.match(line))
+        if not is_course_row and _INLINE_AKRED_GRADE_LINE_RE.search(line):
             return True, line[:120]
+        if not is_course_row and idx + 1 < len(lines) and _INLINE_AKRED_LABEL_END_RE.search(line):
+            joined = f"{line} {lines[idx + 1]}"
+            if _INLINE_AKRED_STRONG_RE.search(joined) or _INLINE_AKRED_GRADE_LINE_RE.search(joined):
+                return True, joined[:120]
     return False, ""
 _TRANSKRIP_PAGE_STRONG_RE = re.compile(
     r"tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:[nmh][il1]l[a4][il1]?|[a4]k[a4]dem[il1][ks]|hasil\s+studi)|"
@@ -1650,7 +1663,7 @@ def evaluate_s1_transkrip_document(
     )
 
     akred_inline_detected, akred_inline_text = (
-        (False, "") if transkrip_missing else detect_inline_accreditation(tr_text)
+        (False, "") if (transkrip_missing or formasi == "Cum Laude") else detect_inline_accreditation(tr_text)
     )
 
     if formasi == "Cum Laude" and not transkrip_missing:

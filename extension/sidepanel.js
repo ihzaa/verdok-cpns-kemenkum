@@ -2880,6 +2880,9 @@ async function runQuickSltaCheck(prefetchedData = null) {
   let s1TmsHuntEnabled = false;
   let s1TmsHunt1Page = true;
   let s1TmsHuntBiodata = true;
+  let s1MsHuntEnabled = false;
+  let s1MsHuntStrictProdiIpk = true;
+  let s1MsHuntStrictLamaran = false;
   const S1_HUNT_SKIPPED_MAX_ITEMS = 2000;
   const S1_HUNT_MAX_UNCHANGED_REFRESHES = 5;
   const S1_HUNT_UNCHANGED_BACKOFF_MS = 2000;
@@ -2943,10 +2946,16 @@ async function runQuickSltaCheck(prefetchedData = null) {
             { freq: 1318.5, start: 0.1, dur: 0.36, gain: 0.22 }, // E6
             { freq: 1568.0, start: 0.2, dur: 0.52, gain: 0.26 }, // G6
           ]
-        : [
-            { freq: 1174.66, start: 0.0, dur: 0.38, gain: 0.22 }, // D6
-            { freq: 1760.0, start: 0.085, dur: 0.52, gain: 0.24 }, // A6 ("tliing!")
-          ];
+        : kind === "ms_found"
+          ? [
+              { freq: 1318.51, start: 0.0, dur: 0.32, gain: 0.22 }, // E6
+              { freq: 1661.22, start: 0.09, dur: 0.34, gain: 0.22 }, // G#6
+              { freq: 1975.53, start: 0.18, dur: 0.54, gain: 0.26 }, // B6
+            ]
+          : [
+              { freq: 1174.66, start: 0.0, dur: 0.38, gain: 0.22 }, // D6
+              { freq: 1760.0, start: 0.085, dur: 0.52, gain: 0.24 }, // A6 ("tliing!")
+            ];
 
     for (const n of notes) {
       const t0 = now + n.start;
@@ -3028,30 +3037,70 @@ async function runQuickSltaCheck(prefetchedData = null) {
     return $("chkS1TmsHunt") ? Boolean($("chkS1TmsHunt").checked) : s1TmsHuntEnabled;
   }
 
+  function isS1MsHuntActive() {
+    if (autoMode !== "s1") return false;
+    return $("chkS1MsHunt") ? Boolean($("chkS1MsHunt").checked) : s1MsHuntEnabled;
+  }
+
+  function isAnyS1HuntActive() {
+    return isS1TmsHuntActive() || isS1MsHuntActive();
+  }
+
   function getS1TmsHuntTargets() {
     const want1Page = $("chkS1TmsHunt1Page") ? Boolean($("chkS1TmsHunt1Page").checked) : s1TmsHunt1Page;
     const wantBiodata = $("chkS1TmsHuntBiodata") ? Boolean($("chkS1TmsHuntBiodata").checked) : s1TmsHuntBiodata;
     return { want1Page, wantBiodata };
   }
 
+  function getS1MsHuntTargets() {
+    const strictProdiIpk = $("chkS1MsHuntStrictProdiIpk")
+      ? Boolean($("chkS1MsHuntStrictProdiIpk").checked)
+      : s1MsHuntStrictProdiIpk;
+    const strictLamaran = $("chkS1MsHuntStrictLamaran")
+      ? Boolean($("chkS1MsHuntStrictLamaran").checked)
+      : s1MsHuntStrictLamaran;
+    return { strictProdiIpk, strictLamaran };
+  }
+
+  function clearS1HuntSkipped() {
+    s1HuntSkippedNiks.clear();
+    s1HuntSkippedRegs.clear();
+    s1HuntSkippedCount = 0;
+  }
+
   function renderS1TmsHuntUi() {
     const isS1 = autoMode === "s1";
-    const huntOn = isS1TmsHuntActive();
+    const tmsHuntOn = isS1TmsHuntActive();
+    const msHuntOn = isS1MsHuntActive();
     const wrapBox = $("wrapS1TmsHunt");
     const wrapOpts = $("wrapS1TmsHuntOptions");
     const badge = $("s1TmsHuntCounterBadge");
+    const wrapMsBox = $("wrapS1MsHunt");
+    const wrapMsOpts = $("wrapS1MsHuntOptions");
+    const msBadge = $("s1MsHuntCounterBadge");
     const lblNotif = $("lblAutoNotifSound");
     if (wrapBox) wrapBox.classList.toggle("hidden", !isS1);
-    if (wrapOpts) wrapOpts.classList.toggle("hidden", !isS1 || !huntOn);
+    if (wrapOpts) wrapOpts.classList.toggle("hidden", !isS1 || !tmsHuntOn);
     if (badge) {
       badge.textContent = `(${s1HuntSkippedCount} di-skip)`;
-      badge.classList.toggle("hidden", s1HuntSkippedCount === 0);
+      badge.classList.toggle("hidden", s1HuntSkippedCount === 0 || !tmsHuntOn);
+    }
+    if (wrapMsBox) wrapMsBox.classList.toggle("hidden", !isS1);
+    if (wrapMsOpts) wrapMsOpts.classList.toggle("hidden", !isS1 || !msHuntOn);
+    if (msBadge) {
+      msBadge.textContent = `(${s1HuntSkippedCount} di-skip)`;
+      msBadge.classList.toggle("hidden", s1HuntSkippedCount === 0 || !msHuntOn);
     }
     if (lblNotif) {
-      lblNotif.innerHTML =
-        isS1 && huntOn
-          ? '🔔 <b>Notif suara ("tling")</b> hanya saat ketemu target <b>TMS</b>'
-          : '🔔 <b>Notif suara ("tling")</b> saat halaman verif terbuka';
+      if (isS1 && tmsHuntOn && msHuntOn) {
+        lblNotif.innerHTML = '🔔 <b>Notif suara</b> hanya saat ketemu <b>TMS</b> atau <b>Pasti MS</b>';
+      } else if (isS1 && tmsHuntOn) {
+        lblNotif.innerHTML = '🔔 <b>Notif suara ("tling")</b> hanya saat ketemu target <b>TMS</b>';
+      } else if (isS1 && msHuntOn) {
+        lblNotif.innerHTML = '🔔 <b>Notif suara</b> hanya saat ketemu target <b>Pasti MS</b>';
+      } else {
+        lblNotif.innerHTML = '🔔 <b>Notif suara ("tling")</b> saat halaman verif terbuka';
+      }
     }
   }
 
@@ -3427,9 +3476,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
 
   function clearAllClosedSkippedApplicants() {
     closedSkippedApplicants.clear();
-    s1HuntSkippedNiks.clear();
-    s1HuntSkippedRegs.clear();
-    s1HuntSkippedCount = 0;
+    clearS1HuntSkipped();
     pendingClosedApplicant = null;
     try {
       chrome.storage?.local?.remove?.("verdokPendingDetailClose");
@@ -3451,7 +3498,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
         if (item?.noRegister) regSet.add(item.noRegister);
       }
     }
-    if (isS1TmsHuntActive()) {
+    if (isAnyS1HuntActive()) {
       for (const n of s1HuntSkippedNiks) if (n) nikSet.add(n);
       for (const r of s1HuntSkippedRegs) if (r) regSet.add(r);
     }
@@ -3498,7 +3545,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
         if (item?.nik) persistent.add(item.nik);
       }
     }
-    if (isS1TmsHuntActive()) {
+    if (isAnyS1HuntActive()) {
       for (const n of s1HuntSkippedNiks) {
         if (n) persistent.add(n);
       }
@@ -3528,7 +3575,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     const { excludeNiks, excludeRegs } = getCombinedExcludeLists();
     const canAutoRefresh =
       autoSltaRefreshSweepCount + 1 <= AUTO_LIST_REFRESH_MAX_SWEEPS &&
-      !(autoMode === "s1" && (isS1TmsHuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0));
+      !(autoMode === "s1" && (isAnyS1HuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0));
     return {
       enabled: Boolean(autoSltaEnabled),
       mode: autoMode,
@@ -3628,7 +3675,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
         mode: autoMode || "slta",
         meta: {
           auto_mode: autoMode || "slta",
-          hunt_active: autoMode === "s1" && isS1TmsHuntActive(),
+          hunt_active: autoMode === "s1" && isAnyS1HuntActive(),
           ...(meta || {}),
         },
       };
@@ -3721,22 +3768,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       : Array.from(new Set([...autoSltaLastKnownListNiks, ...autoSltaSkippedNiks]));
 
     try {
-      const persistentExcludeNiks = new Set();
-      if (isSkipClosedEnabled()) {
-        for (const item of closedSkippedApplicants.values()) {
-          if (item?.nik) persistentExcludeNiks.add(item.nik);
-        }
-      }
-      if (isS1TmsHuntActive()) {
-        for (const n of s1HuntSkippedNiks) {
-          if (n) persistentExcludeNiks.add(n);
-        }
-      }
-      if (autoMode === "s1") {
-        for (const n of s1NonTargetSkippedNiks) {
-          if (n) persistentExcludeNiks.add(n);
-        }
-      }
+      const persistentExcludeNiks = new Set(getPersistentExcludeNiks());
       const armFastClaim = {
         ...buildFastClaimPayload({ previousNiks: prevNiks, emptyState: Boolean(opts.emptyState) }),
         excludeNiks: getCombinedExcludeLists().excludeNiks.filter(
@@ -4293,7 +4325,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
           if (
             totalCardCount > 0 &&
             isS1 &&
-            (isS1TmsHuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0)
+            (isAnyS1HuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0)
           ) {
             const batchSig = (Array.isArray(st.allVisibleNiks) ? st.allVisibleNiks : [])
               .slice()
@@ -4313,8 +4345,12 @@ async function runQuickSltaCheck(prefetchedData = null) {
             }
             await refreshListAfterRoamingExhausted(
               tab.id,
-              isS1TmsHuntActive()
-                ? "Semua kartu S-1 di halaman ini sudah dilewati (bukan target TMS)"
+              isAnyS1HuntActive()
+                ? isS1TmsHuntActive() && isS1MsHuntActive()
+                  ? "Semua kartu S-1 di halaman ini sudah dilewati (bukan target TMS/MS)"
+                  : isS1MsHuntActive()
+                    ? "Semua kartu S-1 di halaman ini sudah dilewati (bukan Pasti MS)"
+                    : "Semua kartu S-1 di halaman ini sudah dilewati (bukan target TMS)"
                 : "Semua kartu di halaman ini bukan S-1 Umum / sudah dilewati",
               modeLabel,
               {
@@ -4454,7 +4490,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
           return;
         }
         if (isS1 ? !st.isS1Detail : !st.isSltaDetail) {
-          if (isS1 && (autoS1OpenedDetailFromList || isS1TmsHuntActive())) {
+          if (isS1 && (autoS1OpenedDetailFromList || isAnyS1HuntActive())) {
             const nonS1DetailReason =
               st.pageData?.prodi ||
               (st.pageData?.formasi && st.pageData.formasi !== "Umum" ? st.pageData.formasi : "") ||
@@ -4756,6 +4792,9 @@ async function runQuickSltaCheck(prefetchedData = null) {
       "s1TmsHuntEnabled",
       "s1TmsHunt1Page",
       "s1TmsHuntBiodata",
+      "s1MsHuntEnabled",
+      "s1MsHuntStrictProdiIpk",
+      "s1MsHuntStrictLamaran",
       "autoNotifSound",
     ],
     (res) => {
@@ -4808,11 +4847,18 @@ async function runQuickSltaCheck(prefetchedData = null) {
       s1TmsHuntEnabled = Boolean(res?.s1TmsHuntEnabled);
       s1TmsHunt1Page = typeof res?.s1TmsHunt1Page === "boolean" ? res.s1TmsHunt1Page : true;
       s1TmsHuntBiodata = typeof res?.s1TmsHuntBiodata === "boolean" ? res.s1TmsHuntBiodata : true;
+      s1MsHuntEnabled = Boolean(res?.s1MsHuntEnabled);
+      s1MsHuntStrictProdiIpk =
+        typeof res?.s1MsHuntStrictProdiIpk === "boolean" ? res.s1MsHuntStrictProdiIpk : true;
+      s1MsHuntStrictLamaran = Boolean(res?.s1MsHuntStrictLamaran);
       autoNotifSoundEnabled =
         typeof res?.autoNotifSound === "boolean" ? res.autoNotifSound : true;
       if ($("chkS1TmsHunt")) $("chkS1TmsHunt").checked = s1TmsHuntEnabled;
       if ($("chkS1TmsHunt1Page")) $("chkS1TmsHunt1Page").checked = s1TmsHunt1Page;
       if ($("chkS1TmsHuntBiodata")) $("chkS1TmsHuntBiodata").checked = s1TmsHuntBiodata;
+      if ($("chkS1MsHunt")) $("chkS1MsHunt").checked = s1MsHuntEnabled;
+      if ($("chkS1MsHuntStrictProdiIpk")) $("chkS1MsHuntStrictProdiIpk").checked = s1MsHuntStrictProdiIpk;
+      if ($("chkS1MsHuntStrictLamaran")) $("chkS1MsHuntStrictLamaran").checked = s1MsHuntStrictLamaran;
       if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
       if (res?.autoMode === "s1" || res?.autoMode === "slta") {
         setAutoMode(res.autoMode, { silent: true });
@@ -4889,7 +4935,11 @@ async function runQuickSltaCheck(prefetchedData = null) {
   if ($("btnTestNotifSound")) {
     $("btnTestNotifSound").addEventListener("click", () => {
       unlockNotifAudio();
-      const kind = autoMode === "s1" && isS1TmsHuntActive() ? "tms_found" : "found";
+      const kind = isS1TmsHuntActive()
+        ? "tms_found"
+        : isS1MsHuntActive()
+          ? "ms_found"
+          : "found";
       playNotifSound(kind, "manual_test");
     });
   }
@@ -4901,10 +4951,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
     $("chkS1TmsHunt").addEventListener("change", () => {
       s1TmsHuntEnabled = Boolean($("chkS1TmsHunt").checked);
       chrome.storage?.local?.set?.({ s1TmsHuntEnabled });
-      if (!s1TmsHuntEnabled) {
-        s1HuntSkippedNiks.clear();
-        s1HuntSkippedRegs.clear();
-        s1HuntSkippedCount = 0;
+      if (s1TmsHuntEnabled || !s1MsHuntEnabled) {
+        clearS1HuntSkipped();
       }
       renderS1TmsHuntUi();
     });
@@ -4919,6 +4967,28 @@ async function runQuickSltaCheck(prefetchedData = null) {
     $("chkS1TmsHuntBiodata").addEventListener("change", () => {
       s1TmsHuntBiodata = Boolean($("chkS1TmsHuntBiodata").checked);
       chrome.storage?.local?.set?.({ s1TmsHuntBiodata });
+    });
+  }
+  if ($("chkS1MsHunt")) {
+    $("chkS1MsHunt").addEventListener("change", () => {
+      s1MsHuntEnabled = Boolean($("chkS1MsHunt").checked);
+      chrome.storage?.local?.set?.({ s1MsHuntEnabled });
+      if (s1MsHuntEnabled || !s1TmsHuntEnabled) {
+        clearS1HuntSkipped();
+      }
+      renderS1TmsHuntUi();
+    });
+  }
+  if ($("chkS1MsHuntStrictProdiIpk")) {
+    $("chkS1MsHuntStrictProdiIpk").addEventListener("change", () => {
+      s1MsHuntStrictProdiIpk = Boolean($("chkS1MsHuntStrictProdiIpk").checked);
+      chrome.storage?.local?.set?.({ s1MsHuntStrictProdiIpk });
+    });
+  }
+  if ($("chkS1MsHuntStrictLamaran")) {
+    $("chkS1MsHuntStrictLamaran").addEventListener("change", () => {
+      s1MsHuntStrictLamaran = Boolean($("chkS1MsHuntStrictLamaran").checked);
+      chrome.storage?.local?.set?.({ s1MsHuntStrictLamaran });
     });
   }
 

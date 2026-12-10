@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rulesEngineCode = fs.readFileSync(path.join(__dirname, "rules_engine.js"), "utf8");
 const sidepanelCode = fs.readFileSync(path.join(__dirname, "sidepanel.js"), "utf8");
 const sidepanelHtml = fs.readFileSync(path.join(__dirname, "sidepanel.html"), "utf8");
+const sidepanelCss = fs.readFileSync(path.join(__dirname, "sidepanel.css"), "utf8");
 const RULES = JSON.parse(fs.readFileSync(path.join(__dirname, "rules_2026.json"), "utf8"));
 
 class StubEl {
@@ -141,6 +142,10 @@ function buildSidepanelSoundHarness({ initialStorage = {}, onMessage, onFetch })
       if (id === "chkS1TmsHunt1Page") el.checked = true;
       if (id === "chkS1TmsHuntBiodata") el.checked = true;
       if (id === "wrapS1TmsHunt" || id === "wrapS1TmsHuntOptions") el.classList.add("hidden");
+      if (id === "chkS1MsHunt") el.checked = false;
+      if (id === "chkS1MsHuntStrictProdiIpk") el.checked = true;
+      if (id === "chkS1MsHuntStrictLamaran") el.checked = false;
+      if (id === "wrapS1MsHunt" || id === "wrapS1MsHuntOptions") el.classList.add("hidden");
       elements.set(id, el);
     }
     return elements.get(id);
@@ -571,4 +576,243 @@ test("Auto S-1 Umum (WITHOUT Cari TMS) plays 'tling' when detail opens, while WI
   h.getEl("btnTestNotifSound").trigger("click");
   assert.equal(h.soundEvents.length, 6);
   assert.equal(h.soundEvents[5].kind, "found");
+});
+
+test("sidepanel.html & sidepanel.css expose Cari Pasti MS S-1 UI controls with expected defaults", () => {
+  assert.match(sidepanelHtml, /id="wrapS1MsHunt"[^>]*class="[^"]*\bs1-hunt-box\b[^"]*\bs1-ms-hunt-box\b[^"]*\bhidden\b/);
+  assert.match(sidepanelHtml, /id="chkS1MsHunt"\s+type="checkbox"/);
+  assert.doesNotMatch(sidepanelHtml, /id="chkS1MsHunt"\s+type="checkbox"[^>]*checked/i);
+  assert.match(sidepanelHtml, /id="s1MsHuntCounterBadge"/);
+  assert.match(sidepanelHtml, /id="wrapS1MsHuntOptions"[^>]*class="[^"]*\bhidden\b/);
+  assert.match(sidepanelHtml, /id="chkS1MsHuntStrictProdiIpk"\s+type="checkbox"\s+checked/i);
+  assert.match(sidepanelHtml, /id="chkS1MsHuntStrictLamaran"\s+type="checkbox"/);
+  assert.doesNotMatch(sidepanelHtml, /id="chkS1MsHuntStrictLamaran"\s+type="checkbox"[^>]*checked/i);
+  assert.match(sidepanelCss, /\.s1-ms-hunt-box\s*\{/);
+});
+
+test("MS Hunt chime ('ms_found'), adaptive #lblAutoNotifSound (4 combos), #btnTestNotifSound, storage persistence, and SLTA hiding", async () => {
+  const h = buildSidepanelSoundHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: false, s1MsHuntEnabled: false },
+    onMessage: () => ({ ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } }),
+  });
+  await h.flush();
+
+  const ctx = () => h.audioContexts[0];
+  const sineFreqsInRange = (startIdx, endIdx) =>
+    ctx().oscillators.slice(startIdx, endIdx).filter((o) => o.type === "sine").map((o) => o._freq);
+
+  // 1) Neither ON -> default label, #btnTestNotifSound plays "found" (2-note D6->A6)
+  assert.equal(h.getEl("wrapS1MsHunt").classList.contains("hidden"), false, "MS Hunt box visible in S-1 mode");
+  assert.equal(h.getEl("wrapS1MsHuntOptions").classList.contains("hidden"), true, "MS Hunt options hidden when unchecked");
+  assert.match(h.getEl("lblAutoNotifSound").innerHTML, /halaman verif terbuka/i);
+
+  h.getEl("btnTestNotifSound").trigger("click");
+  await h.flush();
+  assert.equal(h.soundEvents.at(-1).kind, "found");
+  const foundOscCount = ctx().oscillators.length;
+  const foundFreqs = sineFreqsInRange(0, foundOscCount);
+  assert.equal(foundFreqs.length, 2, "'found' chime should schedule 2 sine notes");
+
+  // 2) MS-only ON -> label mentions Pasti MS, #btnTestNotifSound plays "ms_found" (3-note triad E6->G#6->B6)
+  h.getEl("chkS1MsHunt").checked = true;
+  h.getEl("chkS1MsHunt").trigger("change");
+  assert.equal(h.storageState.s1MsHuntEnabled, true);
+  assert.equal(h.getEl("wrapS1MsHuntOptions").classList.contains("hidden"), false, "MS Hunt options visible when checked");
+  assert.match(h.getEl("lblAutoNotifSound").innerHTML, /ketemu target.*Pasti MS/i);
+  assert.doesNotMatch(h.getEl("lblAutoNotifSound").innerHTML, /\bTMS\b/);
+
+  const beforeMsIdx = ctx().oscillators.length;
+  h.getEl("btnTestNotifSound").trigger("click");
+  await h.flush();
+  assert.equal(h.soundEvents.at(-1).kind, "ms_found");
+  const msFreqs = sineFreqsInRange(beforeMsIdx, ctx().oscillators.length);
+  assert.equal(msFreqs.length, 3, "'ms_found' chime should schedule 3 sine notes");
+
+  // Sub-options persist to storage
+  h.getEl("chkS1MsHuntStrictProdiIpk").checked = false;
+  h.getEl("chkS1MsHuntStrictProdiIpk").trigger("change");
+  h.getEl("chkS1MsHuntStrictLamaran").checked = true;
+  h.getEl("chkS1MsHuntStrictLamaran").trigger("change");
+  assert.equal(h.storageState.s1MsHuntStrictProdiIpk, false);
+  assert.equal(h.storageState.s1MsHuntStrictLamaran, true);
+
+  // 3) Both TMS + MS ON -> label mentions BOTH TMS and Pasti MS, #btnTestNotifSound plays "tms_found" (different triad)
+  h.getEl("chkS1TmsHunt").checked = true;
+  h.getEl("chkS1TmsHunt").trigger("change");
+  assert.match(h.getEl("lblAutoNotifSound").innerHTML, /TMS.*Pasti MS/i);
+
+  const beforeTmsIdx = ctx().oscillators.length;
+  h.getEl("btnTestNotifSound").trigger("click");
+  await h.flush();
+  assert.equal(h.soundEvents.at(-1).kind, "tms_found");
+  const tmsFreqs = sineFreqsInRange(beforeTmsIdx, ctx().oscillators.length);
+  assert.equal(tmsFreqs.length, 3, "'tms_found' chime should schedule 3 sine notes");
+  assert.notDeepEqual(msFreqs, tmsFreqs, "'ms_found' triad frequencies must be distinct from 'tms_found'");
+
+  // 4) TMS-only ON -> label mentions TMS only, #btnTestNotifSound plays "tms_found"
+  h.getEl("chkS1MsHunt").checked = false;
+  h.getEl("chkS1MsHunt").trigger("change");
+  assert.match(h.getEl("lblAutoNotifSound").innerHTML, /ketemu target.*TMS/i);
+  assert.doesNotMatch(h.getEl("lblAutoNotifSound").innerHTML, /Pasti MS/i);
+  h.getEl("btnTestNotifSound").trigger("click");
+  await h.flush();
+  assert.equal(h.soundEvents.at(-1).kind, "tms_found");
+
+  // 5) Switching to SLTA mode hides #wrapS1MsHunt, restores default label, and makes isS1MsHuntActive() false
+  h.getEl("chkS1TmsHunt").checked = false;
+  h.getEl("chkS1TmsHunt").trigger("change");
+  h.getEl("chkS1MsHunt").checked = true;
+  h.getEl("chkS1MsHunt").trigger("change");
+  assert.equal(h.getEl("wrapS1MsHunt").classList.contains("hidden"), false);
+
+  h.getEl("btnModeSlta").trigger("click");
+  await h.flush();
+  assert.equal(h.getEl("wrapS1MsHunt").classList.contains("hidden"), true, "SLTA mode must hide #wrapS1MsHunt");
+  assert.equal(h.getEl("wrapS1MsHuntOptions").classList.contains("hidden"), true, "SLTA mode must hide #wrapS1MsHuntOptions");
+  assert.match(h.getEl("lblAutoNotifSound").innerHTML, /halaman verif terbuka/i);
+  h.getEl("btnTestNotifSound").trigger("click");
+  await h.flush();
+  assert.equal(h.soundEvents.at(-1).kind, "found", "In SLTA mode isS1MsHuntActive() must be false so test button plays 'found'");
+});
+
+test("MS Hunt-only activates list-level hunt plumbing (armFastRoam allowAutoRefresh=false & non-S1 detail auto-skip)", async () => {
+  let lastStateMsg = null;
+  let exitCalls = 0;
+  let pageState = {
+    pageType: "list",
+    filterActive: true,
+    s1CardCount: 1,
+    totalS1CardCount: 1,
+    topApplicantNik: "3271000000005001",
+  };
+
+  const h = buildSidepanelSoundHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: false, s1MsHuntEnabled: true },
+    onMessage: (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        lastStateMsg = msg;
+        return { ok: true, state: pageState };
+      }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") {
+        exitCalls += 1;
+        pageState = { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 };
+        return { ok: true, method: "close" };
+      }
+      return { ok: true };
+    },
+  });
+
+  await h.flush();
+  assert.equal(h.getEl("chkS1MsHunt").checked, true);
+  assert.equal(h.getEl("chkS1MsHuntStrictProdiIpk").checked, true);
+  assert.equal(h.getEl("chkS1MsHuntStrictLamaran").checked, false);
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  assert.equal(lastStateMsg?.armFastRoam?.allowAutoRefresh, false, "MS Hunt-only must set armFastRoam.allowAutoRefresh=false via isAnyS1HuntActive()");
+
+  // Non-S1 detail opened while MS Hunt-only is active -> auto-skips instead of pausing
+  pageState = {
+    pageType: "detail",
+    detailReady: true,
+    isSltaDetail: false,
+    isS1Detail: false,
+    applicantKey: "3271000000005002",
+    pageData: { nik: "3271000000005002", formasi: "Cum Laude", jabatan: "Analis Hukum", prodi: "S-1 Ilmu Hukum" },
+  };
+  h.advanceMs(200);
+  await h.tick();
+  assert.equal(exitCalls, 1, "MS Hunt-only must auto-skip non-S1 detail via isAnyS1HuntActive()");
+});
+
+test("Hunt skip counter badge (#s1MsHuntCounterBadge) and skipped-set clearing on target expansion or both OFF", async () => {
+  const skippedNik = "3271000000006001";
+  let lastStateMsg = null;
+  let pageState = {
+    pageType: "detail",
+    detailReady: true,
+    isSltaDetail: false,
+    isS1Detail: true,
+    applicantKey: skippedNik,
+    url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+    pageData: {
+      url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+      nik: skippedNik,
+      no_register: "3004000000006001",
+      nama: "PELAMAR SKIP",
+      tempat_lahir_ktp: "BANDUNG",
+      tempat_lahir_ijazah: "BANDUNG",
+      formasi: "Umum",
+      jenis_formasi: "UMUM",
+      lokasi_formasi: "Kementerian Hukum",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+      perguruan_tinggi: "Universitas Padjadjaran",
+      ipk: "3.50",
+      tgl_lahir_ktp: "1998-06-15",
+      tgl_lahir_ijazah: "1998-06-15",
+      tgl_ijazah_doc: "2023-07-20",
+      tahun_lulus: "2023",
+      docs: [
+        { buttonText: "Transkrip Nilai", label: "Transkrip Nilai", kind: "pdf", docType: "transkrip", mode: "modal_button" },
+      ],
+    },
+  };
+
+  const h = buildSidepanelSoundHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1MsHuntEnabled: true },
+    onMessage: (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        lastStateMsg = msg;
+        return { ok: true, state: pageState };
+      }
+      if (msg.type === "EXTRACT_PAGE_DATA") return { ok: true, data: pageState.pageData };
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON" || msg.type === "FETCH_DOC_BLOB") {
+        return { ok: true, base64: Buffer.from("%PDF-1.4\n").toString("base64"), contentType: "application/pdf" };
+      }
+      if (msg.type === "EXIT_DETAIL_TO_LIST") {
+        pageState = { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 };
+        return { ok: true, method: "close" };
+      }
+      return { ok: true };
+    },
+    onFetch: async (url) => {
+      if (url.endsWith("/pdf-page-count")) return { ok: true, json: async () => ({ ok: true, page_count: 2 }) };
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+
+  await h.flush();
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  // Skipped once while both TMS + MS are ON -> both active badges show (1 di-skip)
+  assert.equal(h.getEl("s1TmsHuntCounterBadge").textContent, "(1 di-skip)");
+  assert.equal(h.getEl("s1TmsHuntCounterBadge").classList.contains("hidden"), false);
+  assert.equal(h.getEl("s1MsHuntCounterBadge").textContent, "(1 di-skip)");
+  assert.equal(h.getEl("s1MsHuntCounterBadge").classList.contains("hidden"), false);
+
+  // Return to list tick -> skippedNik is in excludeNiks
+  h.advanceMs(200);
+  await h.tick();
+  assert.ok(lastStateMsg?.excludeNiks?.includes(skippedNik));
+
+  // Unchecking TMS while MS stays ON keeps skippedNik and shows badge on MS box only
+  h.getEl("chkS1TmsHunt").checked = false;
+  h.getEl("chkS1TmsHunt").trigger("change");
+  assert.equal(h.getEl("s1TmsHuntCounterBadge").classList.contains("hidden"), true);
+  assert.equal(h.getEl("s1MsHuntCounterBadge").classList.contains("hidden"), false);
+  h.advanceMs(200);
+  await h.tick();
+  assert.ok(lastStateMsg?.excludeNiks?.includes(skippedNik));
+
+  // Re-checking TMS (expanding target set) clears skipped list & hides badges
+  h.getEl("chkS1TmsHunt").checked = true;
+  h.getEl("chkS1TmsHunt").trigger("change");
+  assert.equal(h.getEl("s1TmsHuntCounterBadge").classList.contains("hidden"), true);
+  assert.equal(h.getEl("s1MsHuntCounterBadge").classList.contains("hidden"), true);
+  h.advanceMs(200);
+  await h.tick();
+  assert.ok(!lastStateMsg?.excludeNiks?.includes(skippedNik));
 });

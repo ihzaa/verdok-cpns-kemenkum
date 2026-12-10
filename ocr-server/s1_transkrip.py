@@ -135,19 +135,21 @@ _AKRED_STANDALONE_DOC_RE = re.compile(
     r"(?:profil\s+(?:perguruan\s+tinggi|program\s+studi)|riwayat\s+akreditasi|data\s+akreditasi)[\s\S]{0,400}(?:pddikti|pangkalan\s+data\s+pendidikan\s+tinggi)",
     re.IGNORECASE,
 )
-# Anti-negation guard: phrases like "Tidak/Belum/Bukan/Non-Terakreditasi", post-colon negations/dashes,
-# or English "Not Accredited" / "Unaccredited" must NEVER pass as inline MS or WARN.
+# Anti-negation guard: phrases like "Tidak/Belum/Bukan/Non-Terakreditasi", qualified post-colon negations/dashes,
+# or English "Not Accredited" / "Non-Accredited" / "Not Yet Accredited" / "Unaccredited" must NEVER pass as inline MS or WARN.
+_AKRED_QUALIFIED_LABEL = (
+    r"(?:(?:status|peringkat|hasil|keterangan)\s+)?(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|"
+    r"accreditation(?:\s+status)?)(?:\s+(?:institusi|perguruan\s+tinggi|pt|program\s+studi|prodi))?"
+)
 _INLINE_AKRED_NEGATION_RE = re.compile(
     r"\b(?:tidak|belum|bukan|non[\s\-]*)\s*(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\b|"
-    r"\b(?:not|non[\s\-]*)?\s*\bunaccredited\b|\bnot\s+accredited\b|"
-    r"\b(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|accreditation(?:\s+status)?)\s*[:=\-–—]+\s*"
-    r"(?:tidak|belum|bukan|non|none|n/?a|kosong)\b|"
-    r"\b(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|accreditation(?:\s+status)?)\s*[:=]\s*[-–—]+\s*(?:$|\()",
+    r"\b(?:not|non[\s\-]*)?\s*\bunaccredited\b|\b(?:not(?:\s+yet)?|non[\s\-]*)\s*accredited\b|"
+    rf"\b{_AKRED_QUALIFIED_LABEL}\s*[:=\-–—]+\s*(?:tidak|belum|bukan|non|none|null|nil|n/?a|kosong)\b|"
+    rf"\b{_AKRED_QUALIFIED_LABEL}\s*[:=]\s*[-–—]+\s*(?:$|\()",
     re.IGNORECASE,
 )
 _INLINE_AKRED_HEADER_ONLY_RE = re.compile(
-    r"\b(?:status|peringkat|hasil|keterangan)?\s*(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|"
-    r"accreditation(?:\s+status)?)(?:\s+(?:institusi|perguruan\s+tinggi|program\s+studi|prodi))?\s*[:=\-–—]?\s*$",
+    rf"\b{_AKRED_QUALIFIED_LABEL}\s*[:=\-–—]?\s*$",
     re.IGNORECASE,
 )
 # Explicit inline accreditation statements printed directly inside a transcript page (strong -> MS).
@@ -1219,16 +1221,66 @@ def _line_matches_prodi(line: str, ref_prodi: str) -> bool:
     return False
 
 
+_EXPLICIT_PRODI_HEADER_RE = re.compile(
+    r"\b(?:program\s+studi|prodi|study\s+program|jurusan)\b",
+    re.IGNORECASE,
+)
+_PURE_PT_HEADER_RE = re.compile(
+    r"^(?:universitas|institut|politeknik|sekolah\s+tinggi|akademi|upn|uin|iain|stain|"
+    r"badan\s+akreditasi|pangkalan\s+data)\b",
+    re.IGNORECASE,
+)
+
+
 def _adj_line_is_other_prodi_row(adj_line: str, ref_prodi: str) -> bool:
     if not (adj_line or "").strip():
         return False
     if ref_prodi and _line_matches_prodi(adj_line, ref_prodi):
         return False
-    stripped = _DATE_TOKEN_RE.sub(" ", adj_line)
+    stripped = re.sub(r"https?://\S+|\S+\.(?:or\.id|go\.id|ac\.id|php|html)\S*", " ", adj_line, flags=re.IGNORECASE)
+    stripped = _DATE_TOKEN_RE.sub(" ", stripped)
     stripped = re.sub(r"\S*\d\S*/\S+", " ", stripped)
     stripped = re.sub(r"\S+/(?:sk|ban[\s\-]*pt|lam[\s\-]*\w+)\S*", " ", stripped, flags=re.IGNORECASE)
     stripped = _PRODI_ROW_BOILERPLATE_RE.sub(" ", stripped)
     return any(True for _ in re.finditer(r"[A-Za-z]{3,}", stripped))
+
+
+def _has_intervening_other_prodi_lines(
+    lines: list[str],
+    *,
+    page_has_expiry_header: bool,
+    ref_prodi: str,
+) -> bool:
+    """Return True when non-range lines contain other/stacked Prodi rows (e.g. 'Teknik Mesin')."""
+    ref_p_clean = (ref_prodi or "").strip()
+    non_pipe_txt = "\n".join(ln for ln in lines if "|" not in ln)
+    hdr_prodi = extract_prodi_from_transkrip(non_pipe_txt)
+    hdr_val_norm = _norm_prodi_core(hdr_prodi)
+    first_range_idx = next(
+        (i for i, ln in enumerate(lines) if _extract_line_ranges(ln, page_has_expiry_header)),
+        len(lines),
+    )
+
+    for idx, ln in enumerate(lines):
+        if _extract_line_ranges(ln, page_has_expiry_header):
+            continue
+        if not _adj_line_is_other_prodi_row(ln, ref_p_clean):
+            continue
+        if _EXPLICIT_PRODI_HEADER_RE.search(ln):
+            if not ref_p_clean and hdr_prodi:
+                continue
+            if ref_p_clean and _line_matches_prodi(ln, ref_p_clean):
+                continue
+        if idx > 0 and _PRODI_LABEL_RE.match(lines[idx - 1]) and not _extract_line_ranges(
+            lines[idx - 1], page_has_expiry_header
+        ):
+            if hdr_val_norm and _norm_prodi_core(ln) == hdr_val_norm:
+                if not ref_p_clean or prodi_matches(ln, ref_p_clean) or _is_hukum_synonym(ln, ref_p_clean):
+                    continue
+        if idx < first_range_idx and "|" not in ln and _PURE_PT_HEADER_RE.match(ln.strip()):
+            continue
+        return True
+    return False
 
 
 def _extract_row_scoped_prodi_ranges(
@@ -1251,34 +1303,34 @@ def _extract_row_scoped_prodi_ranges(
         other_rows = sum(1 for ln in range_lines if _adj_line_is_other_prodi_row(ln, ""))
         non_pipe_txt = "\n".join(ln for ln in lines if "|" not in ln)
         hdr_prodi = extract_prodi_from_transkrip(non_pipe_txt)
-        if other_rows == 0 and (page_cand or hdr_prodi):
+        has_other_prodi = _has_intervening_other_prodi_lines(
+            lines, page_has_expiry_header=page_has_expiry_header, ref_prodi=""
+        )
+        if other_rows == 0 and not has_other_prodi and (page_cand or hdr_prodi):
             return raw_ranges, False
         return [], True
 
-    # Single-Prodi SK renewal history page (e.g. "Program Studi : Ilmu Hukum" above 2+ pure SK/date rows):
-    # keep all SK rows together so renewal & Jeda Akreditasi work cleanly.
+    # Single-Prodi SK renewal history page: requires explicit Prodi header matching ref_prodi,
+    # clean SK/date range rows, and NO intervening other-Prodi lines (blocks stacked multi-Prodi tables).
     all_rows_clean = bool(range_lines) and all(
         not _adj_line_is_other_prodi_row(ln, ref_p_clean) for ln in range_lines
     )
-    if all_rows_clean:
+    if all_rows_clean and not _has_intervening_other_prodi_lines(
+        lines, page_has_expiry_header=page_has_expiry_header, ref_prodi=ref_p_clean
+    ):
         non_pipe_txt = "\n".join(ln for ln in lines if "|" not in ln)
         hdr_prodi = extract_prodi_from_transkrip(non_pipe_txt)
         hdr_matches = bool(
             hdr_prodi and (prodi_matches(hdr_prodi, ref_p_clean) or _is_hukum_synonym(hdr_prodi, ref_p_clean))
         )
         if not hdr_matches:
-            non_range_lines = [
-                ln for ln in lines if "|" not in ln and not _extract_line_ranges(ln, page_has_expiry_header)
-            ]
-            matched_hdr_lines = [ln for ln in non_range_lines if _line_matches_prodi(ln, ref_p_clean)]
-            other_hdr_lines = [
-                ln
-                for ln in non_range_lines
-                if re.search(r"\bprogram\s+studi\b", ln, re.IGNORECASE)
-                and not _line_matches_prodi(ln, ref_p_clean)
-                and _adj_line_is_other_prodi_row(ln, ref_p_clean)
-            ]
-            hdr_matches = bool(matched_hdr_lines) and not other_hdr_lines
+            hdr_matches = any(
+                "|" not in ln
+                and not _extract_line_ranges(ln, page_has_expiry_header)
+                and _EXPLICIT_PRODI_HEADER_RE.search(ln)
+                and _line_matches_prodi(ln, ref_p_clean)
+                for ln in lines
+            )
         if hdr_matches:
             return raw_ranges, False
 
@@ -1292,9 +1344,15 @@ def _extract_row_scoped_prodi_ranges(
                 lines[idx + 1], page_has_expiry_header
             )
         if not row_ranges and idx - 1 >= 0 and not _adj_line_is_other_prodi_row(lines[idx - 1], ref_p_clean):
-            row_ranges = _extract_ranges_from_text(f"{lines[idx - 1]}\n{line}") or _extract_line_ranges(
-                lines[idx - 1], page_has_expiry_header
+            has_prior_other_entity = any(
+                _adj_line_is_other_prodi_row(lines[k], ref_p_clean)
+                for k in range(max(0, idx - 4), idx - 1)
+                if not _extract_line_ranges(lines[k], page_has_expiry_header)
             )
+            if not has_prior_other_entity:
+                row_ranges = _extract_ranges_from_text(f"{lines[idx - 1]}\n{line}") or _extract_line_ranges(
+                    lines[idx - 1], page_has_expiry_header
+                )
         if row_ranges:
             matched_entries.append((idx, line, row_ranges))
 

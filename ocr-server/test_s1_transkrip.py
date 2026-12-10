@@ -1458,7 +1458,15 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             "Status Akreditasi : Belum",
             "Status Akreditasi : -",
             "Status Akreditasi\n: -",
+            "Akreditasi Program Studi : Tidak",
+            "Akreditasi Program Studi : Belum",
+            "Akreditasi Program Studi : -",
+            "Akreditasi Program Studi\n: -",
+            "Akreditasi Perguruan Tinggi : Tidak",
+            "Akreditasi Institusi : -",
             "Not Accredited",
+            "Non-Accredited",
+            "Not Yet Accredited",
         ):
             self.assertEqual(
                 detect_inline_accreditation_strength(f"TRANSKRIP AKADEMIK\n{negated}\nIPK : 3.50"),
@@ -1784,6 +1792,68 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(r_mixed_ambig["akred_multi_row_ambiguous"])
         self.assertNotEqual(r_mixed_ambig["validity_status"], "valid")
         self.assertEqual(r_mixed_ambig["validity_status"], "unverified")
+
+        # Round 2 Critical: Stacked non-pipe multi-Prodi table must NEVER leak other Prodis' valid ranges!
+        stacked_multi_prodi = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Program Studi\n"
+            "Strata\n"
+            "Peringkat\n"
+            "Masa Berlaku\n"
+            "Teknik Mesin\n"
+            "S1\n"
+            "B\n"
+            "2020-01-01 s.d. 2025-01-01\n"
+            "Ilmu Hukum\n"
+            "S1\n"
+            "B\n"
+            "2015-01-01 s.d. 2020-01-01\n"
+        )
+        r_stacked = analyze_accreditation(
+            [stacked_multi_prodi],
+            stacked_multi_prodi,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertNotEqual(r_stacked["validity_status"], "valid", r_stacked)
+        self.assertTrue(r_stacked["akred_multi_row_ambiguous"], r_stacked)
+
+        # Also when ref_prodi is empty on a stacked non-pipe multi-Prodi table -> fails closed
+        r_stacked_empty_ref = analyze_accreditation(
+            [stacked_multi_prodi],
+            stacked_multi_prodi,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertNotEqual(r_stacked_empty_ref["validity_status"], "valid", r_stacked_empty_ref)
+        self.assertTrue(r_stacked_empty_ref["akred_multi_row_ambiguous"], r_stacked_empty_ref)
+
+        # Also 2-line stacked non-pipe rows (no S1/B lines between Prodi and range) must isolate row 2 and not borrow idx-1
+        stacked_2line = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Program Studi\n"
+            "Teknik Mesin\n"
+            "2020-01-01 s.d. 2025-01-01\n"
+            "Ilmu Hukum\n"
+            "2015-01-01 s.d. 2020-01-01\n"
+        )
+        r_st2 = analyze_accreditation(
+            [stacked_2line],
+            stacked_2line,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertEqual(r_st2["validity_status"], "expired_or_mismatch", r_st2)
+        self.assertFalse(r_st2["akred_multi_row_ambiguous"])
 
     def test_grad_date_exact_flag_and_extra_labels(self):
         self.assertEqual(extract_graduation_date_from_transkrip("Lulus pada tanggal : 14 Agustus 2023"), "2023-08-14")

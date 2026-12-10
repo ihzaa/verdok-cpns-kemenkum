@@ -191,6 +191,7 @@ function buildSidepanelMultiTabHarness({
   const onUpdated = makeEventRegistry();
   const runtimeOnMessage = makeEventRegistry();
   const tabCreateCalls = [];
+  const tabRemoveCalls = [];
   const storageState = { ...initialStorage };
   const storageListeners = [];
   const copiedTexts = [];
@@ -281,6 +282,7 @@ function buildSidepanelMultiTabHarness({
         remove: async (tabIds) => {
           const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
           for (const id of ids) {
+            tabRemoveCalls.push(id);
             const idx = tabs.findIndex((t) => t.id === id);
             if (idx >= 0) {
               const [removed] = tabs.splice(idx, 1);
@@ -327,6 +329,7 @@ function buildSidepanelMultiTabHarness({
     getEl,
     tabs,
     tabCreateCalls,
+    tabRemoveCalls,
     storageState,
     sentMessages,
     copiedTexts,
@@ -1141,8 +1144,10 @@ function buildPoolOrchestratorHarness({
   windowId = 7,
   standbyCount = 5,
   holdOcr = false,
+  applicants: customApplicants = null,
+  onTabRemove = null,
 } = {}) {
-  const applicants = [
+  const applicants = customApplicants || [
     { nik: "3201010000000001", no_register: "990001", nama: "PELAMAR A" },
     { nik: "3201010000000002", no_register: "990002", nama: "PELAMAR B" },
     { nik: "3201010000000003", no_register: "990003", nama: "PELAMAR C" },
@@ -1194,6 +1199,7 @@ function buildPoolOrchestratorHarness({
         url: opts.url || listUrl,
       };
     },
+    onTabRemove,
     onMessage: async (msg, tabId) => {
       if (msg.type === "STOP_FAST_CLAIM") {
         stopFastClaimTabs.push(tabId);
@@ -1575,4 +1581,219 @@ test("stopAutoSlta stops roaming and clears unstarted ocrQueue while preserving 
   assert.equal(h.evalInCtx("ocrQueue.length"), 0, "unstarted ocrQueue must be cleared after stopAutoSlta");
   assert.equal(cache.size, 3, "tabResultsCache ready entries must be preserved after stopAutoSlta");
   assert.ok(stopFastClaimTabs.length >= 1, "STOP_FAST_CLAIM must be sent to tabPool tabs");
+});
+
+async function fillStandbyPoolReady(h, count = 5) {
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+  for (let i = 1; i <= count; i++) {
+    h.advanceMs(200);
+    await h.tick();
+    await h.flush();
+    if (i < count) {
+      h.advanceMs(200);
+      await h.tick();
+    }
+  }
+  await h.flush();
+}
+
+test("Closing Tab 1 (tabs.onRemoved) activates Tab 2 with instant cached Side Panel results and spawns replacement Tab 6", async () => {
+  const { h, listUrl, windowId } = buildPoolOrchestratorHarness({ holdOcr: false });
+  await h.flush();
+
+  await fillStandbyPoolReady(h, 5);
+  const pool = h.evalInCtx("tabPool");
+  const cache = h.evalInCtx("tabResultsCache");
+  assert.equal(pool.size, 5);
+  assert.equal(cache.size, 5);
+
+  const tab1Id = h.tabs[0].id;
+  const tab2Id = h.tabs[1].id;
+  assert.equal(tab1Id, 303);
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), "3201010000000001");
+
+  h.tabCreateCalls.length = 0;
+  h.sentMessages.length = 0;
+
+  // Simulate user closing Tab 1 and Chrome activating Tab 2
+  h.tabs.splice(0, 1);
+  h.emitTabRemoved(tab1Id, { windowId, isWindowClosing: false });
+  h.tabs[0].active = true;
+  h.emitTabActivated({ tabId: tab2Id, windowId });
+  await h.flush();
+
+  assert.equal(pool.has(tab1Id), false, "tabPool must drop closed Tab 1");
+  assert.equal(cache.has(tab1Id), false, "tabResultsCache must drop closed Tab 1");
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), "3201010000000002", "Side Panel immediately restores Tab 2 biodata");
+  const panelText = collectNodeText(h.getEl("sltaQuickResults"));
+  assert.match(panelText, /3201010000000002/, "Side Panel immediately restores Tab 2 cached cards");
+  assert.doesNotMatch(panelText, /3201010000000001/);
+  assert.equal(h.getEl("sltaLoader").classList.contains("hidden"), true);
+
+  const reExtractedTab2 = h.sentMessages.some((m) => m.tabId === tab2Id && m.msg.type === "EXTRACT_SSCASN_DATA");
+  assert.equal(reExtractedTab2, false, "Activating cached Tab 2 must NOT re-run OCR/extract");
+
+  assert.equal(h.tabCreateCalls.length, 1, "Closing Tab 1 must spawn replacement Tab 6");
+  assert.deepEqual(h.tabCreateCalls[0], { url: listUrl, active: false, windowId });
+  assert.equal(pool.size, 5, "Replacement Tab 6 brings tabPool.size back to 5");
+  const tab6Id = h.evalInCtx("activeRoamTabId");
+  assert.ok(tab6Id && tab6Id !== tab1Id && tab6Id !== tab2Id);
+  assert.equal(pool.get(tab6Id)?.role, "list");
+  assert.equal(pool.get(tab6Id)?.stage, "roaming");
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("Tab returning from /detail to /list after Submit auto-closes when tabPool.size > 1", async () => {
+  const { h, listUrl, windowId, tabPhase, stateRequests } = buildPoolOrchestratorHarness({ holdOcr: false });
+  await h.flush();
+
+  await fillStandbyPoolReady(h, 5);
+  const pool = h.evalInCtx("tabPool");
+  const cache = h.evalInCtx("tabResultsCache");
+  assert.equal(pool.size, 5);
+  assert.equal(pool.get(303)?.role, "detail");
+
+  h.tabCreateCalls.length = 0;
+  h.tabRemoveCalls.length = 0;
+  stateRequests.length = 0;
+
+  // Tab 1 (303) returns from /detail to /list after Submit (no pending Close)
+  tabPhase.set(303, { pageType: "list" });
+  h.advanceMs(200);
+  await h.tick();
+
+  const tab1Poll = stateRequests.find((r) => r.tabId === 303);
+  assert.ok(tab1Poll, "reconcileDetailTabsReturnedToList must check detail tab passively");
+  assert.equal(tab1Poll.msg.autoClaim, false, "Detail tab reconciliation must NEVER send autoClaim: true");
+  assert.equal(tab1Poll.msg.armFastRoam?.enabled, false, "Detail tab reconciliation must NEVER arm fast roam");
+
+  assert.ok(h.tabRemoveCalls.includes(303), "chrome.tabs.remove(303) must be called when returning to /list");
+  assert.equal(pool.has(303), false, "Tab 1 must be removed from tabPool");
+  assert.equal(cache.has(303), false, "Tab 1 must be removed from tabResultsCache");
+  assert.equal(h.tabCreateCalls.length, 1, "Replacement background list tab must spawn");
+  assert.deepEqual(h.tabCreateCalls[0], { url: listUrl, active: false, windowId });
+  assert.equal(pool.size, 5, "tabPool.size returns to 5 after replacement spawns");
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("Tab returning from /detail to /list after SSCASN Close button commits NIK to closedSkippedApplicants BEFORE chrome.tabs.remove", async () => {
+  const customApplicants = [
+    { nik: "3201019999990001", no_register: "999901", nama: "PELAMAR CLOSE" },
+    { nik: "3201010000000002", no_register: "990002", nama: "PELAMAR B" },
+    { nik: "3201010000000003", no_register: "990003", nama: "PELAMAR C" },
+    { nik: "3201010000000004", no_register: "990004", nama: "PELAMAR D" },
+    { nik: "3201010000000005", no_register: "990005", nama: "PELAMAR E" },
+    { nik: "3201010000000006", no_register: "990006", nama: "PELAMAR F" },
+  ];
+  let committedBeforeRemove = false;
+  let clearPendingBeforeRemove = false;
+  let refH = null;
+
+  const { h, tabPhase, stateRequests, clickRequests } = buildPoolOrchestratorHarness({
+    holdOcr: false,
+    applicants: customApplicants,
+    onTabRemove: async (tabId) => {
+      if (tabId === 303 && refH) {
+        const stored = refH.storageState.closedSkippedApplicants || [];
+        committedBeforeRemove = stored.some((x) => x.nik === "3201019999990001");
+        clearPendingBeforeRemove = refH.sentMessages.some(
+          (m) => m.tabId === 303 && m.msg.type === "CLEAR_PENDING_DETAIL_CLOSE"
+        );
+      }
+    },
+  });
+  refH = h;
+  await h.flush();
+
+  await fillStandbyPoolReady(h, 5);
+  assert.equal(h.evalInCtx("tabPool").size, 5);
+
+  // User clicks Close in SSCASN on Tab 1 (303)
+  h.emitRuntimeMessage(
+    {
+      type: "SSCASN_DETAIL_CLOSE_CLICKED",
+      nik: "3201019999990001",
+      noRegister: "999901",
+      nama: "PELAMAR CLOSE",
+      applicantKey: "3201019999990001",
+      confirmedExit: true,
+    },
+    { tab: { id: 303 } }
+  );
+
+  tabPhase.set(303, { pageType: "list" });
+  h.tabRemoveCalls.length = 0;
+  h.tabCreateCalls.length = 0;
+  stateRequests.length = 0;
+  clickRequests.length = 0;
+
+  h.advanceMs(200);
+  await h.tick();
+
+  assert.ok(h.tabRemoveCalls.includes(303), "chrome.tabs.remove(303) must be called");
+  assert.equal(committedBeforeRemove, true, "NIK 3201019999990001 must be committed to closedSkippedApplicants BEFORE chrome.tabs.remove");
+  assert.equal(clearPendingBeforeRemove, true, "CLEAR_PENDING_DETAIL_CLOSE must be sent BEFORE chrome.tabs.remove");
+
+  const tab6Id = h.evalInCtx("activeRoamTabId");
+  assert.ok(tab6Id && tab6Id !== 303);
+
+  // Subsequent roaming on replacement Tab 6 must exclude 3201019999990001
+  h.advanceMs(200);
+  await h.tick();
+  const tab6StateReq = stateRequests.find((r) => r.tabId === tab6Id);
+  const tab6ClickReq = clickRequests.find((r) => r.tabId === tab6Id);
+  assert.ok(tab6StateReq?.msg.excludeNiks.includes("3201019999990001"), "excludeNiks on subsequent roaming must include closed NIK");
+  assert.ok(tab6ClickReq?.msg.excludeNiks.includes("3201019999990001"), "CLICK_TOP_SLTA_VERIFIKASI excludeNiks must include closed NIK");
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("Sole tab guard: detail tab returning to /list when tabPool.size === 1 is NOT closed and resumes roaming", async () => {
+  const { h, tabPhase, clickRequests } = buildPoolOrchestratorHarness({ holdOcr: false, standbyCount: 2 });
+  await h.flush();
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  // Tab 1 (303) reaches detailReady and spawns Tab 2
+  h.advanceMs(200);
+  await h.tick();
+  await h.flush();
+
+  const pool = h.evalInCtx("tabPool");
+  const tab2Id = h.evalInCtx("activeRoamTabId");
+  assert.ok(tab2Id && tab2Id !== 303);
+
+  // Reduce pool to sole Tab 1 (303)
+  pool.delete(tab2Id);
+  h.evalInCtx("activeRoamTabId = null");
+  const tab2Idx = h.tabs.findIndex((t) => t.id === tab2Id);
+  if (tab2Idx >= 0) h.tabs.splice(tab2Idx, 1);
+  assert.equal(pool.size, 1);
+  assert.equal(pool.get(303)?.role, "detail");
+
+  h.tabRemoveCalls.length = 0;
+  clickRequests.length = 0;
+
+  // Sole Tab 1 returns from /detail to /list
+  tabPhase.set(303, { pageType: "list" });
+  h.advanceMs(200);
+  await h.tick();
+
+  assert.equal(h.tabRemoveCalls.length, 0, "Sole tab guard must NEVER call chrome.tabs.remove when tabPool.size === 1");
+  assert.equal(h.tabs.some((t) => t.id === 303), true, "Sole tab 303 must remain open");
+  assert.equal(clickRequests.some((r) => r.tabId === 303), true, "Sole tab 303 resumes roaming and clicks next applicant");
+  assert.ok(
+    h.evalInCtx("activeRoamTabId") === 303 || pool.get(303)?.role === "detail",
+    "Tab 303 becomes activeRoamTabId (and claims next applicant)"
+  );
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
 });

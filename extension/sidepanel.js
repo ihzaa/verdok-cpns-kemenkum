@@ -5252,6 +5252,190 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return await spawningStandbyTabPromise;
   }
 
+  function handleMultiTabActivated(activeInfo) {
+    const tabId = activeInfo?.tabId;
+    const windowId = activeInfo?.windowId;
+    if (!tabId) return;
+    if (
+      standbyWindowId !== null &&
+      standbyWindowId !== undefined &&
+      windowId !== undefined &&
+      windowId !== standbyWindowId
+    ) {
+      return;
+    }
+    currentActiveTabId = tabId;
+    const cached = tabResultsCache.get(tabId);
+    const poolEntry = tabPool.get(tabId);
+    if (cached?.stage === "ready") {
+      hydrateSidePanelFromTabCache(tabId);
+      if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
+      return;
+    }
+    if (poolEntry?.stage === "ocr_queued" || poolEntry?.stage === "ocr_running") {
+      resetActiveSidePanelResults("⏳ Pre-scan OCR Tab ini sedang berjalan...");
+      promoteTabInOcrQueue(tabId);
+      setActiveOcrLoader("⏳ Pre-scan OCR Tab ini sedang berjalan...");
+      return;
+    }
+    if (poolEntry?.role === "list") {
+      if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
+      resetActiveSidePanelResults("Tab ini sedang mencari pelamar SLTA berikutnya di daftar...");
+      return;
+    }
+    if (poolEntry?.role === "detail" && poolEntry?.stage === "error") {
+      if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
+      resetActiveSidePanelResults("Gagal memindai dokumen Tab ini. Klik Mode Cepat SLTA untuk coba ulang.");
+    }
+  }
+
+  function handleMultiTabRemoved(tabId, removeInfo = null) {
+    if (!tabId) return;
+    const wasTracked =
+      tabPool.has(tabId) ||
+      tabResultsCache.has(tabId) ||
+      pendingDetailCloseByTab.has(tabId) ||
+      activeRoamTabId === tabId ||
+      ocrRunningTabId === tabId ||
+      ocrQueue.includes(tabId) ||
+      ocrTrackedInPoolTabs.has(tabId);
+    tabPool.delete(tabId);
+    tabResultsCache.delete(tabId);
+    pendingDetailCloseByTab.delete(tabId);
+    if (wasTracked) {
+      removeTabFromOcrQueue(tabId);
+    }
+    if (activeRoamTabId === tabId) {
+      activeRoamTabId = null;
+      resetTransientListRoamState();
+    }
+    if (currentActiveTabId === tabId) {
+      currentActiveTabId = null;
+    }
+    updateMultiTabBadge();
+    if (
+      !removeInfo?.isWindowClosing &&
+      autoSltaEnabled &&
+      isMultiTabSltaActive() &&
+      activeRoamTabId === null &&
+      tabPool.size < autoSltaStandbyTarget
+    ) {
+      void spawnNextStandbyListTab();
+    }
+  }
+
+  const reconcilingDetailTabIds = new Set();
+
+  async function reconcileDetailTabsReturnedToList({ onlyTabIds = null, onUpdatedUrl = "" } = {}) {
+    if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+    const isTargetedCheck = Array.isArray(onlyTabIds);
+    const candidates = [];
+    for (const [tid, entry] of tabPool.entries()) {
+      if (!entry || entry.role !== "detail") continue;
+      if (isTargetedCheck && !onlyTabIds.includes(tid)) continue;
+      if (
+        !isTargetedCheck &&
+        entry.stage !== "ready" &&
+        entry.stage !== "error" &&
+        !pendingDetailCloseByTab.has(tid)
+      ) {
+        continue;
+      }
+      if (reconcilingDetailTabIds.has(tid)) continue;
+      candidates.push({ tabId: tid, entry });
+    }
+    if (candidates.length === 0) return;
+
+    for (const { tabId, entry } of candidates) {
+      if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+      if (!tabPool.has(tabId) || tabPool.get(tabId)?.role !== "detail") continue;
+      if (reconcilingDetailTabIds.has(tabId)) continue;
+
+      reconcilingDetailTabIds.add(tabId);
+      try {
+        let stateResp = null;
+        try {
+          stateResp = await sendTabMessageSafe(tabId, {
+            type: "GET_SSCASN_PAGE_STATE",
+            knownDetailKey: entry.applicantKey || "",
+            mode: autoMode,
+            autoClaim: false,
+            armFastClaim: { enabled: false },
+            armFastRoam: { enabled: false },
+          });
+        } catch {
+          continue;
+        }
+        if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+        const currentEntry = tabPool.get(tabId);
+        if (!currentEntry || currentEntry.role !== "detail") continue;
+
+        const st = stateResp?.ok ? stateResp.state : null;
+        const isListViaState = st?.pageType === "list";
+        const isListViaUpdatedFallback =
+          !st &&
+          Boolean(onUpdatedUrl) &&
+          /bkn\.go\.id/i.test(onUpdatedUrl) &&
+          !/\/detail(?:[/?#]|$)/i.test(onUpdatedUrl);
+        if (!isListViaState && !isListViaUpdatedFallback) {
+          continue;
+        }
+
+        const pendingClose = st?.pendingDetailClose || pendingDetailCloseByTab.get(tabId) || null;
+        if (
+          pendingClose &&
+          (pendingClose.confirmedExit || !pendingClose.clickedAt || Date.now() - pendingClose.clickedAt <= 60000)
+        ) {
+          pendingDetailCloseByTab.delete(tabId);
+          if (!isMultiTabSltaActive() || tabId === currentActiveTabId) {
+            pendingClosedApplicant = null;
+          }
+          try {
+            chrome.storage?.local?.remove?.("verdokPendingDetailClose");
+          } catch {
+            // ignore
+          }
+          commitClosedApplicant(pendingClose);
+          await sendTabMessageSafe(tabId, { type: "STOP_FAST_CLAIM" }).catch(() => {});
+          await sendTabMessageSafe(tabId, { type: "CLEAR_PENDING_DETAIL_CLOSE" }).catch(() => {});
+        }
+
+        tabResultsCache.delete(tabId);
+        if (tabPool.size > 1) {
+          tabPool.delete(tabId);
+          removeTabFromOcrQueue(tabId);
+          if (activeRoamTabId === tabId) {
+            activeRoamTabId = null;
+            resetTransientListRoamState();
+          }
+          if (currentActiveTabId === tabId) {
+            currentActiveTabId = null;
+          }
+          updateMultiTabBadge();
+          try {
+            await chrome.tabs?.remove?.(tabId);
+          } catch {
+            // tab already closed by user
+          }
+        } else {
+          tabPool.set(tabId, {
+            tabId,
+            role: "list",
+            stage: "roaming",
+            nik: "",
+            noRegister: "",
+            applicantKey: "",
+          });
+          activeRoamTabId = tabId;
+          resetTransientListRoamState();
+          updateMultiTabBadge();
+        }
+      } finally {
+        reconcilingDetailTabIds.delete(tabId);
+      }
+    }
+  }
+
   if (typeof globalThis !== "undefined") {
     globalThis.tabPool = tabPool;
     globalThis.tabResultsCache = tabResultsCache;
@@ -5268,6 +5452,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.getCombinedExcludeLists = getCombinedExcludeLists;
     globalThis.spawnNextStandbyListTab = spawnNextStandbyListTab;
     globalThis.resetTransientListRoamState = resetTransientListRoamState;
+    globalThis.handleMultiTabActivated = handleMultiTabActivated;
+    globalThis.handleMultiTabRemoved = handleMultiTabRemoved;
+    globalThis.reconcileDetailTabsReturnedToList = reconcileDetailTabsReturnedToList;
     Object.defineProperties(globalThis, {
       ocrRunningTabId: { get: () => ocrRunningTabId, configurable: true },
       ocrQueueRunning: { get: () => ocrQueueRunning, configurable: true },
@@ -5462,6 +5649,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           await anchorMultiTabPoolFromActiveTab();
           if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
         }
+        await reconcileDetailTabsReturnedToList();
+        if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
         if (activeRoamTabId === null && tabPool.size < autoSltaStandbyTarget) {
           await spawnNextStandbyListTab();
           if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
@@ -6311,6 +6500,30 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         return;
       }
       applyFastRoamEvent(msg);
+    }
+  });
+
+  chrome.tabs?.onActivated?.addListener?.((activeInfo) => {
+    handleMultiTabActivated(activeInfo);
+  });
+  chrome.tabs?.onRemoved?.addListener?.((tabId, removeInfo) => {
+    handleMultiTabRemoved(tabId, removeInfo);
+  });
+  chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo, tab) => {
+    if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+    if (!tabId || !changeInfo?.url) return;
+    if (
+      standbyWindowId !== null &&
+      standbyWindowId !== undefined &&
+      tab?.windowId !== undefined &&
+      tab.windowId !== standbyWindowId
+    ) {
+      return;
+    }
+    const poolEntry = tabPool.get(tabId);
+    if (!poolEntry || poolEntry.role !== "detail") return;
+    if (/bkn\.go\.id/i.test(changeInfo.url) && !/\/detail(?:[/?#]|$)/i.test(changeInfo.url)) {
+      void reconcileDetailTabsReturnedToList({ onlyTabIds: [tabId], onUpdatedUrl: changeInfo.url });
     }
   });
 

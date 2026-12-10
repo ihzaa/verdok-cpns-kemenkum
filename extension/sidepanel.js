@@ -3256,6 +3256,21 @@ async function runQuickSltaCheck(prefetchedData = null) {
   let autoNotifSoundEnabled = true;
   let autoLastNotifiedDetailKey = "";
   let notifAudioCtx = null;
+  let autoSltaMultiTabEnabled = false;
+  let autoSltaStandbyTarget = 5;
+
+  function clampStandbyTabCount(val) {
+    const parsed = parseInt(String(val ?? ""), 10);
+    if (!Number.isFinite(parsed)) return 5;
+    return Math.min(5, Math.max(2, parsed));
+  }
+
+  function isMultiTabSltaActive() {
+    if (autoMode !== "slta") return false;
+    return $("chkAutoSltaMultiTab")
+      ? Boolean($("chkAutoSltaMultiTab").checked)
+      : autoSltaMultiTabEnabled;
+  }
 
   function isAutoNotifSoundEnabled() {
     return $("chkAutoNotifSound") ? Boolean($("chkAutoNotifSound").checked) : autoNotifSoundEnabled;
@@ -4486,6 +4501,14 @@ async function runQuickSltaCheck(prefetchedData = null) {
 
     if (card) card.classList.toggle("mode-s1", isS1);
     if (wrapS1) wrapS1.classList.toggle("hidden", !isS1);
+    const wrapMultiTab = $("wrapSltaMultiTab");
+    const multiTabBadge = $("sltaMultiTabBadge");
+    const multiTabOn = isMultiTabSltaActive();
+    if (wrapMultiTab) wrapMultiTab.classList.toggle("hidden", isS1);
+    if (multiTabBadge) {
+      multiTabBadge.textContent = multiTabOn ? `(${autoSltaStandbyTarget} tab)` : "";
+      multiTabBadge.classList.toggle("hidden", !multiTabOn);
+    }
     renderS1TmsHuntUi();
     if (btnSltaPill) btnSltaPill.classList.toggle("active", !isS1);
     if (btnS1Pill) btnS1Pill.classList.toggle("active", isS1);
@@ -5449,6 +5472,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
       "s1MsHuntStrictProdiIpk",
       "s1MsHuntStrictLamaran",
       "autoNotifSound",
+      "autoSltaMultiTab",
+      "autoSltaStandbyCount",
     ],
     (res) => {
       $("chkHideKhusus").checked = Boolean(res?.hideKhusus);
@@ -5506,6 +5531,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
       s1MsHuntStrictLamaran = Boolean(res?.s1MsHuntStrictLamaran);
       autoNotifSoundEnabled =
         typeof res?.autoNotifSound === "boolean" ? res.autoNotifSound : true;
+      autoSltaMultiTabEnabled = Boolean(res?.autoSltaMultiTab);
+      autoSltaStandbyTarget = clampStandbyTabCount(res?.autoSltaStandbyCount);
       if ($("chkS1TmsHunt")) $("chkS1TmsHunt").checked = s1TmsHuntEnabled;
       if ($("chkS1TmsHunt1Page")) $("chkS1TmsHunt1Page").checked = s1TmsHunt1Page;
       if ($("chkS1TmsHuntBiodata")) $("chkS1TmsHuntBiodata").checked = s1TmsHuntBiodata;
@@ -5513,10 +5540,12 @@ async function runQuickSltaCheck(prefetchedData = null) {
       if ($("chkS1MsHuntStrictProdiIpk")) $("chkS1MsHuntStrictProdiIpk").checked = s1MsHuntStrictProdiIpk;
       if ($("chkS1MsHuntStrictLamaran")) $("chkS1MsHuntStrictLamaran").checked = s1MsHuntStrictLamaran;
       if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
+      if ($("chkAutoSltaMultiTab")) $("chkAutoSltaMultiTab").checked = autoSltaMultiTabEnabled;
+      if ($("inAutoSltaStandbyCount")) $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
       if (res?.autoMode === "s1" || res?.autoMode === "slta") {
         setAutoMode(res.autoMode, { silent: true });
       } else {
-        renderS1TmsHuntUi();
+        updateAutoSltaUi();
       }
     }
   );
@@ -5599,6 +5628,21 @@ async function runQuickSltaCheck(prefetchedData = null) {
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("pointerdown", unlockNotifAudio, { passive: true });
     document.addEventListener("keydown", unlockNotifAudio, { passive: true });
+  }
+  if ($("chkAutoSltaMultiTab")) {
+    $("chkAutoSltaMultiTab").addEventListener("change", () => {
+      autoSltaMultiTabEnabled = Boolean($("chkAutoSltaMultiTab").checked);
+      chrome.storage?.local?.set?.({ autoSltaMultiTab: autoSltaMultiTabEnabled });
+      updateAutoSltaUi();
+    });
+  }
+  if ($("inAutoSltaStandbyCount")) {
+    $("inAutoSltaStandbyCount").addEventListener("change", () => {
+      autoSltaStandbyTarget = clampStandbyTabCount($("inAutoSltaStandbyCount").value);
+      $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
+      chrome.storage?.local?.set?.({ autoSltaStandbyCount: autoSltaStandbyTarget });
+      updateAutoSltaUi();
+    });
   }
   if ($("chkS1TmsHunt")) {
     $("chkS1TmsHunt").addEventListener("change", () => {

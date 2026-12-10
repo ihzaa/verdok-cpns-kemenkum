@@ -498,6 +498,28 @@ input[type="text"], input[type="date"], select {
 .btn-link-test:hover {
   background: #ccfbf1;
 }
+.slta-multitab-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+}
+.slta-multitab-select {
+  width: auto;
+  padding: 2px 6px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid #9ae6b4;
+  background: #f0fdf4;
+  color: #145c32;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.slta-multitab-badge {
+  font-weight: 700;
+  color: #145c32;
+}
 .s1-hunt-box {
   margin-top: 6px;
   padding: 6px 8px;

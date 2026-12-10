@@ -3603,6 +3603,22 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let notifAudioCtx = null;
   let autoSltaMultiTabEnabled = false;
   let autoSltaStandbyTarget = 5;
+  let standbyWindowId = null;
+  let standbyListUrl = "";
+  let activeRoamTabId = null;
+  let multiTabAnchorPromise = null;
+  let spawningStandbyTabPromise = null;
+  const pendingDetailCloseByTab = new Map();
+
+  function deriveListUrlFromDetail(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    const detailIdx = raw.search(/\/detail(?:[/?#]|$)/i);
+    if (detailIdx >= 0) {
+      return raw.slice(0, detailIdx);
+    }
+    return raw;
+  }
 
   function clampStandbyTabCount(val) {
     const parsed = parseInt(String(val ?? ""), 10);
@@ -4400,7 +4416,27 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     renderS1TmsHuntUi();
   }
 
-  function getCombinedExcludeLists() {
+  function getPoolExcludedApplicants(roamingTabId = null) {
+    const nikSet = new Set();
+    const regSet = new Set();
+    for (const [tid, entry] of tabPool.entries()) {
+      if (!entry) continue;
+      const entryTabId = entry.tabId ?? tid;
+      if (roamingTabId !== null && roamingTabId !== undefined && entryTabId === roamingTabId) {
+        continue;
+      }
+      const nik = String(entry.nik || "").trim();
+      const noReg = String(entry.noRegister || "").trim();
+      if (nik) nikSet.add(nik);
+      if (noReg) regSet.add(noReg);
+    }
+    return {
+      excludeNiks: Array.from(nikSet),
+      excludeRegs: Array.from(regSet),
+    };
+  }
+
+  function getCombinedExcludeLists(forTabId = null) {
     const nikSet = new Set(autoSltaSkippedNiks);
     const regSet = new Set();
     if (isSkipClosedEnabled()) {
@@ -4417,6 +4453,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (autoMode === "s1") {
       for (const n of s1NonTargetSkippedNiks) if (n) nikSet.add(n);
       for (const r of s1NonTargetSkippedRegs) if (r) regSet.add(r);
+    }
+    if (isMultiTabSltaActive()) {
+      const poolExcl = getPoolExcludedApplicants(forTabId);
+      for (const n of poolExcl.excludeNiks) nikSet.add(n);
+      for (const r of poolExcl.excludeRegs) regSet.add(r);
     }
     return {
       excludeNiks: Array.from(nikSet),
@@ -4440,6 +4481,19 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     autoSltaLastKnownListNiks = [];
   }
 
+  function resetTransientListRoamState() {
+    autoSltaHandledDetailKey = "";
+    autoSltaListEmptyTicks = 0;
+    autoSltaFilterAppliedOnList = false;
+    autoSltaCooldownUntil = 0;
+    autoSltaLastClickGuard = { nik: "", until: 0 };
+    s1HuntPendingExit = null;
+    s1HuntUnchangedRefreshCount = 0;
+    s1HuntLastExhaustedSig = "";
+    autoS1OpenedDetailFromList = false;
+    resetAutoListErrorState();
+  }
+
   async function ensureOcrOnlineFast() {
     if (lastOcrOnline) {
       if (Date.now() - lastOcrCheckAt >= 15000) {
@@ -4450,7 +4504,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return await checkOcrHealth();
   }
 
-  function getPersistentExcludeNiks() {
+  function getPersistentExcludeNiks(forTabId = null) {
     const persistent = new Set();
     if (isSkipClosedEnabled()) {
       for (const item of closedSkippedApplicants.values()) {
@@ -4467,11 +4521,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         if (n) persistent.add(n);
       }
     }
+    if (isMultiTabSltaActive()) {
+      for (const n of getPoolExcludedApplicants(forTabId).excludeNiks) {
+        if (n) persistent.add(n);
+      }
+    }
     return Array.from(persistent);
   }
 
-  function buildFastClaimPayload({ previousNiks = [], emptyState = false } = {}) {
-    const { excludeNiks, excludeRegs } = getCombinedExcludeLists();
+  function buildFastClaimPayload({ previousNiks = [], emptyState = false, forTabId = null } = {}) {
+    const { excludeNiks, excludeRegs } = getCombinedExcludeLists(forTabId);
     return {
       enabled: true,
       mode: autoMode,
@@ -4483,8 +4542,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     };
   }
 
-  function buildFastRoamPayload() {
-    const { excludeNiks, excludeRegs } = getCombinedExcludeLists();
+  function buildFastRoamPayload(forTabId = null) {
+    const { excludeNiks, excludeRegs } = getCombinedExcludeLists(forTabId);
     const canAutoRefresh =
       autoSltaRefreshSweepCount + 1 <= AUTO_LIST_REFRESH_MAX_SWEEPS &&
       !(autoMode === "s1" && (isAnyS1HuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0));
@@ -4494,7 +4553,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       targetJabatan: autoS1Jabatan,
       excludeNiks,
       excludeRegs,
-      persistentExcludeNiks: getPersistentExcludeNiks(),
+      persistentExcludeNiks: getPersistentExcludeNiks(forTabId),
       allowAutoRefresh: canAutoRefresh,
     };
   }
@@ -4629,7 +4688,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
 
   async function claimTopApplicantOnList(tabId, { isS1, topNikFallback = "" } = {}) {
-    const clickLists = getCombinedExcludeLists();
+    const clickLists = getCombinedExcludeLists(isMultiTabSltaActive() ? tabId : null);
     const clickResp = await sendTabMessageSafe(
       tabId,
       isS1
@@ -4680,10 +4739,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       : Array.from(new Set([...autoSltaLastKnownListNiks, ...autoSltaSkippedNiks]));
 
     try {
-      const persistentExcludeNiks = new Set(getPersistentExcludeNiks());
+      const forTabId = isMultiTabSltaActive() ? tabId : null;
+      const persistentExcludeNiks = new Set(getPersistentExcludeNiks(forTabId));
       const armFastClaim = {
-        ...buildFastClaimPayload({ previousNiks: prevNiks, emptyState: Boolean(opts.emptyState) }),
-        excludeNiks: getCombinedExcludeLists().excludeNiks.filter(
+        ...buildFastClaimPayload({ previousNiks: prevNiks, emptyState: Boolean(opts.emptyState), forTabId }),
+        excludeNiks: getCombinedExcludeLists(forTabId).excludeNiks.filter(
           (n) => !autoSltaSkippedNiks.has(n) || persistentExcludeNiks.has(n)
         ),
       };
@@ -5114,19 +5174,111 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
   }
 
+  async function anchorMultiTabPoolFromActiveTab() {
+    const [tab] = (await chrome.tabs?.query?.({ active: true, currentWindow: true })) || [];
+    if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
+    if (!tab?.id || !/bkn\.go\.id/i.test(tab.url || "")) {
+      return null;
+    }
+    standbyWindowId = tab.windowId ?? null;
+    currentActiveTabId = tab.id;
+    const isDetailUrl = /\/detail(?:[/?#]|$)/i.test(tab.url || "");
+    if (isDetailUrl) {
+      standbyListUrl = deriveListUrlFromDetail(tab.url);
+      tabPool.set(tab.id, {
+        tabId: tab.id,
+        role: "detail",
+        stage: "roaming",
+        nik: "",
+        noRegister: "",
+        applicantKey: "",
+      });
+    } else {
+      standbyListUrl = tab.url;
+      tabPool.set(tab.id, {
+        tabId: tab.id,
+        role: "list",
+        stage: "roaming",
+        nik: "",
+        noRegister: "",
+        applicantKey: "",
+      });
+    }
+    activeRoamTabId = tab.id;
+    updateMultiTabBadge();
+    return tab;
+  }
+
+  async function spawnNextStandbyListTab() {
+    if (spawningStandbyTabPromise) {
+      return await spawningStandbyTabPromise;
+    }
+    if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
+    if (!standbyListUrl || tabPool.size >= autoSltaStandbyTarget || activeRoamTabId !== null) {
+      return null;
+    }
+    const run = async () => {
+      if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
+      if (!standbyListUrl || tabPool.size >= autoSltaStandbyTarget || activeRoamTabId !== null) {
+        return null;
+      }
+      const createOpts = {
+        url: standbyListUrl,
+        active: false,
+      };
+      if (standbyWindowId !== null && standbyWindowId !== undefined) {
+        createOpts.windowId = standbyWindowId;
+      }
+      const newTab = await chrome.tabs?.create?.(createOpts);
+      if (!newTab?.id || !autoSltaEnabled || !isMultiTabSltaActive()) {
+        return null;
+      }
+      tabPool.set(newTab.id, {
+        tabId: newTab.id,
+        role: "list",
+        stage: "roaming",
+        nik: "",
+        noRegister: "",
+        applicantKey: "",
+      });
+      activeRoamTabId = newTab.id;
+      resetTransientListRoamState();
+      updateMultiTabBadge();
+      return newTab.id;
+    };
+    spawningStandbyTabPromise = run().finally(() => {
+      spawningStandbyTabPromise = null;
+    });
+    return await spawningStandbyTabPromise;
+  }
+
   if (typeof globalThis !== "undefined") {
     globalThis.tabPool = tabPool;
     globalThis.tabResultsCache = tabResultsCache;
     globalThis.ocrQueue = ocrQueue;
+    globalThis.pendingDetailCloseByTab = pendingDetailCloseByTab;
+    globalThis.autoSltaSkippedNiks = autoSltaSkippedNiks;
     globalThis.enqueueSltaOcrTab = enqueueSltaOcrTab;
     globalThis.promoteTabInOcrQueue = promoteTabInOcrQueue;
     globalThis.removeTabFromOcrQueue = removeTabFromOcrQueue;
     globalThis.clearSltaOcrQueue = clearSltaOcrQueue;
     globalThis.processNextOcrQueueItem = processNextOcrQueueItem;
+    globalThis.deriveListUrlFromDetail = deriveListUrlFromDetail;
+    globalThis.getPoolExcludedApplicants = getPoolExcludedApplicants;
+    globalThis.getCombinedExcludeLists = getCombinedExcludeLists;
+    globalThis.spawnNextStandbyListTab = spawnNextStandbyListTab;
+    globalThis.resetTransientListRoamState = resetTransientListRoamState;
     Object.defineProperties(globalThis, {
       ocrRunningTabId: { get: () => ocrRunningTabId, configurable: true },
       ocrQueueRunning: { get: () => ocrQueueRunning, configurable: true },
       autoSltaEnabled: { get: () => autoSltaEnabled, configurable: true },
+      standbyWindowId: { get: () => standbyWindowId, configurable: true },
+      standbyListUrl: { get: () => standbyListUrl, configurable: true },
+      activeRoamTabId: {
+        get: () => activeRoamTabId,
+        set: (v) => { activeRoamTabId = v; },
+        configurable: true,
+      },
     });
   }
 
@@ -5137,15 +5289,26 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     s1HuntPendingExit = null;
     s1HuntUnchangedRefreshCount = 0;
     s1HuntLastExhaustedSig = "";
+    activeRoamTabId = null;
+    multiTabAnchorPromise = null;
     abortAllS1Requests();
     if (autoSltaPollTimer) {
       clearInterval(autoSltaPollTimer);
       autoSltaPollTimer = null;
     }
     resetAutoListErrorState();
+    const hadMultiTabState = isMultiTabSltaActive() || tabPool.size > 0 || ocrQueue.length > 0;
+    if (hadMultiTabState) {
+      for (const [tid] of tabPool.entries()) {
+        if (tid) {
+          chrome.tabs?.sendMessage?.(tid, { type: "STOP_FAST_CLAIM" })?.catch?.(() => {});
+        }
+      }
+      clearSltaOcrQueue();
+    }
     chrome.tabs?.query?.({ active: true, currentWindow: true })
       ?.then?.(([tab]) => {
-        if (tab?.id && /bkn\.go\.id/i.test(tab.url || "")) {
+        if (tab?.id && !tabPool.has(tab.id) && /bkn\.go\.id/i.test(tab.url || "")) {
           chrome.tabs.sendMessage(tab.id, { type: "STOP_FAST_CLAIM" }).catch(() => {});
         }
       })
@@ -5182,6 +5345,20 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     autoSltaCooldownUntil = 0;
     autoSltaLastClickGuard = { nik: "", until: 0 };
     resetAutoListErrorState();
+    if (isMultiTabSltaActive()) {
+      standbyWindowId = null;
+      standbyListUrl = "";
+      activeRoamTabId = null;
+      tabPool.clear();
+      tabResultsCache.clear();
+      pendingDetailCloseByTab.clear();
+      ocrClosedTabIds.clear();
+      ocrTrackedInPoolTabs.clear();
+      clearSltaOcrQueue();
+      multiTabAnchorPromise = anchorMultiTabPoolFromActiveTab().finally(() => {
+        multiTabAnchorPromise = null;
+      });
+    }
     chrome.storage?.local?.set({ autoSltaEnabled: true });
     updateAutoSltaUi();
     const label = autoMode === "s1" ? `Auto S-1 (${getActiveS1TargetLabel()})` : "Auto SLTA";
@@ -5271,11 +5448,44 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     autoSltaInFlight = true;
     const isS1 = autoMode === "s1";
     const modeLabel = isS1 ? "Auto S-1" : "Auto SLTA";
+    const multiTabOn = isMultiTabSltaActive();
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tab?.id || !/bkn\.go\.id/i.test(tab.url || "")) {
-        setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
-        return;
+      let targetTabId = null;
+      let forTabId = null;
+
+      if (multiTabOn) {
+        if (multiTabAnchorPromise) {
+          await multiTabAnchorPromise;
+        }
+        if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+        if (tabPool.size === 0 && activeRoamTabId === null) {
+          await anchorMultiTabPoolFromActiveTab();
+          if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+        }
+        if (activeRoamTabId === null && tabPool.size < autoSltaStandbyTarget) {
+          await spawnNextStandbyListTab();
+          if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+        }
+        if (activeRoamTabId === null) {
+          updateMultiTabBadge();
+          if (tabPool.size === 0) {
+            setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
+          } else {
+            setAutoSltaStatus(
+              `✅ Pool standby penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu OCR & verifikasi manual.`
+            );
+          }
+          return;
+        }
+        targetTabId = activeRoamTabId;
+        forTabId = activeRoamTabId;
+      } else {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id || !/bkn\.go\.id/i.test(tab.url || "")) {
+          setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
+          return;
+        }
+        targetTabId = tab.id;
       }
 
       if (isS1 && isS1TmsHuntActive()) {
@@ -5289,18 +5499,21 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
 
       let stateResp;
-      const { excludeNiks, excludeRegs } = getCombinedExcludeLists();
+      const { excludeNiks, excludeRegs } = getCombinedExcludeLists(forTabId);
+      const activePendingClose = multiTabOn
+        ? pendingDetailCloseByTab.get(targetTabId) || null
+        : pendingClosedApplicant;
       const canFastClaimNow =
         Date.now() >= autoSltaLastClickGuard.until &&
         !autoSltaFilterAppliedOnList &&
-        !pendingClosedApplicant;
+        !activePendingClose;
       const allowFastClaimArm =
         canFastClaimNow &&
         !autoSltaHandledDetailKey &&
         autoSltaSameNikAttemptCount < 2;
       const prevNiksForGuard = autoSltaAwaitingRefreshUntil > 0 ? autoSltaLastKnownListNiks : [];
       try {
-        stateResp = await sendTabMessageSafe(tab.id, {
+        stateResp = await sendTabMessageSafe(targetTabId, {
           type: "GET_SSCASN_PAGE_STATE",
           knownDetailKey: autoSltaHandledDetailKey,
           mode: autoMode,
@@ -5315,11 +5528,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             ? buildFastClaimPayload({
                 previousNiks: prevNiksForGuard,
                 emptyState: prevNiksForGuard.length === 0,
+                forTabId,
               })
             : { enabled: false },
           armFastRoam:
-            autoSltaEnabled && !autoSltaFilterAppliedOnList && !pendingClosedApplicant && !autoSltaHandledDetailKey
-              ? buildFastRoamPayload()
+            autoSltaEnabled && !autoSltaFilterAppliedOnList && !activePendingClose && !autoSltaHandledDetailKey
+              ? buildFastRoamPayload(forTabId)
               : { enabled: false },
         });
       } catch {
@@ -5345,19 +5559,23 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           autoSltaLastKnownListNiks = Array.from(new Set([st.topApplicantNik, ...autoSltaSkippedNiks]));
         }
 
-        const pendingClose = st.pendingDetailClose || pendingClosedApplicant;
+        const pendingClose = st.pendingDetailClose || activePendingClose;
         if (
           pendingClose &&
           (pendingClose.confirmedExit || Date.now() - (pendingClose.clickedAt || 0) <= 60000)
         ) {
-          pendingClosedApplicant = null;
+          if (multiTabOn) {
+            pendingDetailCloseByTab.delete(targetTabId);
+          } else {
+            pendingClosedApplicant = null;
+          }
           try {
             chrome.storage?.local?.remove?.("verdokPendingDetailClose");
           } catch {
             // ignore
           }
-          sendTabMessageSafe(tab.id, { type: "STOP_FAST_CLAIM" }).catch(() => {});
-          sendTabMessageSafe(tab.id, { type: "CLEAR_PENDING_DETAIL_CLOSE" }).catch(() => {});
+          sendTabMessageSafe(targetTabId, { type: "STOP_FAST_CLAIM" }).catch(() => {});
+          sendTabMessageSafe(targetTabId, { type: "CLEAR_PENDING_DETAIL_CLOSE" }).catch(() => {});
           if (pendingClose.source === "hunt" || pendingClose.source === "s1_non_target") {
             if (pendingClose.source === "s1_non_target") {
               if (pendingClose.nik) addCappedSetItem(s1NonTargetSkippedNiks, pendingClose.nik);
@@ -5402,7 +5620,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             }
           }
           if (needsRefreshReason) {
-            await refreshListAfterRoamingExhausted(tab.id, needsRefreshReason, modeLabel);
+            await refreshListAfterRoamingExhausted(targetTabId, needsRefreshReason, modeLabel);
             return;
           }
           if (handledFastRoam && !st.autoClaimed?.ok && !st.listError) {
@@ -5415,7 +5633,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
 
         if (st.listError) {
-          await handleAutoListError(tab.id, st, modeLabel);
+          await handleAutoListError(targetTabId, st, modeLabel);
           return;
         }
 
@@ -5434,7 +5652,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             }
             setAutoSltaStatus(`Memasang filter ${filterLabel}...`);
             const applyResp = await sendTabMessageSafe(
-              tab.id,
+              targetTabId,
               isS1
                 ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan }
                 : { type: "APPLY_SLTA_UMUM_FILTER" }
@@ -5480,7 +5698,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             autoSltaAwaitingRefreshUntil = 0;
           }
           if (totalCardCount > 0 && autoSltaSkippedNiks.size > 0) {
-            await refreshListAfterRoamingExhausted(tab.id, "Semua kartu di halaman ini terkunci", modeLabel);
+            await refreshListAfterRoamingExhausted(targetTabId, "Semua kartu di halaman ini terkunci", modeLabel);
             return;
           }
           if (
@@ -5505,7 +5723,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               return;
             }
             await refreshListAfterRoamingExhausted(
-              tab.id,
+              targetTabId,
               isAnyS1HuntActive()
                 ? isS1TmsHuntActive() && isS1MsHuntActive()
                   ? "Semua kartu S-1 di halaman ini sudah dilewati (bukan target TMS/MS)"
@@ -5527,7 +5745,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             return;
           }
           if (st.listEmptyState) {
-            await refreshListAfterRoamingExhausted(tab.id, "Data Tidak Ditemukan", modeLabel, { emptyState: true });
+            await refreshListAfterRoamingExhausted(targetTabId, "Data Tidak Ditemukan", modeLabel, { emptyState: true });
             return;
           }
           if (!autoSltaListEmptySince) {
@@ -5541,7 +5759,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           );
           if (Date.now() - autoSltaListEmptySince >= AUTO_LIST_EMPTY_NO_BANNER_MS) {
             await refreshListAfterRoamingExhausted(
-              tab.id,
+              targetTabId,
               isS1
                 ? `Belum ada kartu S-1 Umum (${getActiveS1TargetLabel()})`
                 : "Belum ada kartu SLTA Umum",
@@ -5578,10 +5796,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             setAutoSltaStatus(
               `⚠️ Detail NIK ${topNik} tidak terbuka — lewati & coba kartu berikutnya (${autoSltaSkippedNiks.size}/${totalCardCount || "?"})...`
             );
-            await claimTopApplicantOnList(tab.id, { isS1 });
+            await claimTopApplicantOnList(targetTabId, { isS1 });
             return;
           }
-          await refreshListAfterRoamingExhausted(tab.id, `Detail NIK ${topNik} tidak terbuka`, modeLabel);
+          await refreshListAfterRoamingExhausted(targetTabId, `Detail NIK ${topNik} tidak terbuka`, modeLabel);
           return;
         }
 
@@ -5604,7 +5822,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             ? `Membuka peserta S-1 Umum ${tryPrefix}...`
             : `Membuka peserta SLTA Umum ${tryPrefix}...`
         );
-        await claimTopApplicantOnList(tab.id, { isS1, topNikFallback: topNik });
+        await claimTopApplicantOnList(targetTabId, { isS1, topNikFallback: topNik });
         return;
       }
 
@@ -5616,7 +5834,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         s1HuntLastExhaustedSig = "";
         resetAutoListErrorState();
 
-        if (
+        if (multiTabOn) {
+          const tabPendingClose = pendingDetailCloseByTab.get(targetTabId);
+          if (
+            tabPendingClose &&
+            st.applicantKey &&
+            st.applicantKey !== tabPendingClose.nik &&
+            st.applicantKey !== tabPendingClose.noRegister &&
+            st.applicantKey !== tabPendingClose.applicantKey
+          ) {
+            pendingDetailCloseByTab.delete(targetTabId);
+          }
+        } else if (
           pendingClosedApplicant &&
           st.applicantKey &&
           st.applicantKey !== pendingClosedApplicant.nik &&
@@ -5657,7 +5886,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               (st.pageData?.formasi && st.pageData.formasi !== "Umum" ? st.pageData.formasi : "") ||
               st.pageData?.jabatan ||
               "";
-            await autoSkipNonS1Detail(tab.id, st, nonS1DetailReason);
+            await autoSkipNonS1Detail(targetTabId, st, nonS1DetailReason);
             return;
           }
           stopAutoSlta(
@@ -5682,6 +5911,61 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           },
         });
 
+        if (multiTabOn) {
+          const existingPoolEntry = tabPool.get(targetTabId);
+          const alreadyTrackedDetail =
+            existingPoolEntry?.role === "detail" &&
+            (existingPoolEntry.stage === "ocr_queued" ||
+              existingPoolEntry.stage === "ocr_running" ||
+              existingPoolEntry.stage === "ready");
+          const nik = String(
+            st.pageData?.nik ||
+              st.nik ||
+              (/^\d{16}$/.test(st.applicantKey || "") ? st.applicantKey : "")
+          ).trim();
+          const noRegister = String(st.pageData?.no_register || st.noRegister || "").trim();
+          const applicantKey = String(
+            st.applicantKey || nik || noRegister || st.url || `tab:${targetTabId}`
+          ).trim();
+
+          if (alreadyTrackedDetail || (st.applicantKey && st.applicantKey === autoSltaHandledDetailKey)) {
+            if (activeRoamTabId === targetTabId) {
+              activeRoamTabId = null;
+              resetTransientListRoamState();
+              await spawnNextStandbyListTab();
+            }
+            return;
+          }
+
+          tabPool.set(targetTabId, {
+            tabId: targetTabId,
+            role: "detail",
+            stage: "ocr_queued",
+            nik,
+            noRegister,
+            applicantKey,
+          });
+          triggerAutoNotifSound("found", applicantKey || st.url || `tab:${targetTabId}`);
+          enqueueSltaOcrTab(targetTabId, {
+            prioritize: targetTabId === currentActiveTabId,
+            pageData: st.pageData || null,
+          });
+          activeRoamTabId = null;
+          resetTransientListRoamState();
+          updateMultiTabBadge();
+          await spawnNextStandbyListTab();
+          if (activeRoamTabId !== null) {
+            setAutoSltaStatus(
+              `⚡ Pelamar SLTA ditemukan (${tabPool.size}/${autoSltaStandbyTarget} tab) — membuka tab standby berikutnya...`
+            );
+          } else {
+            setAutoSltaStatus(
+              `✅ Pool standby penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu OCR & verifikasi manual.`
+            );
+          }
+          return;
+        }
+
         if (isS1 && isAnyS1HuntActive()) {
           const tmsOn = isS1TmsHuntActive();
           const msOn = isS1MsHuntActive();
@@ -5693,7 +5977,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
                 : "🎯 Cari TMS Cepat S-1: cek biodata & jumlah halaman Transkrip dulu..."
           );
           const tProbe0 = Date.now();
-          const probe = await runS1TmsHuntProbe(tab.id, st);
+          const probe = await runS1TmsHuntProbe(targetTabId, st);
           emitAuditEvent("hunt_probe_done", {
             durationMs: Math.max(0, Date.now() - tProbe0),
             meta: {
@@ -5707,7 +5991,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             return;
           }
           if (probe?.action === "skip_non_s1") {
-            await autoSkipNonS1Detail(tab.id, st, probe.error || "", {
+            await autoSkipNonS1Detail(targetTabId, st, probe.error || "", {
               nik: probe.nik,
               noRegister: probe.noRegister,
             });
@@ -5720,7 +6004,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           if (probe?.action === "skip") {
             const pgTag =
               probe.skipReason || (probe.pageCount ? `Transkrip ${probe.pageCount} hal` : "Biodata bukan target");
-            await exitS1HuntSkippedDetail(tab.id, st, modeLabel, {
+            await exitS1HuntSkippedDetail(targetTabId, st, modeLabel, {
               nik: probe.nik,
               noRegister: probe.noRegister,
               reasonLabel: pgTag,
@@ -5751,7 +6035,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             }
             if (!summary?.ok) {
               if (summary?.nonS1OrKhusus) {
-                await autoSkipNonS1Detail(tab.id, st, summary.error || "", {
+                await autoSkipNonS1Detail(targetTabId, st, summary.error || "", {
                   nik: probe.nik,
                   noRegister: probe.noRegister,
                 });
@@ -5761,7 +6045,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
                 stopAutoSlta(`${modeLabel} dijeda: ${summary?.error || "gagal menghubungi Local OCR Server."}`);
                 return;
               }
-              await exitS1HuntSkippedDetail(tab.id, st, modeLabel, {
+              await exitS1HuntSkippedDetail(targetTabId, st, modeLabel, {
                 nik: probe.nik,
                 noRegister: probe.noRegister,
                 reasonLabel: summary?.error || "Gagal verifikasi lengkap S-1",
@@ -5795,7 +6079,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               return;
             }
 
-            await exitS1HuntSkippedDetail(tab.id, st, modeLabel, {
+            await exitS1HuntSkippedDetail(targetTabId, st, modeLabel, {
               nik: probe.nik || summary.applicantKey,
               noRegister: probe.noRegister,
               reasonLabel: summary.strictMsEval?.reason || "Belum Pasti MS (KTP/Lamaran/Ekstra)",
@@ -5876,7 +6160,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
         if (!summary?.ok) {
           if (isS1 && summary?.nonS1OrKhusus && autoS1OpenedDetailFromList) {
-            await autoSkipNonS1Detail(tab.id, st, summary.error || "");
+            await autoSkipNonS1Detail(targetTabId, st, summary.error || "");
             return;
           }
           stopAutoSlta(`${modeLabel} dijeda: ${summary?.error || `gagal menjalankan Mode Cepat ${isS1 ? "S-1" : "SLTA"}.`}`);
@@ -5989,9 +6273,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   $("excelFileInput").addEventListener("change", () => {
     if ($("excelFileInput").files?.[0]) triggerUploadExcel($("excelFileInput").files[0]);
   });
-  chrome.runtime?.onMessage?.addListener?.((msg) => {
+  chrome.runtime?.onMessage?.addListener?.((msg, sender) => {
+    const senderTabId = sender?.tab?.id ?? null;
     if (msg?.type === "SSCASN_DETAIL_CLOSE_CLICKED") {
-      pendingClosedApplicant = {
+      const closeEntry = {
         nik: String(msg.nik || "").trim(),
         noRegister: String(msg.noRegister || "").trim(),
         nama: String(msg.nama || "").trim(),
@@ -5999,15 +6284,32 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         clickedAt: Number(msg.clickedAt || Date.now()),
         confirmedExit: Boolean(msg.confirmedExit),
       };
+      if (senderTabId !== null) {
+        pendingDetailCloseByTab.set(senderTabId, closeEntry);
+      }
+      if (!isMultiTabSltaActive() || senderTabId === null || senderTabId === currentActiveTabId) {
+        pendingClosedApplicant = closeEntry;
+      }
     } else if (msg?.type === "SSCASN_DETAIL_CLOSE_CLEARED") {
-      pendingClosedApplicant = null;
+      if (senderTabId !== null) {
+        pendingDetailCloseByTab.delete(senderTabId);
+      }
+      if (!isMultiTabSltaActive() || senderTabId === null || senderTabId === currentActiveTabId) {
+        pendingClosedApplicant = null;
+      }
     } else if (msg?.type === "SSCASN_FAST_CLAIMED" && autoSltaEnabled) {
+      if (isMultiTabSltaActive() && senderTabId !== activeRoamTabId) {
+        return;
+      }
       if (autoMode === "s1") autoS1OpenedDetailFromList = true;
       autoSltaAwaitingRefreshUntil = 0;
       autoSltaButtonWaitStartedAt = 0;
       const claimedNik = String(msg.nik || "").trim();
       setAutoSltaStatus(`⚡ Cepat: membuka detail pelamar${claimedNik ? " (NIK " + claimedNik + ")" : ""}...`);
     } else if (msg?.type === "SSCASN_FAST_ROAMED" && autoSltaEnabled) {
+      if (isMultiTabSltaActive() && senderTabId !== activeRoamTabId) {
+        return;
+      }
       applyFastRoamEvent(msg);
     }
   });

@@ -189,6 +189,8 @@ function buildSidepanelMultiTabHarness({
   const onActivated = makeEventRegistry();
   const onRemoved = makeEventRegistry();
   const onUpdated = makeEventRegistry();
+  const runtimeOnMessage = makeEventRegistry();
+  const tabCreateCalls = [];
   const storageState = { ...initialStorage };
   const storageListeners = [];
   const copiedTexts = [];
@@ -227,7 +229,7 @@ function buildSidepanelMultiTabHarness({
     chrome: {
       runtime: {
         getURL: (p) => p,
-        onMessage: { addListener: () => {} },
+        onMessage: runtimeOnMessage,
       },
       storage: {
         local: {
@@ -248,6 +250,7 @@ function buildSidepanelMultiTabHarness({
       },
       tabs: {
         create: async (opts = {}) => {
+          tabCreateCalls.push({ ...opts });
           const custom = onTabCreate ? await onTabCreate(opts) : null;
           const tab = custom || {
             id: nextTabId++,
@@ -323,11 +326,13 @@ function buildSidepanelMultiTabHarness({
   return {
     getEl,
     tabs,
+    tabCreateCalls,
     storageState,
     sentMessages,
     copiedTexts,
     ctx,
     evalInCtx: (expr) => vm.runInContext(expr, ctx),
+    emitRuntimeMessage: (msg, sender = {}) => runtimeOnMessage.emit(msg, sender),
     emitTabActivated: (info) => onActivated.emit(info),
     emitTabRemoved: (tabId, info) => onRemoved.emit(tabId, info),
     emitTabUpdated: (tabId, changeInfo, tab) => onUpdated.emit(tabId, changeInfo, tab),
@@ -1020,11 +1025,11 @@ test("Closing a tab mid-OCR or while queued removes it cleanly without calling s
   {
     const { h, gates, startedTabOrder, seedTabPool } = buildOcrQueueHarness();
     await h.flush();
-    const pool = seedTabPool();
 
     h.getEl("btnToggleAutoSlta").trigger("click");
     await h.flush();
     assert.equal(h.evalInCtx("autoSltaEnabled"), true);
+    const pool = seedTabPool();
 
     h.ctx.enqueueSltaOcrTab(101);
     h.ctx.enqueueSltaOcrTab(102);
@@ -1062,11 +1067,11 @@ test("Closing a tab mid-OCR or while queued removes it cleanly without calling s
   {
     const { h, gates, startedTabOrder, seedTabPool } = buildOcrQueueHarness({ tabIds: [101, 102] });
     await h.flush();
-    const pool = seedTabPool();
 
     h.getEl("btnToggleAutoSlta").trigger("click");
     await h.flush();
     assert.equal(h.evalInCtx("autoSltaEnabled"), true);
+    const pool = seedTabPool();
 
     h.ctx.enqueueSltaOcrTab(101);
     h.ctx.enqueueSltaOcrTab(102);
@@ -1129,4 +1134,445 @@ test("Promoted running tab hides #sltaLoader when background OCR fails mid-fligh
   assert.equal(pool.get(101).stage, "error");
   assert.equal(h.evalInCtx("ocrRunningTabId"), null);
   assert.equal(h.getEl("sltaLoader").classList.contains("hidden"), true, "#sltaLoader must be hidden when promoted active tab errors mid-OCR");
+});
+
+function buildPoolOrchestratorHarness({
+  listUrl = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026",
+  windowId = 7,
+  standbyCount = 5,
+  holdOcr = false,
+} = {}) {
+  const applicants = [
+    { nik: "3201010000000001", no_register: "990001", nama: "PELAMAR A" },
+    { nik: "3201010000000002", no_register: "990002", nama: "PELAMAR B" },
+    { nik: "3201010000000003", no_register: "990003", nama: "PELAMAR C" },
+    { nik: "3201010000000004", no_register: "990004", nama: "PELAMAR D" },
+    { nik: "3201010000000005", no_register: "990005", nama: "PELAMAR E" },
+    { nik: "3201010000000006", no_register: "990006", nama: "PELAMAR F" },
+  ];
+  const tabPhase = new Map([[303, { pageType: "list" }]]);
+  const ocrGates = new Map();
+  const stateRequests = [];
+  const clickRequests = [];
+  const stopFastClaimTabs = [];
+
+  const makePageData = (a) => ({
+    nik: a.nik,
+    no_register: a.no_register,
+    nama: a.nama,
+    tempat_lahir_ktp: "JAKARTA",
+    tgl_lahir_ktp: "2000-01-01",
+    tempat_lahir_ijazah: "JAKARTA",
+    tgl_lahir_ijazah: "2000-01-01",
+    jabatan: "PENGADMINISTRASI PERKANTORAN",
+    prodi: "SLTA SEDERAJAT",
+    formasi: "Umum",
+    docs: [
+      { docType: "ktp", kind: "image", mode: "direct", url: `https://sscasn/ktp-${a.nik}.jpg`, label: `e-KTP ${a.nik}` },
+      { docType: "transkrip", kind: "pdf", mode: "modal_button", buttonText: `Transkrip ${a.nik}`, label: `Daftar Nilai ${a.nik}` },
+      { docType: "surat_lamaran", kind: "pdf", mode: "modal_button", buttonText: `Lamaran ${a.nik}`, label: `Surat Lamaran ${a.nik}` },
+    ],
+  });
+
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs: [
+      {
+        id: 303,
+        windowId,
+        active: true,
+        url: listUrl,
+      },
+    ],
+    initialStorage: { autoSltaMultiTab: true, autoSltaStandbyCount: standbyCount },
+    onTabCreate: async (opts) => {
+      const id = 400 + tabPhase.size;
+      tabPhase.set(id, { pageType: "list" });
+      return {
+        id,
+        windowId: opts.windowId ?? windowId,
+        active: Boolean(opts.active),
+        url: opts.url || listUrl,
+      };
+    },
+    onMessage: async (msg, tabId) => {
+      if (msg.type === "STOP_FAST_CLAIM") {
+        stopFastClaimTabs.push(tabId);
+        return { ok: true };
+      }
+      const phase = tabPhase.get(tabId) || { pageType: "list" };
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        stateRequests.push({ tabId, msg });
+        if (phase.pageType === "detail") {
+          const a = phase.applicant;
+          return {
+            ok: true,
+            state: {
+              pageType: "detail",
+              url: `${listUrl}/detail`,
+              detailReady: true,
+              isSltaDetail: true,
+              applicantKey: a.nik,
+              pageData: makePageData(a),
+            },
+          };
+        }
+        const exNiks = new Set(msg.excludeNiks || []);
+        const exRegs = new Set(msg.excludeRegs || []);
+        const remaining = applicants.filter((a) => !exNiks.has(a.nik) && !exRegs.has(a.no_register));
+        return {
+          ok: true,
+          state: {
+            pageType: "list",
+            url: listUrl,
+            filterActive: true,
+            sltaCardCount: remaining.length,
+            totalSltaCardCount: applicants.length,
+            visibleNiks: remaining.map((a) => a.nik),
+            allVisibleNiks: applicants.map((a) => a.nik),
+            topApplicantNik: remaining[0]?.nik || "",
+          },
+        };
+      }
+      if (msg.type === "CLICK_TOP_SLTA_VERIFIKASI") {
+        clickRequests.push({ tabId, msg });
+        const exNiks = new Set(msg.excludeNiks || []);
+        const exRegs = new Set(msg.excludeRegs || []);
+        const remaining = applicants.filter((a) => !exNiks.has(a.nik) && !exRegs.has(a.no_register));
+        const picked = remaining[0];
+        if (!picked) return { ok: false, error: "Semua pelamar dikecualikan" };
+        tabPhase.set(tabId, { pageType: "detail", applicant: picked });
+        if (holdOcr) ocrGates.set(tabId, createDeferred());
+        return { ok: true, nik: picked.nik };
+      }
+      if (msg.type === "EXTRACT_SSCASN_DATA") {
+        const a = phase.applicant || applicants[0];
+        return { ok: true, data: makePageData(a) };
+      }
+      if (msg.type === "EXPAND_KTP_SECTION") {
+        const gate = ocrGates.get(tabId);
+        if (gate) await gate.promise;
+        const a = phase.applicant || applicants[0];
+        return { ok: true, expanded: true, ktpImgUrl: `https://sscasn/ktp-${a.nik}.jpg` };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") {
+        return { ok: true, base64: Buffer.from("ktp").toString("base64"), contentType: "image/jpeg", sourceUrl: msg.url };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return {
+          ok: true,
+          base64: Buffer.from("pdf").toString("base64"),
+          contentType: "application/pdf",
+          sourceUrl: `blob:https://sscasn/${tabId}/${encodeURIComponent(msg.buttonText || "doc")}`,
+        };
+      }
+      if (msg.type === "SET_DOC_VALID" || msg.type === "SET_SURAT_LAMARAN_VALID") {
+        return { ok: true, toggled: true, alreadyValid: false };
+      }
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.includes("/annotated-pdf/")) {
+        return { ok: true, arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer };
+      }
+      if (!url.endsWith("/analyze")) return { ok: true, json: async () => ({ ok: true }) };
+      const dt = init.body.get("doc_type");
+      const refRaw = init.body.get("reference_json");
+      const ref = refRaw ? JSON.parse(refRaw) : {};
+      const nik = ref.nik || "";
+      const nama = ref.nama || "";
+      const tgl = ref.tgl_lahir || "";
+      if (dt === "ktp") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            page_count: 1,
+            identity: { nik, nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            highlights: [{ category: "nik", severity: "MS", label: "OK NIK" }],
+            findings: [{ severity: "MS", title: `e-KTP ${nik} Valid`, tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "transkrip_slta") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip_slta",
+            page_count: 1,
+            annotated_pdf_id: `tok-${nik}-dn`,
+            highlights: [{ category: "judul", severity: "MS", label: "OK", page: 0 }],
+            identity: { nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { title_ok: true, title_matched: "Daftar Nilai", bottom_stamp: true, legalisir_detected: false },
+            findings: [{ severity: "MS", title: `Daftar Nilai ${nik} Lengkap`, tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "surat_lamaran",
+            page_count: 2,
+            annotated_pdf_id: `tok-${nik}-sl`,
+            highlights: [{ category: "tujuan", severity: "MS", label: "Tujuan", page: 0 }],
+            identity: { nik, nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: {
+              tujuan_status: "ms",
+              pernyataan_points: { count: 11, butir_count: 11, status: "ms" },
+              meterai_status: "ms",
+              ttd_status: "ms",
+            },
+            surat_lamaran_auth: {
+              eligible_auto_valid: true,
+              meterai: { confidence: "high" },
+              signature: { confidence: "high", ink_color: "black" },
+            },
+            findings: [{ severity: "MS", title: `Surat Lamaran ${nik} Valid`, tms_id: "" }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+
+  return {
+    h,
+    listUrl,
+    windowId,
+    applicants,
+    tabPhase,
+    ocrGates,
+    stateRequests,
+    clickRequests,
+    stopFastClaimTabs,
+  };
+}
+
+test("Opening detail #1 on active tab immediately spawns background tab #2 (active: false) and stops spawning at maxStandbyTabs = 5", async () => {
+  const { h, listUrl, windowId, ocrGates } = buildPoolOrchestratorHarness({ holdOcr: true });
+  await h.flush();
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  // Tick 1 (via startAutoSlta) claimed NIK A on Tab 303; advance cooldown and tick so Tab 303 reports detailReady
+  h.advanceMs(200);
+  await h.tick();
+
+  assert.equal(h.tabCreateCalls.length, 1, "chrome.tabs.create must be called once after Tab 1 reaches detail");
+  assert.deepEqual(h.tabCreateCalls[0], {
+    url: listUrl,
+    active: false,
+    windowId,
+  });
+
+  const pool = h.evalInCtx("tabPool");
+  const tab2Id = h.tabs[1].id;
+  assert.equal(h.evalInCtx("activeRoamTabId"), tab2Id, "Tab 2 becomes activeRoamTabId");
+  assert.equal(pool.size, 2);
+  assert.equal(pool.get(303).role, "detail");
+  assert.ok(
+    pool.get(303).stage === "ocr_queued" || pool.get(303).stage === "ocr_running",
+    "Tab 1 enters OCR queue/running while Tab 2 starts roaming"
+  );
+  assert.equal(pool.get(tab2Id).role, "list");
+  assert.equal(pool.get(tab2Id).stage, "roaming");
+
+  // Resolve Tab 1 OCR, then continue through Tabs 2..5
+  ocrGates.get(303)?.resolve();
+  for (let i = 2; i <= 5; i++) {
+    h.advanceMs(200);
+    await h.tick(); // claims on Tab i
+    h.advanceMs(200);
+    await h.tick(); // Tab i reaches detailReady
+    const tabId = h.tabs[i - 1].id;
+    ocrGates.get(tabId)?.resolve();
+    await h.flush();
+  }
+
+  assert.equal(pool.size, 5, "tabPool stops growing at maxStandbyTabs = 5");
+  assert.equal(h.tabCreateCalls.length, 4, "chrome.tabs.create total calls = 4 (Tabs 2..5)");
+  assert.equal(h.evalInCtx("activeRoamTabId"), null, "No activeRoamTabId once 5 standby detail tabs are reached");
+
+  // Extra ticks must NOT spawn Tab 6
+  h.advanceMs(200);
+  await h.tick();
+  assert.equal(h.tabCreateCalls.length, 4, "No additional background tab may spawn at tabPool.size === 5");
+  assert.equal(pool.size, 5);
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("Cross-tab NIK exclusion prevents Tab 2 from clicking NIK A even if NIK A remains visible on SSCASN list", async () => {
+  const { h, stateRequests, clickRequests, ocrGates } = buildPoolOrchestratorHarness({ holdOcr: true });
+  await h.flush();
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  // Tab 1 (303) reaches detail for NIK A (3201010000000001 / 990001) and spawns Tab 2
+  h.advanceMs(200);
+  await h.tick();
+  const tab2Id = h.evalInCtx("activeRoamTabId");
+  assert.ok(tab2Id && tab2Id !== 303);
+
+  stateRequests.length = 0;
+  clickRequests.length = 0;
+
+  // Tick on Tab 2
+  h.advanceMs(200);
+  await h.tick();
+
+  const tab2StateReq = stateRequests.find((r) => r.tabId === tab2Id);
+  const tab2ClickReq = clickRequests.find((r) => r.tabId === tab2Id);
+  assert.ok(tab2StateReq, "GET_SSCASN_PAGE_STATE must be sent to Tab 2");
+  assert.ok(tab2ClickReq, "CLICK_TOP_SLTA_VERIFIKASI must be sent to Tab 2");
+  assert.ok(
+    tab2StateReq.msg.excludeNiks.includes("3201010000000001"),
+    "GET_SSCASN_PAGE_STATE excludeNiks must include Tab 1 NIK"
+  );
+  assert.ok(
+    tab2StateReq.msg.excludeRegs.includes("990001"),
+    "GET_SSCASN_PAGE_STATE excludeRegs must include Tab 1 noRegister"
+  );
+  assert.ok(
+    tab2ClickReq.msg.excludeNiks.includes("3201010000000001"),
+    "CLICK_TOP_SLTA_VERIFIKASI excludeNiks must include Tab 1 NIK"
+  );
+  assert.ok(
+    tab2ClickReq.msg.excludeRegs.includes("990001"),
+    "CLICK_TOP_SLTA_VERIFIKASI excludeRegs must include Tab 1 noRegister"
+  );
+
+  ocrGates.get(303)?.resolve();
+  ocrGates.get(tab2Id)?.resolve();
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("Only 1 tab roams at a time and stale fast-claim/roam messages from non-roaming tabs are ignored", async () => {
+  const { h, stateRequests, ocrGates } = buildPoolOrchestratorHarness({ holdOcr: true });
+  await h.flush();
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  // Tab 1 (303) reaches detail -> Tab 2 becomes activeRoamTabId
+  h.advanceMs(200);
+  await h.tick();
+  const tab2Id = h.evalInCtx("activeRoamTabId");
+  assert.ok(tab2Id && tab2Id !== 303);
+
+  stateRequests.length = 0;
+
+  // Stale SSCASN_FAST_ROAMED and SSCASN_FAST_CLAIMED from Tab 1 (303) while Tab 2 is roaming
+  h.emitRuntimeMessage(
+    {
+      type: "SSCASN_FAST_ROAMED",
+      id: "stale-roam-1",
+      action: "roamed",
+      failedNik: "3201010000000099",
+      nextNik: "3201010000000088",
+      errorText: "sedang diverifikasi oleh verifikator lain",
+    },
+    { tab: { id: 303 } }
+  );
+  assert.equal(
+    h.evalInCtx("autoSltaSkippedNiks.has('3201010000000099')"),
+    false,
+    "Stale SSCASN_FAST_ROAMED from non-roaming Tab 1 must be ignored"
+  );
+
+  const statusBefore = h.getEl("autoSltaStatus").textContent;
+  h.emitRuntimeMessage(
+    { type: "SSCASN_FAST_CLAIMED", nik: "3201010000000099" },
+    { tab: { id: 303 } }
+  );
+  assert.equal(
+    h.getEl("autoSltaStatus").textContent,
+    statusBefore,
+    "Stale SSCASN_FAST_CLAIMED from non-roaming Tab 1 must be ignored"
+  );
+
+  // Valid SSCASN_FAST_ROAMED from activeRoamTabId (Tab 2) IS processed
+  h.emitRuntimeMessage(
+    {
+      type: "SSCASN_FAST_ROAMED",
+      id: "valid-roam-2",
+      action: "roamed",
+      failedNik: "3201010000000002",
+      nextNik: "3201010000000003",
+      errorText: "sedang diverifikasi oleh verifikator lain",
+    },
+    { tab: { id: tab2Id } }
+  );
+  assert.equal(
+    h.evalInCtx("autoSltaSkippedNiks.has('3201010000000002')"),
+    true,
+    "SSCASN_FAST_ROAMED from activeRoamTabId must be processed"
+  );
+
+  // Next tick only polls Tab 2 (1 roaming tab at a time)
+  h.advanceMs(1200);
+  await h.tick();
+  const polledTabIds = Array.from(new Set(stateRequests.map((r) => r.tabId)));
+  assert.deepEqual(polledTabIds, [tab2Id], "Only activeRoamTabId may be polled for list roaming");
+
+  ocrGates.get(303)?.resolve();
+  ocrGates.get(tab2Id)?.resolve();
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("stopAutoSlta stops roaming and clears unstarted ocrQueue while preserving tabResultsCache", async () => {
+  const { h, stopFastClaimTabs } = buildPoolOrchestratorHarness({ holdOcr: false });
+  await h.flush();
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  // Advance until 3 tabs are ready in tabResultsCache and Tab 4 is queued while Tab 5 is roaming
+  for (let i = 1; i <= 3; i++) {
+    h.advanceMs(200);
+    await h.tick();
+    await h.flush();
+    if (i < 3) {
+      h.advanceMs(200);
+      await h.tick();
+    }
+  }
+  const cache = h.evalInCtx("tabResultsCache");
+  assert.equal(cache.size, 3, "3 tabs must be ready in tabResultsCache before stopping");
+
+  // Seed an unstarted item in ocrQueue to ensure stopAutoSlta clears unstarted queue items
+  const pool = h.evalInCtx("tabPool");
+  const queuedTabId = 499;
+  pool.set(queuedTabId, {
+    tabId: queuedTabId,
+    role: "detail",
+    stage: "ocr_queued",
+    nik: "3201010000000499",
+    noRegister: "990499",
+    applicantKey: "3201010000000499",
+  });
+  h.evalInCtx("ocrQueue.push(499)");
+  assert.ok(h.evalInCtx("ocrQueue.length") >= 1);
+  assert.notEqual(h.evalInCtx("activeRoamTabId"), null);
+
+  stopFastClaimTabs.length = 0;
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  assert.equal(h.evalInCtx("autoSltaEnabled"), false, "autoSltaEnabled must be false after stopAutoSlta");
+  assert.equal(h.evalInCtx("activeRoamTabId"), null, "activeRoamTabId must be cleared after stopAutoSlta");
+  assert.equal(h.evalInCtx("ocrQueue.length"), 0, "unstarted ocrQueue must be cleared after stopAutoSlta");
+  assert.equal(cache.size, 3, "tabResultsCache ready entries must be preserved after stopAutoSlta");
+  assert.ok(stopFastClaimTabs.length >= 1, "STOP_FAST_CLAIM must be sent to tabPool tabs");
 });

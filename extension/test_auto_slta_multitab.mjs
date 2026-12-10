@@ -726,3 +726,367 @@ test("hydrateSidePanelFromTabCache(tabId) restores cached cards, form fields, de
   assert.equal(h.getEl("inTglKtp").value, "2000-01-01");
   assert.match(collectNodeText(h.getEl("sltaQuickResults")), /1111111111111111/);
 });
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function buildOcrQueueHarness({ tabIds = [101, 102, 103], activeTabId = 303, activeTabUrl = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026" } = {}) {
+  const gates = {};
+  const dataByTab = {};
+  const nikByTab = {};
+  const startedTabOrder = [];
+  const inFlightTabs = new Set();
+  let maxConcurrentTabs = 0;
+
+  for (const tid of tabIds) {
+    const suffix = String(tid).padStart(4, "0");
+    const nik = `320101000000${suffix}`;
+    nikByTab[tid] = nik;
+    gates[tid] = createDeferred();
+    dataByTab[tid] = {
+      nik,
+      no_register: `REG-${tid}`,
+      nama: `PELAMAR TAB ${tid}`,
+      tempat_lahir_ktp: "JAKARTA",
+      tgl_lahir_ktp: "2000-01-01",
+      tempat_lahir_ijazah: "JAKARTA",
+      tgl_lahir_ijazah: "2000-01-01",
+      jabatan: "PENGADMINISTRASI PERKANTORAN",
+      prodi: "SLTA SEDERAJAT",
+      formasi: "Umum",
+      docs: [
+        { docType: "ktp", kind: "image", mode: "direct", url: `https://sscasn/ktp-${tid}.jpg`, label: `e-KTP ${tid}` },
+        { docType: "transkrip", kind: "pdf", mode: "modal_button", buttonText: `Transkrip ${tid}`, label: `Daftar Nilai ${tid}` },
+        { docType: "surat_lamaran", kind: "pdf", mode: "modal_button", buttonText: `Lamaran ${tid}`, label: `Surat Lamaran ${tid}` },
+      ],
+    };
+  }
+
+  const tabByNik = Object.fromEntries(Object.entries(nikByTab).map(([tid, nik]) => [nik, Number(tid)]));
+
+  const initialTabs = [
+    {
+      id: activeTabId,
+      windowId: 1,
+      active: true,
+      url: activeTabUrl,
+    },
+    ...tabIds.map((tid) => ({
+      id: tid,
+      windowId: 1,
+      active: false,
+      url: `https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/detail/${tid}`,
+    })),
+  ];
+
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs,
+    initialStorage: { autoSltaMultiTab: true, autoSltaStandbyCount: 5 },
+    onMessage: async (msg, tabId) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        return { ok: true, state: { pageType: "other" } };
+      }
+      const p = dataByTab[tabId];
+      if (!p) return { ok: false, error: `Tab ${tabId} tidak ada` };
+      if (msg.type === "EXTRACT_SSCASN_DATA") return { ok: true, data: p };
+      if (msg.type === "EXPAND_KTP_SECTION") return { ok: true, expanded: true, ktpImgUrl: p.docs[0].url };
+      if (msg.type === "FETCH_DOC_BLOB") {
+        return { ok: true, base64: Buffer.from(p.nik).toString("base64"), contentType: "image/jpeg", sourceUrl: msg.url };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return {
+          ok: true,
+          base64: Buffer.from(`${p.nik}:${msg.buttonText}`).toString("base64"),
+          contentType: "application/pdf",
+          sourceUrl: `blob:https://sscasn/${p.nik}/${encodeURIComponent(msg.buttonText)}`,
+        };
+      }
+      if (msg.type === "SET_DOC_VALID") return { ok: true, toggled: true, alreadyValid: false };
+      if (msg.type === "SET_SURAT_LAMARAN_VALID") return { ok: true, toggled: true, alreadyValid: false };
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.includes("/annotated-pdf/")) {
+        return { ok: true, arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer };
+      }
+      if (!url.endsWith("/analyze")) return { ok: true, json: async () => ({ ok: true }) };
+      const dt = init.body.get("doc_type");
+      const refRaw = init.body.get("reference_json");
+      const ref = refRaw ? JSON.parse(refRaw) : {};
+      const nik = ref.nik || "";
+      const nama = ref.nama || "";
+      const tgl = ref.tgl_lahir || "";
+      const tid = tabByNik[nik];
+
+      if (dt === "ktp" && tid) {
+        if (!startedTabOrder.includes(tid)) startedTabOrder.push(tid);
+        inFlightTabs.add(tid);
+        if (inFlightTabs.size > maxConcurrentTabs) maxConcurrentTabs = inFlightTabs.size;
+        try {
+          await gates[tid].promise;
+        } finally {
+          inFlightTabs.delete(tid);
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            page_count: 1,
+            identity: { nik, nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            highlights: [{ category: "nik", severity: "MS", label: "OK NIK" }],
+            findings: [{ severity: "MS", title: `e-KTP ${nik} Valid`, tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "transkrip_slta") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip_slta",
+            page_count: 1,
+            annotated_pdf_id: `tok-${nik}-dn`,
+            highlights: [{ category: "judul", severity: "MS", label: "OK", page: 0 }],
+            identity: { nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { title_ok: true, title_matched: "Daftar Nilai", bottom_stamp: true, legalisir_detected: false },
+            findings: [{ severity: "MS", title: `Daftar Nilai ${nik} Lengkap`, tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "surat_lamaran",
+            page_count: 2,
+            annotated_pdf_id: `tok-${nik}-sl`,
+            highlights: [{ category: "tujuan", severity: "MS", label: "Tujuan", page: 0 }],
+            identity: { nik, nama, tgl_lahir: tgl },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: {
+              tujuan_status: "ms",
+              pernyataan_points: { count: 11, butir_count: 11, status: "ms" },
+              meterai_status: "ms",
+              ttd_status: "ms",
+            },
+            surat_lamaran_auth: {
+              eligible_auto_valid: true,
+              meterai: { confidence: "high" },
+              signature: { confidence: "high", ink_color: "black" },
+            },
+            findings: [{ severity: "MS", title: `Surat Lamaran ${nik} Valid`, tms_id: "" }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const seedTabPool = () => {
+    const pool = h.evalInCtx("tabPool");
+    for (const tid of tabIds) {
+      pool.set(tid, {
+        tabId: tid,
+        role: "detail",
+        stage: "ocr_queued",
+        nik: nikByTab[tid],
+        noRegister: `REG-${tid}`,
+        applicantKey: nikByTab[tid],
+      });
+    }
+    h.evalInCtx(`currentActiveTabId = ${activeTabId}`);
+    return pool;
+  };
+
+  return {
+    h,
+    gates,
+    nikByTab,
+    startedTabOrder,
+    inFlightTabs,
+    getMaxConcurrentTabs: () => maxConcurrentTabs,
+    seedTabPool,
+  };
+}
+
+test("enqueueSltaOcrTab processes background tabs serially (max 1 tab OCR running at a time)", async () => {
+  const { h, gates, startedTabOrder, getMaxConcurrentTabs, seedTabPool } = buildOcrQueueHarness();
+  await h.flush();
+  const pool = seedTabPool();
+
+  h.ctx.enqueueSltaOcrTab(101);
+  h.ctx.enqueueSltaOcrTab(102);
+  h.ctx.enqueueSltaOcrTab(103);
+  await h.flush();
+
+  // Only tab 101 is running; 102 and 103 remain queued
+  assert.deepEqual(startedTabOrder, [101]);
+  assert.equal(getMaxConcurrentTabs(), 1);
+  assert.equal(h.evalInCtx("ocrRunningTabId"), 101);
+  assert.equal(h.evalInCtx("ocrQueueRunning"), true);
+  assert.deepEqual(Array.from(h.evalInCtx("ocrQueue")), [102, 103]);
+  assert.equal(pool.get(101).stage, "ocr_running");
+  assert.equal(pool.get(102).stage, "ocr_queued");
+  assert.equal(pool.get(103).stage, "ocr_queued");
+
+  // Resolve 101 -> 102 starts, 103 still queued
+  gates[101].resolve();
+  await h.flush();
+  assert.deepEqual(startedTabOrder, [101, 102]);
+  assert.equal(getMaxConcurrentTabs(), 1);
+  assert.equal(h.evalInCtx("ocrRunningTabId"), 102);
+  assert.deepEqual(Array.from(h.evalInCtx("ocrQueue")), [103]);
+  assert.equal(pool.get(101).stage, "ready");
+  assert.equal(pool.get(102).stage, "ocr_running");
+
+  // Resolve 102 -> 103 starts
+  gates[102].resolve();
+  await h.flush();
+  assert.deepEqual(startedTabOrder, [101, 102, 103]);
+  assert.equal(getMaxConcurrentTabs(), 1);
+  assert.equal(h.evalInCtx("ocrRunningTabId"), 103);
+  assert.deepEqual(Array.from(h.evalInCtx("ocrQueue")), []);
+  assert.equal(pool.get(102).stage, "ready");
+  assert.equal(pool.get(103).stage, "ocr_running");
+
+  // Resolve 103 -> queue drains cleanly
+  gates[103].resolve();
+  await h.flush();
+  assert.equal(getMaxConcurrentTabs(), 1);
+  assert.equal(h.evalInCtx("ocrRunningTabId"), null);
+  assert.equal(h.evalInCtx("ocrQueueRunning"), false);
+  assert.equal(pool.get(103).stage, "ready");
+  const cache = h.evalInCtx("tabResultsCache");
+  assert.equal(cache.get(101)?.stage, "ready");
+  assert.equal(cache.get(102)?.stage, "ready");
+  assert.equal(cache.get(103)?.stage, "ready");
+});
+
+test("promoteTabInOcrQueue moves newly activated tab ahead of queued background tabs", async () => {
+  const { h, gates, nikByTab, startedTabOrder, seedTabPool } = buildOcrQueueHarness();
+  await h.flush();
+  seedTabPool();
+
+  h.ctx.enqueueSltaOcrTab(101);
+  h.ctx.enqueueSltaOcrTab(102);
+  h.ctx.enqueueSltaOcrTab(103);
+  await h.flush();
+
+  assert.deepEqual(startedTabOrder, [101]);
+  assert.deepEqual(Array.from(h.evalInCtx("ocrQueue")), [102, 103]);
+
+  // User switches active tab to 103 while 101 is still running
+  h.evalInCtx("currentActiveTabId = 103");
+  h.ctx.promoteTabInOcrQueue(103);
+  assert.deepEqual(Array.from(h.evalInCtx("ocrQueue")), [103, 102]);
+  assert.equal(h.getEl("sltaLoader").classList.contains("hidden"), false);
+
+  // Finish 101 -> 103 runs immediately BEFORE 102
+  gates[101].resolve();
+  await h.flush();
+  assert.deepEqual(startedTabOrder, [101, 103]);
+  assert.equal(h.evalInCtx("ocrRunningTabId"), 103);
+  assert.deepEqual(Array.from(h.evalInCtx("ocrQueue")), [102]);
+
+  // Finish 103 -> Side Panel hydrates with 103's results, then 102 runs in background
+  gates[103].resolve();
+  await h.flush();
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), nikByTab[103]);
+  assert.match(collectNodeText(h.getEl("sltaQuickResults")), new RegExp(nikByTab[103]));
+  assert.equal(h.getEl("sltaLoader").classList.contains("hidden"), true);
+  assert.deepEqual(startedTabOrder, [101, 103, 102]);
+
+  // Finish 102 -> completes in background without overwriting active Tab 103 UI
+  gates[102].resolve();
+  await h.flush();
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), nikByTab[103]);
+  assert.match(collectNodeText(h.getEl("sltaQuickResults")), new RegExp(nikByTab[103]));
+  assert.equal(h.evalInCtx("tabResultsCache").get(102)?.stage, "ready");
+});
+
+test("Closing a tab mid-OCR or while queued removes it cleanly without calling stopAutoSlta", async () => {
+  // Case A: closing tab mid-OCR whose promise rejects, plus closing a queued tab
+  {
+    const { h, gates, startedTabOrder, seedTabPool } = buildOcrQueueHarness();
+    await h.flush();
+    const pool = seedTabPool();
+
+    h.getEl("btnToggleAutoSlta").trigger("click");
+    await h.flush();
+    assert.equal(h.evalInCtx("autoSltaEnabled"), true);
+
+    h.ctx.enqueueSltaOcrTab(101);
+    h.ctx.enqueueSltaOcrTab(102);
+    h.ctx.enqueueSltaOcrTab(103);
+    await h.flush();
+    assert.deepEqual(startedTabOrder, [101]);
+
+    // Remove queued tab 103 before it starts
+    h.ctx.removeTabFromOcrQueue(103);
+    pool.delete(103);
+    assert.deepEqual(Array.from(h.evalInCtx("ocrQueue")), [102]);
+
+    // Close running tab 101 mid-OCR, then reject its pending fetch
+    h.ctx.removeTabFromOcrQueue(101);
+    pool.delete(101);
+    gates[101].reject(new Error("No tab with id: 101"));
+    await h.flush();
+
+    assert.equal(h.evalInCtx("autoSltaEnabled"), true, "Closing tab mid-OCR must NOT pause Auto SLTA");
+    assert.equal(h.evalInCtx("tabResultsCache").has(101), false, "Closed tab 101 must not leave stale cache entry");
+    assert.deepEqual(startedTabOrder, [101, 102]);
+
+    gates[102].resolve();
+    await h.flush();
+    assert.equal(h.evalInCtx("autoSltaEnabled"), true);
+    assert.equal(h.evalInCtx("tabResultsCache").get(102)?.stage, "ready");
+    assert.equal(h.evalInCtx("tabResultsCache").has(103), false);
+    assert.deepEqual(startedTabOrder, [101, 102]);
+
+    h.getEl("btnToggleAutoSlta").trigger("click");
+    await h.flush();
+  }
+
+  // Case B: closing tab mid-OCR whose promise resolves late with valid data discards stale result
+  {
+    const { h, gates, startedTabOrder, seedTabPool } = buildOcrQueueHarness({ tabIds: [101, 102] });
+    await h.flush();
+    const pool = seedTabPool();
+
+    h.getEl("btnToggleAutoSlta").trigger("click");
+    await h.flush();
+    assert.equal(h.evalInCtx("autoSltaEnabled"), true);
+
+    h.ctx.enqueueSltaOcrTab(101);
+    h.ctx.enqueueSltaOcrTab(102);
+    await h.flush();
+    assert.deepEqual(startedTabOrder, [101]);
+
+    h.ctx.removeTabFromOcrQueue(101);
+    pool.delete(101);
+    gates[101].resolve();
+    await h.flush();
+
+    assert.equal(h.evalInCtx("autoSltaEnabled"), true, "Late resolution of closed tab must NOT pause Auto SLTA");
+    assert.equal(h.evalInCtx("tabResultsCache").has(101), false, "Late resolution of closed tab must be discarded from tabResultsCache");
+    assert.deepEqual(startedTabOrder, [101, 102]);
+
+    gates[102].resolve();
+    await h.flush();
+    assert.equal(h.evalInCtx("tabResultsCache").get(102)?.stage, "ready");
+
+    h.getEl("btnToggleAutoSlta").trigger("click");
+    await h.flush();
+  }
+});

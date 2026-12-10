@@ -4847,13 +4847,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (card) card.classList.toggle("mode-s1", isS1);
     if (wrapS1) wrapS1.classList.toggle("hidden", !isS1);
     const wrapMultiTab = $("wrapSltaMultiTab");
-    const multiTabBadge = $("sltaMultiTabBadge");
     const multiTabOn = isMultiTabSltaActive();
     if (wrapMultiTab) wrapMultiTab.classList.toggle("hidden", isS1);
-    if (multiTabBadge) {
-      multiTabBadge.textContent = multiTabOn ? `(${autoSltaStandbyTarget} tab)` : "";
-      multiTabBadge.classList.toggle("hidden", !multiTabOn);
-    }
+    updateMultiTabBadge();
     renderS1TmsHuntUi();
     if (btnSltaPill) btnSltaPill.classList.toggle("active", !isS1);
     if (btnS1Pill) btnS1Pill.classList.toggle("active", isS1);
@@ -4907,6 +4903,229 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           : "Nonaktif. Saat ON: di list otomatis buka peserta SLTA teratas → di detail otomatis jalankan Mode Cepat SLTA. Refresh (F5) & Submit 100% manual."
       );
     }
+  }
+
+  const ocrQueue = [];
+  let ocrRunningTabId = null;
+  let ocrQueueRunning = false;
+  const ocrPendingPageData = new Map();
+  const ocrClosedTabIds = new Set();
+  const ocrTrackedInPoolTabs = new Set();
+
+  function updateMultiTabBadge() {
+    const multiTabBadge = $("sltaMultiTabBadge");
+    if (!multiTabBadge) return;
+    const multiTabOn = isMultiTabSltaActive();
+    if (!multiTabOn) {
+      multiTabBadge.textContent = "";
+      multiTabBadge.classList.add("hidden");
+      return;
+    }
+    if (tabPool.size > 0 || ocrRunningTabId !== null || ocrQueue.length > 0) {
+      let readyCount = 0;
+      for (const [tid, entry] of tabPool.entries()) {
+        if (entry?.stage === "ready" || tabResultsCache.get(tid)?.stage === "ready") {
+          readyCount += 1;
+        }
+      }
+      const queueInfo = ocrRunningTabId !== null
+        ? ` • OCR ${ocrQueue.length + 1}`
+        : ocrQueue.length > 0
+        ? ` • antri ${ocrQueue.length}`
+        : "";
+      multiTabBadge.textContent = `(${readyCount}/${autoSltaStandbyTarget} siap${queueInfo})`;
+    } else {
+      multiTabBadge.textContent = `(${autoSltaStandbyTarget} tab)`;
+    }
+    multiTabBadge.classList.remove("hidden");
+  }
+
+  function setActiveOcrLoader(text) {
+    const loader = $("sltaLoader");
+    const loaderText = $("sltaLoaderText");
+    if (loader) loader.classList.remove("hidden");
+    if (loaderText && text) loaderText.textContent = text;
+  }
+
+  function isOcrTabStillOpen(tabId) {
+    if (!tabId || ocrClosedTabIds.has(tabId)) return false;
+    if (tabPool.has(tabId) || tabId === currentActiveTabId) return true;
+    if (ocrTrackedInPoolTabs.has(tabId) || tabPool.size > 0) return false;
+    return true;
+  }
+
+  function enqueueSltaOcrTab(tabId, { prioritize = false, pageData = null } = {}) {
+    if (!tabId) return false;
+    if (ocrRunningTabId === tabId || tabResultsCache.get(tabId)?.stage === "ready") {
+      return false;
+    }
+    ocrClosedTabIds.delete(tabId);
+    if (tabPool.has(tabId)) {
+      ocrTrackedInPoolTabs.add(tabId);
+    }
+    if (pageData) {
+      ocrPendingPageData.set(tabId, pageData);
+    }
+
+    const existingIdx = ocrQueue.indexOf(tabId);
+    if (existingIdx >= 0) {
+      if (prioritize && existingIdx > 0) {
+        ocrQueue.splice(existingIdx, 1);
+        ocrQueue.unshift(tabId);
+      }
+    } else if (prioritize) {
+      ocrQueue.unshift(tabId);
+    } else {
+      ocrQueue.push(tabId);
+    }
+
+    const poolEntry = tabPool.get(tabId);
+    if (poolEntry && poolEntry.stage !== "ocr_running") {
+      poolEntry.stage = "ocr_queued";
+    }
+    updateMultiTabBadge();
+    void processNextOcrQueueItem();
+    return true;
+  }
+
+  function promoteTabInOcrQueue(tabId) {
+    if (!tabId) return false;
+    if (ocrRunningTabId === tabId) {
+      if (tabId === currentActiveTabId) {
+        setActiveOcrLoader("⏳ Pre-scan OCR Tab ini sedang berjalan...");
+      }
+      return true;
+    }
+    const idx = ocrQueue.indexOf(tabId);
+    if (idx < 0) return false;
+    if (idx > 0) {
+      ocrQueue.splice(idx, 1);
+      ocrQueue.unshift(tabId);
+    }
+    if (tabId === currentActiveTabId) {
+      setActiveOcrLoader("⏳ Pre-scan OCR Tab ini diprioritaskan...");
+    }
+    return true;
+  }
+
+  function removeTabFromOcrQueue(tabId) {
+    if (!tabId) return;
+    ocrClosedTabIds.add(tabId);
+    for (let i = ocrQueue.length - 1; i >= 0; i -= 1) {
+      if (ocrQueue[i] === tabId) ocrQueue.splice(i, 1);
+    }
+    ocrPendingPageData.delete(tabId);
+    tabResultsCache.delete(tabId);
+    updateMultiTabBadge();
+  }
+
+  function clearSltaOcrQueue() {
+    ocrQueue.length = 0;
+    ocrPendingPageData.clear();
+    updateMultiTabBadge();
+  }
+
+  async function processNextOcrQueueItem() {
+    if (ocrQueueRunning || ocrRunningTabId !== null) return;
+    ocrQueueRunning = true;
+    try {
+      while (ocrQueue.length > 0) {
+        const nextTabId = ocrQueue.shift();
+        if (!nextTabId) continue;
+
+        if (!isOcrTabStillOpen(nextTabId)) {
+          ocrPendingPageData.delete(nextTabId);
+          tabResultsCache.delete(nextTabId);
+          ocrTrackedInPoolTabs.delete(nextTabId);
+          continue;
+        }
+
+        const pageData = ocrPendingPageData.get(nextTabId) || null;
+        ocrPendingPageData.delete(nextTabId);
+
+        ocrRunningTabId = nextTabId;
+        const poolEntry = tabPool.get(nextTabId);
+        if (poolEntry) {
+          poolEntry.stage = "ocr_running";
+        }
+        updateMultiTabBadge();
+
+        const isBackground = nextTabId !== currentActiveTabId;
+        if (!isBackground) {
+          setActiveOcrLoader("⏳ Pre-scan OCR Tab ini sedang berjalan...");
+        }
+
+        let summary = null;
+        let thrownErr = null;
+        try {
+          summary = await runQuickSltaCheck(pageData, {
+            tabId: nextTabId,
+            background: isBackground,
+            onProgress: (progressText) => {
+              if (nextTabId === currentActiveTabId && !ocrClosedTabIds.has(nextTabId)) {
+                setActiveOcrLoader(progressText);
+              }
+            },
+          });
+        } catch (err) {
+          thrownErr = err;
+        } finally {
+          const wasClosed = !isOcrTabStillOpen(nextTabId);
+          ocrRunningTabId = null;
+
+          if (wasClosed) {
+            tabResultsCache.delete(nextTabId);
+            ocrPendingPageData.delete(nextTabId);
+            ocrTrackedInPoolTabs.delete(nextTabId);
+          } else {
+            const entryAfter = tabPool.get(nextTabId);
+            if (summary?.ok) {
+              if (entryAfter) {
+                entryAfter.stage = "ready";
+                if (summary.applicantKey) entryAfter.applicantKey = summary.applicantKey;
+                if (summary.cacheEntry?.nik) entryAfter.nik = summary.cacheEntry.nik;
+                if (summary.cacheEntry?.noRegister) entryAfter.noRegister = summary.cacheEntry.noRegister;
+              }
+              if (nextTabId === currentActiveTabId) {
+                hydrateSidePanelFromTabCache(nextTabId);
+                if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
+              }
+            } else {
+              const errMsg = summary?.error || thrownErr?.message || "";
+              const isOffline = /offline/i.test(errMsg);
+              if (entryAfter) entryAfter.stage = "error";
+              if (isOffline) {
+                clearSltaOcrQueue();
+                if (autoSltaEnabled) {
+                  stopAutoSlta(`Auto SLTA dijeda: ${errMsg || "Local OCR Server offline (jalankan ./start.sh)."}`);
+                }
+              }
+            }
+          }
+          updateMultiTabBadge();
+        }
+      }
+    } finally {
+      ocrRunningTabId = null;
+      ocrQueueRunning = false;
+      updateMultiTabBadge();
+    }
+  }
+
+  if (typeof globalThis !== "undefined") {
+    globalThis.tabPool = tabPool;
+    globalThis.tabResultsCache = tabResultsCache;
+    globalThis.ocrQueue = ocrQueue;
+    globalThis.enqueueSltaOcrTab = enqueueSltaOcrTab;
+    globalThis.promoteTabInOcrQueue = promoteTabInOcrQueue;
+    globalThis.removeTabFromOcrQueue = removeTabFromOcrQueue;
+    globalThis.clearSltaOcrQueue = clearSltaOcrQueue;
+    globalThis.processNextOcrQueueItem = processNextOcrQueueItem;
+    Object.defineProperties(globalThis, {
+      ocrRunningTabId: { get: () => ocrRunningTabId, configurable: true },
+      ocrQueueRunning: { get: () => ocrQueueRunning, configurable: true },
+      autoSltaEnabled: { get: () => autoSltaEnabled, configurable: true },
+    });
   }
 
   function stopAutoSlta(reasonText) {

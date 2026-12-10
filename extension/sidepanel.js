@@ -727,6 +727,10 @@ async function pushAgeGuardContextToTab(
 }
 
 const tabResultsCache = new Map();
+let isSltaOcrTabClosedHook = null;
+function isSltaOcrTabClosed(tabId) {
+  return typeof isSltaOcrTabClosedHook === "function" ? Boolean(isSltaOcrTabClosedHook(tabId)) : false;
+}
 const tabPool = new Map();
 let currentActiveTabId = null;
 
@@ -2636,9 +2640,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         errorText: "",
         updatedAt: Date.now(),
       };
-      tabResultsCache.set(targetTabId, cacheEntry);
-      if (isBackground && targetTabId === currentActiveTabId) {
-        hydrateSidePanelFromTabCache(targetTabId);
+      if (!(isBackground && isSltaOcrTabClosed(targetTabId))) {
+        tabResultsCache.set(targetTabId, cacheEntry);
       }
     }
 
@@ -2649,7 +2652,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   } catch (err) {
     lastOcrOnline = false;
     if (statusEl) statusEl.textContent = `Error Mode Cepat SLTA: ${err.message}`;
-    if (isBackground && targetTabId) {
+    if (isBackground && targetTabId && !isSltaOcrTabClosed(targetTabId)) {
       tabResultsCache.set(targetTabId, {
         tabId: targetTabId,
         stage: "error",
@@ -4970,6 +4973,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let ocrQueueRunning = false;
   const ocrPendingPageData = new Map();
   const ocrClosedTabIds = new Set();
+  isSltaOcrTabClosedHook = (tabId) => ocrClosedTabIds.has(tabId);
+  let multiTabSessionEpoch = 0;
   const ocrTrackedInPoolTabs = new Set();
 
   function updateMultiTabBadge() {
@@ -5082,6 +5087,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   function clearSltaOcrQueue() {
     ocrQueue.length = 0;
     ocrPendingPageData.clear();
+    for (const entry of tabPool.values()) {
+      if (entry?.stage === "ocr_queued") entry.stage = "idle";
+    }
     updateMultiTabBadge();
   }
 
@@ -5110,8 +5118,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
         updateMultiTabBadge();
 
-        const isBackground = nextTabId !== currentActiveTabId;
-        if (!isBackground) {
+        if (nextTabId === currentActiveTabId) {
           setActiveOcrLoader("⏳ Pre-scan OCR Tab ini sedang berjalan...");
         }
 
@@ -5120,7 +5127,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         try {
           summary = await runQuickSltaCheck(pageData, {
             tabId: nextTabId,
-            background: isBackground,
+            background: true,
             onProgress: (progressText) => {
               if (nextTabId === currentActiveTabId && !ocrClosedTabIds.has(nextTabId)) {
                 setActiveOcrLoader(progressText);
@@ -5149,13 +5156,19 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
                 if (summary.cacheEntry?.nik) entryAfter.nik = summary.cacheEntry.nik;
                 if (summary.cacheEntry?.noRegister) entryAfter.noRegister = summary.cacheEntry.noRegister;
               }
-              if (nextTabId === currentActiveTabId) {
+              if (!wasClosed && nextTabId === currentActiveTabId) {
                 hydrateSidePanelFromTabCache(nextTabId);
               }
             } else {
               const errMsg = summary?.error || thrownErr?.message || "";
               const isOffline = /offline/i.test(errMsg);
               if (entryAfter) entryAfter.stage = "error";
+              if (!isOffline && nextTabId === currentActiveTabId) {
+                const statusEl = $("pageStatus");
+                if (statusEl) {
+                  statusEl.textContent = `Gagal memindai dokumen Tab ini${errMsg ? `: ${errMsg}` : ""}. Klik Mode Cepat SLTA untuk coba ulang.`;
+                }
+              }
               if (isOffline) {
                 clearSltaOcrQueue();
                 if (autoSltaEnabled) {
@@ -5175,8 +5188,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
 
   async function anchorMultiTabPoolFromActiveTab() {
+    const epoch = multiTabSessionEpoch;
     const [tab] = (await chrome.tabs?.query?.({ active: true, currentWindow: true })) || [];
-    if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
+    if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
     if (!tab?.id || !/bkn\.go\.id/i.test(tab.url || "")) {
       return null;
     }
@@ -5217,6 +5231,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (!standbyListUrl || tabPool.size >= autoSltaStandbyTarget || activeRoamTabId !== null) {
       return null;
     }
+    const epoch = multiTabSessionEpoch;
     const run = async () => {
       if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
       if (!standbyListUrl || tabPool.size >= autoSltaStandbyTarget || activeRoamTabId !== null) {
@@ -5229,8 +5244,25 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if (standbyWindowId !== null && standbyWindowId !== undefined) {
         createOpts.windowId = standbyWindowId;
       }
-      const newTab = await chrome.tabs?.create?.(createOpts);
-      if (!newTab?.id || !autoSltaEnabled || !isMultiTabSltaActive()) {
+      let newTab = null;
+      try {
+        newTab = await chrome.tabs?.create?.(createOpts);
+      } catch {
+        return null;
+      }
+      if (!newTab?.id) return null;
+      if (
+        epoch !== multiTabSessionEpoch ||
+        !autoSltaEnabled ||
+        !isMultiTabSltaActive() ||
+        activeRoamTabId !== null ||
+        tabPool.size >= autoSltaStandbyTarget
+      ) {
+        try {
+          chrome.tabs?.remove?.(newTab.id)?.catch?.(() => {});
+        } catch {
+          // ignore
+        }
         return null;
       }
       tabPool.set(newTab.id, {
@@ -5273,7 +5305,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
       return;
     }
-    if (poolEntry?.stage === "ocr_queued" || poolEntry?.stage === "ocr_running") {
+    if (
+      (poolEntry?.stage === "ocr_queued" || poolEntry?.stage === "ocr_running") &&
+      (ocrRunningTabId === tabId || ocrQueue.includes(tabId))
+    ) {
       resetActiveSidePanelResults("⏳ Pre-scan OCR Tab ini sedang berjalan...");
       promoteTabInOcrQueue(tabId);
       setActiveOcrLoader("⏳ Pre-scan OCR Tab ini sedang berjalan...");
@@ -5462,6 +5497,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaEnabled: { get: () => autoSltaEnabled, configurable: true },
       standbyWindowId: { get: () => standbyWindowId, configurable: true },
       standbyListUrl: { get: () => standbyListUrl, configurable: true },
+      closedSkippedApplicants: { get: () => closedSkippedApplicants, configurable: true },
       activeRoamTabId: {
         get: () => activeRoamTabId,
         set: (v) => { activeRoamTabId = v; },
@@ -5471,6 +5507,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
 
   function stopAutoSlta(reasonText) {
+    if (isMultiTabSltaActive()) multiTabSessionEpoch += 1;
     autoSltaEnabled = false;
     autoS1OpenedDetailFromList = false;
     autoLastNotifiedDetailKey = "";
@@ -5534,6 +5571,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     autoSltaLastClickGuard = { nik: "", until: 0 };
     resetAutoListErrorState();
     if (isMultiTabSltaActive()) {
+      multiTabSessionEpoch += 1;
       standbyWindowId = null;
       standbyListUrl = "";
       activeRoamTabId = null;
@@ -5660,6 +5698,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           updateMultiTabBadge();
           if (tabPool.size === 0) {
             setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
+          } else if (tabPool.size < autoSltaStandbyTarget) {
+            setAutoSltaStatus(
+              `⏳ Membuka tab standby (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu / coba lagi...`
+            );
           } else {
             setAutoSltaStatus(
               `✅ Pool standby penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu OCR & verifikasi manual.`
@@ -5734,6 +5776,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       const st = stateResp.state;
 
       if (st.pageType === "list") {
+        if (multiTabOn && st.url && !/\/detail(?:[/?#]|$)/i.test(st.url)) {
+          standbyListUrl = st.url;
+        }
         if (!autoAuditListEnteredAt) autoAuditListEnteredAt = Date.now();
         if (Date.now() >= autoSltaLastClickGuard.until) {
           autoS1OpenedDetailFromList = false;
@@ -5928,7 +5973,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             );
             return;
           }
-          if (totalCardCount > 0 && isSkipClosedEnabled() && closedSkippedApplicants.size > 0) {
+          const visibleNiksForClosed = Array.isArray(st.allVisibleNiks) ? st.allVisibleNiks : [];
+          const allVisibleReallyClosed =
+            !multiTabOn ||
+            (visibleNiksForClosed.length > 0 &&
+              visibleNiksForClosed.every((n) => closedSkippedApplicants.has(n)));
+          if (
+            totalCardCount > 0 &&
+            isSkipClosedEnabled() &&
+            closedSkippedApplicants.size > 0 &&
+            allVisibleReallyClosed
+          ) {
             stopAutoSlta(
               `${modeLabel} dijeda: semua ${totalCardCount} kartu di halaman ini sudah pernah di-Close. Pindah halaman SSCASN, Refresh manual, atau klik Reset.`
             );

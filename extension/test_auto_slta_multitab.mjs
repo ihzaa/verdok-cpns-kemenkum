@@ -1839,3 +1839,156 @@ test("Switching to Mode S-1 prevents handleMultiTabActivated from hydrating cach
   assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), "3201010000000002");
   assert.match(collectNodeText(h.getEl("sltaQuickResults")), /3201010000000002/);
 });
+
+// ===== Final-review fix wave =====
+
+function buildActiveOcrFailHarness({ failExtract = false } = {}) {
+  const extractGate = createDeferred();
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs: [
+      { id: 303, windowId: 1, active: true, url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026" },
+      { id: 101, windowId: 1, active: false, url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/detail/101" },
+    ],
+    initialStorage: { autoSltaMultiTab: true, autoSltaStandbyCount: 5 },
+    onMessage: async (msg, tabId) => {
+      if (msg.type === "EXTRACT_SSCASN_DATA" && tabId === 101) return extractGate.promise;
+      return { ok: true };
+    },
+  });
+  return { h, extractGate };
+}
+
+test("Fix1: closed active tab finishing OCR does not write cache or hydrate the live panel", async () => {
+  const { h, gates, nikByTab, seedTabPool } = buildOcrQueueHarness({ tabIds: [101] });
+  await h.flush();
+  const pool = seedTabPool();
+  h.evalInCtx("currentActiveTabId = 101");
+  h.ctx.enqueueSltaOcrTab(101);
+  await h.flush();
+  assert.equal(h.evalInCtx("ocrRunningTabId"), 101);
+
+  pool.delete(101);
+  h.ctx.removeTabFromOcrQueue(101);
+  gates[101].resolve();
+  await h.flush();
+  await h.flush();
+
+  assert.equal(h.evalInCtx("tabResultsCache").has(101), false, "closed tab must not leave a cache entry");
+  assert.doesNotMatch(collectNodeText(h.getEl("sltaQuickResults")), new RegExp(nikByTab[101]));
+  assert.notEqual(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), nikByTab[101]);
+});
+
+test("Fix1: active-tab OCR runs in background mode and hydrates only after success while open", async () => {
+  const { h, gates, nikByTab, seedTabPool } = buildOcrQueueHarness({ tabIds: [101] });
+  await h.flush();
+  const pool = seedTabPool();
+  h.evalInCtx("currentActiveTabId = 101");
+  h.getEl("pageStatus").textContent = "sentinel";
+  h.ctx.enqueueSltaOcrTab(101);
+  await h.flush();
+  assert.equal(h.getEl("pageStatus").textContent, "sentinel", "OCR must not write live panel mid-run");
+  gates[101].resolve();
+  await h.flush();
+  await h.flush();
+  assert.equal(pool.get(101).stage, "ready");
+  assert.equal(h.evalInCtx("CURRENT_SSCASN_IDENTITY.nik"), nikByTab[101]);
+});
+
+test("Fix2: OCR failure on open active tab surfaces an error in #pageStatus", async () => {
+  const { h, extractGate } = buildActiveOcrFailHarness();
+  await h.flush();
+  const pool = h.evalInCtx("tabPool");
+  pool.set(101, { tabId: 101, role: "detail", stage: "ocr_queued", nik: "3201010000000101" });
+  h.evalInCtx("currentActiveTabId = 101");
+  h.ctx.enqueueSltaOcrTab(101);
+  await h.flush();
+  extractGate.resolve({ ok: false, error: "Gagal ekstrak biodata" });
+  await h.flush();
+  await h.flush();
+  assert.equal(pool.get(101).stage, "error");
+  assert.match(h.getEl("pageStatus").textContent, /Gagal/);
+  assert.doesNotMatch(h.getEl("pageStatus").textContent, /sedang berjalan/);
+});
+
+test("Fix3: multi-tab does not pause as 'semua kartu sudah di-Close' when visible cards are held in tabPool", async () => {
+  const { h } = buildPoolOrchestratorHarness({
+    standbyCount: 3,
+    applicants: [{ nik: "3201010000000001", no_register: "990001", nama: "PELAMAR A" }],
+  });
+  await h.flush();
+  h.evalInCtx("closedSkippedApplicants.set('9999999999999999', { nik: '9999999999999999', noRegister: '', nama: 'X', closedAt: Date.now() })");
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+  for (let i = 0; i < 6; i++) {
+    h.advanceMs(200);
+    await h.tick();
+    await h.flush();
+  }
+  assert.equal(h.evalInCtx("autoSltaEnabled"), true, "must not stop while visible cards are in pool");
+  assert.doesNotMatch(h.getEl("autoSltaStatus")?.textContent || "", /sudah pernah di-Close/);
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("Fix4: clearSltaOcrQueue resets ocr_queued entries and activation does not show a stuck loader", async () => {
+  const { h, seedTabPool } = buildOcrQueueHarness({ tabIds: [101, 102] });
+  await h.flush();
+  const pool = seedTabPool();
+  h.evalInCtx("ocrQueue.length = 0");
+  h.ctx.clearSltaOcrQueue();
+  assert.equal(pool.get(101).stage, "idle");
+  assert.equal(pool.get(102).stage, "idle");
+
+  // Stale ocr_queued entry not in queue and not running -> no loader
+  pool.get(101).stage = "ocr_queued";
+  h.getEl("sltaLoader").classList.add("hidden");
+  h.ctx.handleMultiTabActivated({ tabId: 101, windowId: 1 });
+  assert.equal(h.getEl("sltaLoader").classList.contains("hidden"), true, "loader must stay hidden when tab is not queued/running");
+});
+
+test("Fix5: autoSltaTick refreshes standbyListUrl from the roaming list tab URL", async () => {
+  const listUrl = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-NEW";
+  const { h } = buildPoolOrchestratorHarness({ listUrl });
+  await h.flush();
+  h.tabs[0].url = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-OLD";
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+  h.advanceMs(200);
+  await h.tick();
+  await h.flush();
+  assert.equal(h.evalInCtx("standbyListUrl"), listUrl);
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("Fix6: spawn after Stop removes the just-created tab; create failure returns null", async () => {
+  const gate = createDeferred();
+  let createCount = 0;
+  let failNext = false;
+  const { h } = buildPoolOrchestratorHarness({ standbyCount: 3 });
+  await h.flush();
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+  assert.ok(h.evalInCtx("standbyListUrl"));
+  h.evalInCtx("activeRoamTabId = null");
+
+  // Create failure
+  const origCreate = h.ctx.chrome.tabs.create;
+  h.ctx.chrome.tabs.create = async (...a) => { if (failNext) throw new Error("boom"); createCount += 1; await gate.promise; return origCreate(...a); };
+  failNext = true;
+  assert.equal(await h.ctx.spawnNextStandbyListTab(), null);
+  failNext = false;
+
+  h.tabRemoveCalls.length = 0;
+  const p = h.ctx.spawnNextStandbyListTab();
+  await h.flush();
+  h.getEl("btnToggleAutoSlta").trigger("click"); // Stop -> epoch bump
+  await h.flush();
+  gate.resolve();
+  const res = await p;
+  await h.flush();
+  assert.equal(res, null);
+  assert.equal(createCount, 1);
+  assert.ok(h.tabRemoveCalls.length >= 1, "orphan tab created after Stop must be removed");
+  assert.equal(h.evalInCtx("activeRoamTabId"), null);
+});

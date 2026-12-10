@@ -272,9 +272,9 @@ _METERAI_TEXT_RE = re.compile(r"meterai|10000|sepuluh\s+ribu|tempel")
 _SLTA_SKL_RE = re.compile(
     r"tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:(?:[nmh][il1]l[a4][il1]|[a4]k[a4]dem[il1][ks])\s+)?sementara|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]\s+sementara|surat\s+keterangan\s+lulus|\bskl\b|ijazah\s+sementara"
 )
-_SLTA_RAPOR_RE = re.compile(r"\brapor\b|\braport\b|buku\s+laporan\s+pendidikan")
+_SLTA_RAPOR_RE = re.compile(r"\brapor[t]?\b|\brapot\b|buku\s+laporan\s+pendidikan")
 _SLTA_RAPOR_ALLOW_RE = re.compile(
-    r"tr[a4][nm][s5]?k?r?[il1][pb]|ijazah|ujian\s+sekolah|ujian\s+nasional|ujian\s+madrasah|nilai\s+ujian|nilai\s+sekolah|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]|rata[\s-]*rata\s+rapor[t]?|\bskhun\b|\bshun\b|\bskhu\b|\bshku\b|\bskhus\b|\bshus\b|\bskhum\b|\bshum\b|has[il1]l\s+uj[il1]an"
+    r"tr[a4][s5]?[nm][s5]?k?r?[il1][pb]|ijazah|ujian\s+sekolah|ujian\s+nasional|ujian\s+madrasah|nilai\s+ujian|nilai\s+sekolah|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]|rata[\s-]*rata\s+rapor[t]?|\bskhun\b|\bshun\b|\bskhu\b|\bshku\b|\bskhus\b|\bshus\b|\bskhum\b|\bshum\b|has[il1]l\s+uj[il1]an"
 )
 _SLTA_KW_RE = re.compile(
     r"tr[a4][nm][s5]?k?r?[il1][pb]|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]|ujian\s+sekolah|ujian\s+nasional|ujian\s+madrasah|nilai\s+ujian|nilai\s+sekolah|rata[\s-]*rata\s+rapor[t]?|ijazah|sekolah\s+menengah\s+(?:atas|kejuruan|umum)|madrasah\s+aliyah|paket\s+c|kepala\s+sekolah|\bskhun\b|\bshun\b|\bskhu\b|\bshku\b|\bskhus\b|\bshus\b|\bskhum\b|\bshum\b|has[il1]l\s+uj[il1]an"
@@ -375,10 +375,18 @@ _SKHUN_TITLE_RE = re.compile(
 )
 _SKHU_TITLE_RE = re.compile(
     r"\b("
-    r"skhu|shku|skhus|shus|skhum|shum|skhua|"
-    r"surat\s+keterangan\s+has[il1]l\s+uj[il1]an(?:\s+(?:sekolah|madrasah|akhir|nas[il1]onal))?|"
-    r"sert[il1]f[il1]kat\s+has[il1]l\s+uj[il1]an(?:\s+(?:sekolah|madrasah|akhir|nas[il1]onal))?"
+    r"skhu|shku|skhus|shus|skhum|shum|skhua|skhuambn|skhusm|skhb|shb|"
+    r"surat\s+keterangan\s+has[il1]l\s+uj[il1]an(?:\s+(?:sekolah|madrasah|kesetaraan|akhir|nas[il1]onal))?|"
+    r"sert[il1]f[il1]kat\s+has[il1]l\s+uj[il1]an(?:\s+(?:sekolah|madrasah|kesetaraan|akhir|nas[il1]onal))?"
     r")\b",
+    re.IGNORECASE,
+)
+_SLTA_SK_HEADER_RE = re.compile(
+    r"^\s*(?:"
+    r"surat\s+keterangan\b|"
+    r"s\.?k\.?(?:\s+(?:has[il1]l|n[il1]l[a4][il1]|lulus|kelulusan|uj[il1]an|[il1]j[a4]z[a4]h|penggant[il1]|pend[il1]d[il1]kan|sekolah|akh[il1]r)\b|\s*$)|"
+    r"sk(?:hb|n|tb|pi)\b"
+    r")",
     re.IGNORECASE,
 )
 _LOST_DOC_POLICE_RE = re.compile(
@@ -400,7 +408,10 @@ _LEGALISIR_RE = re.compile(
     re.IGNORECASE,
 )
 _TRANSKRIP_TITLE_SLTA_RE = re.compile(
-    r"\b(tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+[nmh][il1]l[a4][il1]?|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]?)\b",
+    r"(?:"
+    r"\b(tr[a4][s5]?[nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:[nmh][il1]l[a4][il1]?|[a4]k[a4]dem[il1][ks]|kelulusan|r[a4]p[o0][rt]+|semester|has[il1]l\s+(?:belajar|stud[il1]))|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]?)\b|"
+    r"^\s*(?:lembar\s+)?(tr[a4][s5]?[nm][s5]?k?r?[il1][pb](?:t|s[il1])?)(?:\s*\([^)\n]{1,35}\))?\s*$"
+    r")",
     re.IGNORECASE,
 )
 _TRANSKRIP_TITLE_PT_RE = re.compile(
@@ -1831,14 +1842,18 @@ def detect_transkrip_title(
 
     # Single-page: restrict to header area (first 22 lines); multi-page: scan short header lines across pages
     window = lines[:22] if page_count <= 1 else lines
-    candidates = [ln for ln in window if len(ln) <= 95 and not _TITLE_PROSE_EXCLUDE_RE.search(ln)]
+    candidates = [
+        ln
+        for ln in window
+        if len(ln) <= 95 and not _TITLE_PROSE_EXCLUDE_RE.search(ln) and not _SLTA_SKL_RE.search(ln.lower())
+    ]
     if not candidates:
         return False, ""
 
     pat = _TRANSKRIP_TITLE_PT_RE if doc_type == "transkrip" else _TRANSKRIP_TITLE_SLTA_RE
 
     def _label_from_match(matched: str) -> str:
-        low_m = matched.lower()
+        low_m = (matched or "").lower()
         if "academic" in low_m or (low_m.startswith("tr") and "akadem" in low_m):
             return "Transkrip Akademik"
         if low_m.startswith("tr"):
@@ -1848,7 +1863,8 @@ def detect_transkrip_title(
     for ln in candidates:
         m = pat.search(ln)
         if m:
-            return True, _label_from_match(m.group(1))
+            matched_txt = next((g for g in m.groups() if g), m.group(0))
+            return True, _label_from_match(matched_txt)
 
     # Handle split 2-line headers (e.g. "DAFTAR\nNILAI" or "TRANSKRIP\nNILAI")
     for idx in range(len(candidates) - 1):
@@ -1856,7 +1872,8 @@ def detect_transkrip_title(
             joined = f"{candidates[idx]} {candidates[idx + 1]}"
             m = pat.search(joined)
             if m:
-                return True, _label_from_match(m.group(1))
+                matched_txt = next((g for g in m.groups() if g), m.group(0))
+                return True, _label_from_match(matched_txt)
 
     # Fuzzy fallback for school/OCR transpositions & 1-char typos on short header lines
     # (e.g. "TRANKSRIP NILAI", "DAFTAP NILAI") while rejecting unrelated headers ("DAFTAR HADIR").
@@ -1884,8 +1901,8 @@ def detect_transkrip_title(
     return False, ""
 
 
-def _detect_skhun_skhu_label(full_text: str) -> str:
-    """Detect SKHUN / SKHU / SHUN / Surat Keterangan Hasil Ujian titles for SLTA < 2024 tolerance."""
+def _detect_skhun_skhu_label(full_text: str, page_count: int = 1) -> str:
+    """Detect SKHUN / SKHU / SHUN / SKHB / Surat Keterangan SLTA docs lacking Transkrip/Daftar Nilai title (TMS 3m)."""
     lines = [
         ln.strip()
         for ln in (full_text or "").splitlines()
@@ -1898,6 +1915,15 @@ def _detect_skhun_skhu_label(full_text: str) -> str:
         return "SKHUN"
     if _SKHU_TITLE_RE.search(joined):
         return "SKHU"
+    window = lines[:22] if page_count <= 1 else lines
+    candidates = [ln for ln in window if len(ln) <= 95]
+    for ln in candidates:
+        if _SLTA_SK_HEADER_RE.search(ln):
+            return "Surat Keterangan"
+    for idx in range(len(candidates) - 1):
+        if len(candidates[idx]) <= 40 and len(candidates[idx + 1]) <= 40:
+            if _SLTA_SK_HEADER_RE.search(f"{candidates[idx]} {candidates[idx + 1]}"):
+                return "Surat Keterangan"
     return ""
 
 
@@ -2329,25 +2355,30 @@ def _build_transkrip_checks(
     if doc_type not in ("transkrip_slta", "transkrip"):
         return {}
     non_slta_level, non_slta_matched = detect_non_slta_level(full_text) if doc_type == "transkrip_slta" else ("", "")
+    lost_exc = _is_lost_doc_exception(full_text)
+    skhu_label = ""
     if non_slta_level:
         title_ok, title_matched = False, ""
     else:
         title_ok, title_matched = detect_transkrip_title(full_text, doc_type=doc_type, page_count=page_count)
-        skhu_label = _detect_skhun_skhu_label(full_text) if doc_type == "transkrip_slta" else ""
-        if doc_type == "transkrip_slta" and not title_ok and skhu_label and not _SLTA_SKL_RE.search((full_text or "").lower()):
-            # Per Juknis Bab V Poin 8 & Kompulir Kualdik (9 Dec 2026): SKHUN/SKHU is MS as replacement for Transkrip/Daftar Nilai
-            grad_yr = _extract_slta_grad_year(full_text, reference)
-            title_ok = True
-            title_matched = f"{skhu_label} (Lulus {grad_yr})" if grad_yr is not None else skhu_label
+        if (
+            doc_type == "transkrip_slta"
+            and not title_ok
+            and not lost_exc
+            and not _SLTA_SKL_RE.search((full_text or "").lower())
+        ):
+            skhu_label = _detect_skhun_skhu_label(full_text, page_count=page_count)
     return {
         "title_ok": title_ok,
         "title_matched": title_matched,
+        "skhu_detected": bool(skhu_label),
+        "skhu_label": skhu_label,
         "non_slta_level": non_slta_level,
         "non_slta_matched": non_slta_matched,
         "bottom_stamp": bool(quality_summary.get("any_bottom_stamp")),
         "grayscale_bottom_stamp": bool(quality_summary.get("any_grayscale_bottom_stamp")),
         "legalisir_detected": bool(_LEGALISIR_RE.search(full_text or "")),
-        "lost_doc_exception": _is_lost_doc_exception(full_text),
+        "lost_doc_exception": lost_exc,
     }
 
 
@@ -2602,23 +2633,23 @@ def inspect_document_rules(
                 "title": f"BUKAN SLTA! Terdeteksi Dokumen {non_slta_level} ({non_slta_matched})",
                 "detail": (
                     f"Dokumen yang diunggah merupakan jenjang {non_slta_level} (bukan SMA/SMK/MA/Paket C/SLTA Sederajat). "
-                    "JANGAN centang Valid — pelamar SLTA wajib mengunggah Daftar Nilai / Transkrip Nilai / SKHUN asli jenjang SLTA/Sederajat (TMS 3m)."
+                    "JANGAN centang Valid — pelamar SLTA wajib mengunggah Daftar Nilai / Transkrip Nilai asli jenjang SLTA/Sederajat (TMS 3n)."
                 ),
-                "tms_id": "3m",
+                "tms_id": "3n",
             })
         elif _SLTA_SKL_RE.search(lower):
             findings.append({
                 "severity": "TMS",
                 "title": "Terdeteksi 'SKL / Sementara'",
-                "detail": "Pelamar SLTA wajib mengunggah Daftar Nilai Kelulusan / Transkrip Nilai asli (termasuk transkrip nilai semester 1–6), bukan SKL.",
+                "detail": "Pelamar SLTA wajib mengunggah Daftar Nilai Kelulusan / Transkrip Nilai / Transkrip Nilai Rapor / Semester asli, bukan SKL.",
                 "tms_id": "3f",
             })
         elif _SLTA_RAPOR_RE.search(lower) and not _SLTA_RAPOR_ALLOW_RE.search(lower):
             findings.append({
                 "severity": "TMS",
                 "title": "Terdeteksi Rapor (Bukan Daftar Nilai / Transkrip SLTA)",
-                "detail": "Dokumen yang diunggah tampak seperti buku rapor, bukan Daftar Nilai Ijazah / Transkrip Nilai SLTA resmi (transkrip yang hanya menampilkan nilai semester 1–6 diperbolehkan).",
-                "tms_id": "3s",
+                "detail": "Dokumen yang diunggah tampak seperti buku rapor, bukan Daftar Nilai / Transkrip Nilai / Transkrip Nilai Rapor / Semester SLTA resmi (TMS 3t).",
+                "tms_id": "3t",
             })
         else:
             if _LEGALISIR_RE.search(full_text or ""):
@@ -2646,36 +2677,38 @@ def inspect_document_rules(
                 findings.append({
                     "severity": "WARN",
                     "title": "Indikasi Lulusan Sekolah Luar Negeri (SLTA) Tanpa Penyetaraan",
-                    "detail": "Sesuai Juknis Bab IV No. 3, lulusan sekolah luar negeri (SLTA) wajib melampirkan dokumen penyetaraan ijazah dari kementerian bidang pendidikan dasar & menengah (TMS 3r).",
-                    "tms_id": "3r",
+                    "detail": "Sesuai Juknis Bab IV No. 3, lulusan sekolah luar negeri (SLTA) wajib melampirkan dokumen penyetaraan ijazah dari kementerian bidang pendidikan dasar & menengah (TMS 3s).",
+                    "tms_id": "3s",
                 })
 
             title_ok, title_matched = detect_transkrip_title(full_text, doc_type="transkrip_slta", page_count=page_count)
-            skhu_label = _detect_skhun_skhu_label(full_text) if not title_ok else ""
+            skhu_label = (
+                _detect_skhun_skhu_label(full_text, page_count=page_count)
+                if (not title_ok and not slta_lost_exception)
+                else ""
+            )
             if title_ok:
                 findings.append({
                     "severity": "MS",
                     "title": f"Judul Dokumen Sesuai ({title_matched})",
-                    "detail": f"Judul '{title_matched}' terbaca di bagian atas dokumen (halaman belakang Ijazah / Transkrip Nilai SLTA).",
+                    "detail": f"Judul '{title_matched}' terbaca di bagian atas dokumen (Daftar Nilai / Transkrip Nilai SLTA).",
                     "tms_id": "",
                 })
             elif skhu_label:
-                grad_yr = _extract_slta_grad_year(full_text, reference)
-                yr_suffix = f" — Lulus {grad_yr}" if grad_yr is not None else ""
                 findings.append({
-                    "severity": "MS",
-                    "title": f"Judul Dokumen Sesuai ({skhu_label}{yr_suffix} — Toleransi SKHUN MS)",
+                    "severity": "TMS",
+                    "title": f"Terdeteksi '{skhu_label}' — Bukan Transkrip / Daftar Nilai (TMS 3m)",
                     "detail": (
-                        f"Sesuai Juknis Bab V Poin 8 & Kompulir Kualdik (9 Des 2026), dokumen {skhu_label} (SKHUN/SKHU) "
-                        "asli berwarna Memenuhi Syarat sebagai pengganti Transkrip/Daftar Nilai SLTA."
+                        f"Dokumen berjudul {skhu_label} / Surat Keterangan tanpa judul 'Transkrip...' atau 'Daftar Nilai' "
+                        "tidak memenuhi syarat untuk pelamar SLTA (SKHU/SKHUN/SK tidak ditoleransi — TMS 3m)."
                     ),
-                    "tms_id": "",
+                    "tms_id": "3m",
                 })
             else:
                 findings.append({
                     "severity": "WARN",
                     "title": "Judul 'Transkrip Nilai / Daftar Nilai' Tidak Terbaca",
-                    "detail": "Pastikan dokumen yang diunggah berjudulkan Transkrip Nilai, Daftar Nilai, atau SKHUN/SKHU asli.",
+                    "detail": "Pastikan dokumen yang diunggah berjudulkan Transkrip Nilai atau Daftar Nilai asli (SKHU/SKHUN/SKL tidak diterima).",
                     "tms_id": "",
                 })
 
@@ -3049,6 +3082,9 @@ def _skip_tier2_for_slta_no_ttl_label(
     )
 
 
+_TIER2_TMS_RECHECK_IDS = ("2g", "3f", "3m", "3n", "3t", "3j", "4a", "5a", "6b")
+
+
 def _needs_precision_recheck(
     detected_type: str,
     had_scanned_pages: bool,
@@ -3075,7 +3111,7 @@ def _needs_precision_recheck(
 
     # 3. Any text-based TMS finding — ALWAYS double-check with 99.86% model before flagging TMS!
     #    Includes 1-page S-1 Transkrip TMS 4a so small inline "Terakreditasi" / BAN-PT notes are never missed.
-    tms_recheck_ids = ("2g", "3f", "3m", "3s", "3j", "4a", "5a", "6b")
+    tms_recheck_ids = _TIER2_TMS_RECHECK_IDS
     if any(f.get("severity") == "TMS" and f.get("tms_id") in tms_recheck_ids for f in findings):
         return True
 
@@ -3149,7 +3185,7 @@ def _get_precision_recheck_reasons(
         reasons.append("sparse_boxes")
     if cross_check.get("has_mismatch"):
         reasons.append("cross_mismatch")
-    tms_recheck_ids = ("2g", "3f", "3s", "3j", "4a", "5a", "6b")
+    tms_recheck_ids = _TIER2_TMS_RECHECK_IDS
     tms_hits = [
         f.get("tms_id", "")
         for f in findings
@@ -3245,7 +3281,7 @@ def _select_precision_recheck_pages(
         return scanned_indices
 
     # Text-based TMS findings always re-verify all scanned pages for maximum safety
-    if any(f.get("severity") == "TMS" and f.get("tms_id") in ("2g", "3f", "3s", "3j", "4a", "5a", "6b") for f in findings):
+    if any(f.get("severity") == "TMS" and f.get("tms_id") in _TIER2_TMS_RECHECK_IDS for f in findings):
         return scanned_indices
 
     selected: set[int] = set()

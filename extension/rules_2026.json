@@ -14,7 +14,7 @@
       "max_tahun": 28,
       "min_tgl_lahir": "1998-11-27",
       "max_tgl_lahir": "2008-11-27",
-      "tms_template_id": "3n"
+      "tms_template_id": "3o"
     },
     "D-III": {
       "label": "Diploma III (D-III)",
@@ -22,7 +22,7 @@
       "max_tahun": 30,
       "min_tgl_lahir": "1996-11-27",
       "max_tgl_lahir": "2008-11-27",
-      "tms_template_id": "3o"
+      "tms_template_id": "3p"
     },
     "D-IV": {
       "label": "Diploma IV (D-IV)",
@@ -30,7 +30,7 @@
       "max_tahun": 35,
       "min_tgl_lahir": "1991-11-27",
       "max_tgl_lahir": "2008-11-27",
-      "tms_template_id": "3p"
+      "tms_template_id": "3q"
     },
     "S-1": {
       "label": "Strata 1 (S-1)",
@@ -38,7 +38,7 @@
       "max_tahun": 35,
       "min_tgl_lahir": "1991-11-27",
       "max_tgl_lahir": "2008-11-27",
-      "tms_template_id": "3p"
+      "tms_template_id": "3q"
     },
     "S-2": {
       "label": "Strata 2 (S-2)",
@@ -46,14 +46,14 @@
       "max_tahun": 35,
       "min_tgl_lahir": "1991-11-27",
       "max_tgl_lahir": "2008-11-27",
-      "tms_template_id": "3p"
+      "tms_template_id": "3q"
     }
   },
   "formasi_checklist": {
     "Umum": [
       "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
       "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-      "Transkrip / Daftar Nilai Asli Berwarna (SLTA: toleransi SKHUN/SKHU MS & kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi toleransi salah satu & jeda akreditasi dari BAN-PT/LAM-PT/PDDIKTI)"
+      "Transkrip / Daftar Nilai Asli Berwarna (SLTA: wajib Transkrip Nilai / Daftar Nilai / Transkrip Nilai Rapor / Semester — SKHU/SKHUN TMS 3m & buku rapor TMS 3t; toleransi kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi wajib lampir SS/sertifikat berlaku/jeda dari BAN-PT/LAM-PT/PDDIKTI)"
     ],
     "Cum Laude": [
       "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
@@ -64,14 +64,14 @@
     "Disabilitas": [
       "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
       "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; toleransi tanpa cap basah 6 PT, akreditasi salah satu & jeda akreditasi; SLTA toleransi SKHUN/SKHU MS)",
+      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; wajib SS/sertifikat Akreditasi berlaku/jeda, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3m)",
       "Surat Keterangan Dokter RS/Faskes Pemerintah (termasuk Puskesmas) atau RS TNI-Polri (Disabilitas Fisik UU 8/2016, mandiri tanpa alat bantu/orang lain)",
       "Link Video YouTube di Biodata Diri Profil SSCASN (publik/bisa dibuka, bukan GDrive, tunjukkan kondisi fisik & aktivitas)"
     ],
     "OAP": [
       "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
       "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; toleransi tanpa cap basah 6 PT, akreditasi salah satu & jeda akreditasi; SLTA toleransi SKHUN/SKHU MS)",
+      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; wajib SS/sertifikat Akreditasi berlaku/jeda, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3m)",
       "Surat Keterangan OAP (Lurah/Kades/Kepala Kampung/Kepala Suku/Ketua MRP) + Akta Kelahiran/Suket Lahir Disdukcapil (1 PDF, nama pelamar & ortu konsisten)"
     ]
   },
@@ -146,6 +146,7 @@
         "S-2 PSIKOLOGI PROFESI (M.Psi.Psikolog)",
         "S-2 PSIKOLOGI TERAPAN (cek kembali)",
         "S-2 PSIKOLOGI SAINS (cek kembali)",
+        "S-2 Manajemen Administrasi",
         "S-2 Bisnis Administrasi / Master Bussiness Administration - di Kampus UGM",
         "S-2 Magister Manajemen Perguruan Tinggi (M.M.P.T.)"
       ],
@@ -290,7 +291,9 @@
           "S-1 Sastra dan Bahasa Inggris"
         ]
       },
-      "prodi_dibahas": [],
+      "prodi_dibahas": [
+        "S-1 Teknik Kimia"
+      ],
       "prodi_tms": [
         "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
         "S-1 Hukum Pidana Islam (Jinayah)",
@@ -363,6 +366,7 @@
         "S-1 Peternakan",
         "S-1 Ilmu dan Industri Peternakan",
         "S-1 Teknologi Produksi Ternak",
+        "S-1 Teknologi Hasil Ternak",
         "S-1 Teknologi Pertanian",
         "S-1 Teknik/Teknologi Industri Pertanian",
         "S-1 Teknologi Hasil Pertanian (THP)",
@@ -391,6 +395,7 @@
         "S-1 Ilmu Perikanan",
         "S-1 Teknik Perkapalan",
         "S-1 Teknik Pertanian",
+        "S-1 Rekayasa Pertanian",
         "S-1 Biokimia"
       ],
       "prodi_ms_equivalents": {
@@ -408,7 +413,8 @@
         ],
         "S-1 Peternakan": [
           "S-1 Ilmu dan Industri Peternakan",
-          "S-1 Teknologi Produksi Ternak"
+          "S-1 Teknologi Produksi Ternak",
+          "S-1 Teknologi Hasil Ternak"
         ],
         "S-1 Teknologi Pertanian": [
           "S-1 Teknik/Teknologi Industri Pertanian",
@@ -436,12 +442,22 @@
         ],
         "S-1 Teknik Pertanian": [
           "S-1 Teknik/Teknologi Industri Pertanian",
-          "S-1 Teknik Pertanian dan Biosistem"
+          "S-1 Teknik Pertanian dan Biosistem",
+          "S-1 Rekayasa Pertanian"
         ]
       },
       "prodi_dibahas": [
+        "S-1 Rekayasa Nanoteknologi",
+        "S-1 Rekayasa Minyak dan Gas",
+        "S-1 Nutrisi dan Teknologi Pakan",
+        "S-1 Agribisnis",
         "D-IV Teknik Tekstil",
-        "D-IV Rekayasa Tekstil"
+        "D-IV Rekayasa Tekstil",
+        "S-1 Teknik Geometika",
+        "S-1 Teknik Geofisika",
+        "S-1 Teknokimia Nuklir",
+        "S-1 Ilmu Kelautan",
+        "S-1 Teknik Konstruksi Perkapalan"
       ],
       "prodi_tms": [
         "S-1 Pendidikan Vokasional Teknik Mesin",
@@ -479,7 +495,10 @@
           "S-1 Kriya Seni"
         ]
       },
-      "prodi_dibahas": [],
+      "prodi_dibahas": [
+        "S-1 Desain Grafis",
+        "S-1 Seni Murni"
+      ],
       "prodi_tms": [
         "S-1 Komunikasi & Penyiaran Islam (KPI)",
         "S-1 Pendidikan Seni Rupa"
@@ -552,7 +571,10 @@
         ]
       },
       "prodi_dibahas": [
-        "D-IV TEKNOLOGI REKAYASA PERANGKAT LUNAK"
+        "D-IV Teknologi Rekayasa Multimedia",
+        "D-IV TEKNOLOGI REKAYASA PERANGKAT LUNAK",
+        "D-IV Teknik Informatika Multimedia",
+        "S-1 Sistem dan Teknologi Informasi"
       ],
       "prodi_tms": [
         "D-IV Sistem Informasi Industri Otomotif",
@@ -916,53 +938,60 @@
       "id": "3m",
       "group": "3",
       "dokumen": "TRANSKRIP / DAFTAR NILAI",
-      "alasan": "TRANSKRIP / DAFTAR NILAI: JENJANG PENDIDIKAN TIDAK SESUAI PERSYARATAN JABATAN (MISAL D-IV MELAMAR FORMASI YANG HANYA MENSYARATKAN S-1)",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: TIDAK SESUAI DENGAN PERSYARATAN DOKUMEN PADA PENGUMUMAN NOMOR SEK.2-KP.02.01-326 (HANYA MELAMPIRKAN SKHUN/SHUN)",
       "catatan": ""
     },
     {
       "id": "3n",
       "group": "3",
       "dokumen": "TRANSKRIP / DAFTAR NILAI",
-      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG SLTA/SEDERAJAT (MAKSIMAL 28 TAHUN)",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: JENJANG PENDIDIKAN TIDAK SESUAI PERSYARATAN JABATAN (MISAL D-IV MELAMAR FORMASI YANG HANYA MENSYARATKAN S-1)",
       "catatan": ""
     },
     {
       "id": "3o",
       "group": "3",
       "dokumen": "TRANSKRIP / DAFTAR NILAI",
-      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG DIPLOMA III/D-III (MAKSIMAL 30 TAHUN)",
+      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG SLTA/SEDERAJAT (MAKSIMAL 28 TAHUN)",
       "catatan": ""
     },
     {
       "id": "3p",
       "group": "3",
       "dokumen": "TRANSKRIP / DAFTAR NILAI",
-      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG S-1, D-IV dan S-2 (MAKSIMAL 35 TAHUN)",
+      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG DIPLOMA III/D-III (MAKSIMAL 30 TAHUN)",
       "catatan": ""
     },
     {
       "id": "3q",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "BATAS USIA: USIA PELAMAR PER TANGGAL 27 NOVEMBER 2026 KURANG DARI 18 TAHUN ATAU MELAMPAUI BATAS USIA MAKSIMAL JENJANG S-1, D-IV dan S-2 (MAKSIMAL 35 TAHUN)",
+      "catatan": ""
+    },
+    {
+      "id": "3r",
       "group": "3",
       "dokumen": "TRANSKRIP NILAI LULUSAN PT LUAR NEGERI",
       "alasan": "TRANSKRIP NILAI LULUSAN PERGURUAN TINGGI LUAR NEGERI: TIDAK MELAMPIRKAN DOKUMEN PENYETARAAN IJAZAH DAN/ATAU KONVERSI NILAI IPK DARI KEMENTERIAN BIDANG PENDIDIKAN TINGGI",
       "catatan": ""
     },
     {
-      "id": "3r",
+      "id": "3s",
       "group": "3",
       "dokumen": "DAFTAR NILAI LULUSAN SEKOLAH LUAR NEGERI (SLTA)",
       "alasan": "DAFTAR NILAI LULUSAN SEKOLAH LUAR NEGERI (SLTA): TIDAK MELAMPIRKAN DOKUMEN PENYETARAAN IJAZAH DARI KEMENTERIAN BIDANG PENDIDIKAN DASAR DAN MENENGAH",
       "catatan": ""
     },
     {
-      "id": "3s",
+      "id": "3t",
       "group": "3",
       "dokumen": "DAFTAR NILAI SLTA / SEDERAJAT",
       "alasan": "DAFTAR NILAI SLTA/SEDERAJAT: DOKUMEN YANG DIUNGGAH BUKAN DAFTAR NILAI KELULUSAN MELAINKAN HANYA NILAI RAPOR",
       "catatan": ""
     },
     {
-      "id": "3t",
+      "id": "3u",
       "group": "3",
       "dokumen": "DAFTAR NILAI SLTA / SEDERAJAT",
       "alasan": "DAFTAR NILAI SLTA/SEDERAJAT: DOKUMEN TRANSKRIP YANG DIUNGGAH TIDAK DALAM BAHASA INDONESIA, DAN TIDAK MELAMPIRKAN DOKUMEN HASIL TERJEMAHAN KE DALAM BAHASA INDONESIA OLEH PENERJEMAH TERSUMPAH",
@@ -1124,6 +1153,13 @@
     },
     {
       "id": "8c",
+      "group": "8",
+      "dokumen": "SURAT KETERANGAN OAP",
+      "alasan": "SURAT KETERANGAN OAP: TIDAK DIBUBUHI CAP BASAH/STAMPEL",
+      "catatan": ""
+    },
+    {
+      "id": "8c2",
       "group": "8",
       "dokumen": "AKTA KELAHIRAN / SURAT KETERANGAN LAHIR (OAP)",
       "alasan": "AKTA KELAHIRAN / SURAT KETERANGAN LAHIR: DOKUMEN TIDAK DIUNGGAH / TIDAK TERBACA / FILE CORRUPT / BUKAN SCAN ASLI BERWARNA (FOTOKOPI HITAM PUTIH)",

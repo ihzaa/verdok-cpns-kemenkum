@@ -221,7 +221,7 @@ test("buildHighlightOverrides and applyClientOverridesToHighlights match backend
 
   const ktpOverrides = sp.buildHighlightOverrides({
     docType: "ktp",
-    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3n" }],
+    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3o" }],
   });
   assert.ok(ktpOverrides.some((o) => o.category === "ttl" && o.severity === "TMS"), "must emit canonical category field");
 

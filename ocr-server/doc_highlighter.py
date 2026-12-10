@@ -151,10 +151,17 @@ _LAMARAN_FIELD_ROW_RES: dict[str, tuple[str, str, re.Pattern[str]]] = {
 }
 
 _JUDUL_TRANSKRIP_RE = re.compile(
-    r"\b(?:tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:[nmh][il1]l[a4][il1]?|[a4]k[a4]dem[il1][ks]|hasil\s+studi)|"
-    r"d[a4]f?t[a4]r\s+(?:[nmh][il1]l[a4][il1]?|prestasi\s+akademik)|academic\s+transcript|official\s+transcript|"
-    r"skhun|shun|skhu|shku|skhus|shus|skhum|shum|"
-    r"(?:surat\s+keterangan|sert[il1]f[il1]kat)\s+has[il1]l\s+uj[il1]an(?:\s+(?:akhir\s+)?nas[il1]onal|\s+sekolah|\s+madrasah)?)\b",
+    r"(?:"
+    r"\b(?:tr[a4][s5]?[nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:[nmh][il1]l[a4][il1]?|[a4]k[a4]dem[il1][ks]|kelulusan|r[a4]p[o0][rt]+|semester|has[il1]l\s+(?:belajar|stud[il1]))|"
+    r"d[a4]f?t[a4]r\s+(?:[nmh][il1]l[a4][il1]?|prestasi\s+akademik)|academic\s+transcript|official\s+transcript)\b|"
+    r"^\s*(?:lembar\s+)?tr[a4][s5]?[nm][s5]?k?r?[il1][pb](?:t|s[il1])?(?:\s*\([^)\n]{1,35}\))?\s*$"
+    r")",
+    re.IGNORECASE,
+)
+_SLTA_SKHU_ROW_RE = re.compile(
+    r"\b(?:skhun|shun|skhuan|shuan|skhu|shku|skhus|shus|skhum|shum|skhua|skhuambn|skhusm|skhb|shb|"
+    r"(?:surat\s+keterangan|sert[il1]f[il1]kat)\s+has[il1]l\s+uj[il1]an(?:\s+(?:akhir\s+)?nas[il1]onal|\s+sekolah|\s+madrasah|\s+kesetaraan)?)\b|"
+    r"^\s*(?:surat\s+keterangan\b|s\.?k\.?(?:\s+(?:has[il1]l|n[il1]l[a4][il1]|lulus|kelulusan|uj[il1]an|[il1]j[a4]z[a4]h|penggant[il1]|pend[il1]d[il1]kan|sekolah|akh[il1]r)\b|\s*$)|sk(?:hb|n|tb|pi)\b)",
     re.IGNORECASE,
 )
 _NON_SLTA_ROW_SKIP_RE = re.compile(
@@ -172,7 +179,7 @@ _NON_SLTA_ROW_RE = re.compile(
 )
 _SKL_RAPOR_RE = re.compile(
     r"transkrip\s+(?:nilai\s+|akademik\s+)?sementara|daftar\s+nilai\s+sementara|surat\s+keterangan\s+lulus|\bskl\b|"
-    r"ijazah\s+sementara|\brapor\b|\braport\b|buku\s+laporan\s+pendidikan",
+    r"ijazah\s+sementara|\brapor[t]?\b|\brapot\b|buku\s+laporan\s+pendidikan",
     re.IGNORECASE,
 )
 _LEGALISIR_RE = re.compile(
@@ -779,8 +786,8 @@ def build_document_highlights(
     # 3. Transkrip / Daftar Nilai SLTA
     elif doc_type == "transkrip_slta":
         all_p = sorted(page_rows.keys())
-        f_non_slta = next((f for f in f_list if f.get("tms_id") == "3m" and f.get("severity") == "TMS"), None)
-        f_skl = next((f for f in f_list if f.get("tms_id") in ("3f", "3s") and f.get("severity") in ("TMS", "WARN")), None)
+        f_non_slta = next((f for f in f_list if f.get("tms_id") == "3n" and f.get("severity") == "TMS"), None)
+        f_skl = next((f for f in f_list if f.get("tms_id") in ("3f", "3m", "3t") and f.get("severity") in ("TMS", "WARN")), None)
         f_leg = next((f for f in f_list if f.get("tms_id") == "3d" and "Legalisir" in (f.get("title") or "")), None)
         f_bw = next((f for f in f_list if f.get("tms_id") == "3d" and "Hitam-Putih" in (f.get("title") or "")), None)
 
@@ -794,13 +801,13 @@ def build_document_highlights(
                 banner_box,
                 "TMS",
                 "page_banner",
-                f"BUKAN SLTA: {non_slta_lvl} (TMS 3m)",
+                f"BUKAN SLTA: {non_slta_lvl} (TMS 3n)",
                 f_non_slta["title"],
                 exempt_cap=True,
             )
-        f_3r = next((f for f in f_list if f.get("tms_id") == "3r" and f.get("severity") in ("TMS", "WARN")), None)
-        if f_3r:
-            _add(0, [0.05, 0.93, 0.95, 0.98], f_3r["severity"], "page_banner", "CEK PENYETARAAN SLN (3r)", f_3r["title"])
+        f_3s = next((f for f in f_list if f.get("tms_id") == "3s" and f.get("severity") in ("TMS", "WARN")), None)
+        if f_3s:
+            _add(0, [0.05, 0.93, 0.95, 0.98], f_3s["severity"], "page_banner", "CEK PENYETARAAN SLN (3s)", f_3s["title"])
 
         found_title = bool(f_non_slta)
         found_non_slta_row = False
@@ -818,15 +825,21 @@ def build_document_highlights(
                         r_lvl["bbox_norm"],
                         "TMS",
                         "jenjang",
-                        f"BUKAN SLTA: {non_slta_lvl} (3m)",
+                        f"BUKAN SLTA: {non_slta_lvl} (3n)",
                         r_lvl["text"],
                         exempt_cap=True,
                     )
                     found_non_slta_row = True
             if f_skl:
-                r_bad = _find_first_row(rows, _SKL_RAPOR_RE)
+                is_skhu_3m = f_skl.get("tms_id") == "3m"
+                r_bad = _find_first_row(rows, _SLTA_SKHU_ROW_RE) if is_skhu_3m else None
                 if r_bad:
-                    _add(p_idx, r_bad["bbox_norm"], f_skl["severity"], "skl_rapor", f"TMS {f_skl['tms_id'].upper()}", r_bad["text"])
+                    bad_lbl = "BUKAN TRANSKRIP/DN (3m)"
+                else:
+                    r_bad = _find_first_row(rows, _SKL_RAPOR_RE)
+                    bad_lbl = f"TMS {f_skl['tms_id'].upper()}"
+                if r_bad:
+                    _add(p_idx, r_bad["bbox_norm"], f_skl["severity"], "skl_rapor", bad_lbl, r_bad["text"])
                     found_title = True
             if not found_title:
                 r_tit = _find_first_row(rows, _JUDUL_TRANSKRIP_RE)
@@ -877,18 +890,12 @@ def build_document_highlights(
             has_4a_any = any(f.get("tms_id") == "4a" for f in f_list)
             if f_4a_tms:
                 _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "TMS", "page_banner", "NO AKREDITASI (4a)", f_4a_tms["title"])
-            elif not ak_pages and formasi != "Cum Laude" and (
-                (chk.get("akred_inline_ms") and not has_4a_any)
-                or (chk.get("akred_inline_detected") and has_4a_any)
-            ):
-                is_ms_inline = bool(chk.get("akred_inline_ms") and not has_4a_any)
-                hl_sev = "MS" if is_ms_inline else "WARN"
-                hl_lbl = "MS Akred Inline" if is_ms_inline else "CEK Akred Inline (4a)"
-                prefer_strong = bool(chk.get("akred_inline_ms"))
+            if not ak_pages and formasi != "Cum Laude" and chk.get("akred_inline_detected") and (f_4a_tms or has_4a_any):
+                hl_sev = "TMS" if f_4a_tms else "WARN"
+                hl_lbl = "AKRED INLINE TMS (4a)" if f_4a_tms else "AKRED INLINE BUKAN SS (4a)"
                 match_fns = (
-                    (lambda t: detect_inline_accreditation_strength(t)[0], lambda t: detect_inline_accreditation(t)[0])
-                    if prefer_strong
-                    else (lambda t: detect_inline_accreditation(t)[0],)
+                    lambda t: detect_inline_accreditation_strength(t)[0],
+                    lambda t: detect_inline_accreditation(t)[0],
                 )
                 inline_marked = False
                 for match_fn in match_fns:
@@ -905,7 +912,7 @@ def build_document_highlights(
                 if not inline_marked:
                     _add(
                         tr_pages[0],
-                        [0.05, 0.93, 0.95, 0.98],
+                        [0.05, 0.87, 0.95, 0.92] if f_4a_tms else [0.05, 0.93, 0.95, 0.98],
                         hl_sev,
                         "akred_inline",
                         hl_lbl,

@@ -104,7 +104,7 @@ test("blocks auto-valid when legalisir_detected is true", () => {
 
 test("blocks auto-valid when usia is TMS (TMS usia diinput di field Transkrip)", () => {
   const inp = makeCleanInputs();
-  inp.usiaChecks = [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", detail: "", tms_id: "3n" }];
+  inp.usiaChecks = [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", detail: "", tms_id: "3o" }];
   const res = engine.evaluateTranskripAutoValid(inp);
   assert.equal(res.allow, false);
   assert.match(res.reason, /usia/i);
@@ -164,6 +164,15 @@ test("blocks auto-valid when checks.non_slta_level is detected (e.g. SMP) even i
   const res = engine.evaluateTranskripAutoValid(inp);
   assert.equal(res.allow, false);
   assert.match(res.reason, /bukan.*slta|smp/i);
+});
+
+test("blocks auto-valid when checks.skhu_detected is true even if title_ok mocked true (SKHU/SKHUN TMS 3m)", () => {
+  const inp = makeCleanInputs();
+  inp.transkripData.checks.skhu_detected = true;
+  inp.transkripData.checks.skhu_label = "SKHUN";
+  const res = engine.evaluateTranskripAutoValid(inp);
+  assert.equal(res.allow, false);
+  assert.match(res.reason, /TMS 3m/i);
 });
 
 const contentCode = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");

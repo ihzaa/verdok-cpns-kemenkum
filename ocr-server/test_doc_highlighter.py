@@ -368,7 +368,7 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         # Verify override changes green -> red cleanly
         pdf0 = _make_pdf([{"lines": ["TRANSKRIP NILAI", "Tanggal Lahir : 10 Januari 1990"]}])
         hl_ms = [{"page": 0, "bbox_norm": [0.10, 0.12, 0.65, 0.20], "severity": "MS", "category": "ttl", "label": "OK TTL", "text": "1990-01-10"}]
-        out_ovr = render_annotated_pdf(pdf0, hl_ms, overrides=[{"category": "ttl", "severity": "TMS", "label": "USIA TMS (3n)"}])
+        out_ovr = render_annotated_pdf(pdf0, hl_ms, overrides=[{"category": "ttl", "severity": "TMS", "label": "USIA TMS (3o)"}])
         rgb_ovr = _render_page_rgb(out_ovr, 0)
         h_px, w_px = rgb_ovr.shape[:2]
         roi = rgb_ovr[int(0.12 * h_px) : int(0.20 * h_px), int(0.10 * w_px) : int(0.65 * w_px)]
@@ -613,7 +613,7 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         self.assertFalse(any(h["category"] == "judul" and h["severity"] == "MS" for h in hls), hls)
         self.assertIn(1, res.get("highlight_alert_pages") or [])
 
-        # Genuine SMA SHUN must highlight green OK Judul and have NO BUKAN SLTA banner
+        # Genuine SMA SHUN has NO BUKAN SLTA jenjang banner, and under 10 Dec SOP + XLSX is TMS 3m (NOT green OK Judul)
         sma_lines = [
             "KEMENTERIAN PENDIDIKAN DAN KEBUDAYAAN",
             "SERTIFIKAT HASIL UJIAN NASIONAL",
@@ -633,10 +633,35 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         )
         self.assertTrue(res_sma["ok"])
         sma_hls = res_sma.get("highlights") or []
-        self.assertTrue(any(h["category"] == "judul" and h["severity"] == "MS" for h in sma_hls), sma_hls)
+        self.assertFalse(any(h["category"] == "judul" and h["severity"] == "MS" for h in sma_hls), sma_hls)
+        self.assertTrue(any(h["severity"] == "TMS" and "3m" in h.get("label", "").lower() for h in sma_hls), sma_hls)
         self.assertFalse(any(h["category"] == "jenjang" for h in sma_hls), sma_hls)
 
-    def test_s1_single_page_strong_inline_akred_highlights_ms_green_row_not_4a_banner(self):
+        # Genuine SMA DAFTAR NILAI & TRANSKRIP NILAI SEMESTER must highlight green OK Judul and have NO jenjang box
+        for hdr_ok in ("DAFTAR NILAI", "TRANSKRIP NILAI SEMESTER", "TRANSKRIP NILAI RAPOR"):
+            dn_lines = [
+                "KEMENTERIAN PENDIDIKAN DAN KEBUDAYAAN",
+                hdr_ok,
+                "SEKOLAH MENENGAH ATAS",
+                "TAHUN PELAJARAN 2018/2019",
+                "Nama : MAY WATI",
+                "Tempat dan Tanggal Lahir : Tangerang, 09 April 2000",
+            ]
+            dn_pdf = _make_pdf([{"lines": dn_lines, "color_stamp": True}])
+            res_dn = inspector.analyze_bytes(
+                dn_pdf,
+                "dn_sma.pdf",
+                "transkrip_slta",
+                "Umum",
+                8,
+                {"nama": "MAY WATI", "tgl_lahir": "2000-04-09", "tahun_lulus": "2019"},
+            )
+            self.assertTrue(res_dn["ok"])
+            dn_hls = res_dn.get("highlights") or []
+            self.assertTrue(any(h["category"] == "judul" and h["severity"] == "MS" for h in dn_hls), (hdr_ok, dn_hls))
+            self.assertFalse(any(h["category"] == "jenjang" for h in dn_hls), (hdr_ok, dn_hls))
+
+    def test_s1_single_page_inline_akred_highlights_red_tms_4a_row_and_banner(self):
         lines = [
             'UNIVERSITAS PEMBANGUNAN NASIONAL "VETERAN" YOGYAKARTA',
             "TRANSKRIP AKADEMIK",
@@ -658,22 +683,22 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         }
         res = inspector.analyze_bytes(pdf_bytes, "s1_inline_akred_hl.pdf", "transkrip", "Umum", 8, ref)
         self.assertTrue(res["ok"])
-        self.assertTrue(res["checks"]["akred_inline_ms"])
+        self.assertFalse(res["checks"]["akred_inline_ms"])
         self.assertTrue(res["checks"]["akred_inline_detected"])
         hls = res.get("highlights") or []
         inline_hl = next((h for h in hls if h["category"] == "akred_inline"), None)
         self.assertIsNotNone(inline_hl, hls)
         self.assertEqual(inline_hl["page"], 0)
-        self.assertEqual(inline_hl["severity"], "MS")
-        self.assertEqual(inline_hl["label"], "MS Akred Inline")
+        self.assertEqual(inline_hl["severity"], "TMS")
+        self.assertEqual(inline_hl["label"], "AKRED INLINE TMS (4a)")
         self.assertIn("TERAKREDITASI", inline_hl["text"].upper())
-        self.assertFalse(
+        self.assertTrue(
             any(h["category"] == "page_banner" and h["severity"] == "TMS" and "4a" in h["label"].lower() for h in hls),
             hls,
         )
-        self.assertNotIn(1, res.get("highlight_alert_pages") or [])
+        self.assertIn(1, res.get("highlight_alert_pages") or [])
 
-    def test_weak_pddikti_inline_clue_highlights_yellow_warn_4a(self):
+    def test_weak_pddikti_inline_1p_highlights_red_4a_and_2p_inline_highlights_warn_4a(self):
         lines = [
             "UNIVERSITAS NUSANTARA",
             "TRANSKRIP AKADEMIK",
@@ -700,9 +725,82 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         hls = res.get("highlights") or []
         inline_hl = next((h for h in hls if h["category"] == "akred_inline"), None)
         self.assertIsNotNone(inline_hl, hls)
-        self.assertEqual(inline_hl["severity"], "WARN")
-        self.assertEqual(inline_hl["label"], "CEK Akred Inline (4a)")
+        self.assertEqual(inline_hl["severity"], "TMS")
+        self.assertEqual(inline_hl["label"], "AKRED INLINE TMS (4a)")
         self.assertIn(1, res.get("highlight_alert_pages") or [])
+
+        # 2-page transcript with inline Terakreditasi & no separate SS Akreditasi -> WARN 4a highlight
+        pdf_2p = _make_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Terakreditasi B",
+                ],
+                "color_stamp": False,
+            },
+            {
+                "lines": [
+                    "45 Skripsi 6 A",
+                    "IPK : 3.55",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+        ])
+        res_2p = inspector.analyze_bytes(pdf_2p, "s1_2p_inline_hl.pdf", "transkrip", "Umum", 8, ref)
+        self.assertTrue(res_2p["ok"])
+        self.assertFalse(res_2p["checks"]["akred_inline_ms"])
+        hls_2p = res_2p.get("highlights") or []
+        hl_2p = next((h for h in hls_2p if h["category"] == "akred_inline"), None)
+        self.assertIsNotNone(hl_2p, hls_2p)
+        self.assertEqual(hl_2p["severity"], "WARN")
+        self.assertIn("4a", hl_2p["label"].lower())
+
+    def test_slta_skhu_skhun_and_surat_keterangan_highlight_red_tms_3m_without_ok_judul(self):
+        for title_line, extra_lines in (
+            ("SURAT KETERANGAN HASIL UJIAN NASIONAL", []),
+            ("SKHUN SEKOLAH MENENGAH ATAS", []),
+            ("SURAT KETERANGAN NILAI", []),
+            ("SURAT KETERANGAN HASIL UJIAN", ["No Mata Pelajaran Nilai Rapor Nilai Ujian", "1 Bahasa Indonesia 86 88"]),
+        ):
+            pdf_bytes = _make_pdf([
+                {
+                    "lines": [
+                        "KEMENTERIAN PENDIDIKAN DAN KEBUDAYAAN",
+                        title_line,
+                        "SEKOLAH MENENGAH ATAS",
+                        "Nama : BUDI SANTOSO",
+                        "Tempat dan Tanggal Lahir : Bandung, 19 Oktober 1999",
+                        *extra_lines,
+                    ],
+                    "color_stamp": True,
+                }
+            ])
+            res = inspector.analyze_bytes(
+                pdf_bytes,
+                "slta_skhu_hl.pdf",
+                "transkrip_slta",
+                "Umum",
+                8,
+                {"nama": "BUDI SANTOSO", "tgl_lahir": "1999-10-19"},
+            )
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["checks"]["title_ok"], (title_line, res["checks"]))
+            self.assertTrue(
+                any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in res["findings"]),
+                (title_line, res["findings"]),
+            )
+            hls = res.get("highlights") or []
+            self.assertFalse(any(h["category"] == "judul" and h["severity"] == "MS" for h in hls), (title_line, hls))
+            bad_hl = next((h for h in hls if h["category"] == "skl_rapor" and h["severity"] == "TMS"), None)
+            self.assertIsNotNone(bad_hl, (title_line, hls))
+            self.assertEqual(bad_hl["label"], "BUKAN TRANSKRIP/DN (3m)")
+            self.assertIn(title_line.split()[0], bad_hl["text"].upper())
+            self.assertIn(1, res.get("highlight_alert_pages") or [])
 
     def test_cumlaude_transkrip_with_inline_terakreditasi_has_no_4a_inline_highlight(self):
         lines = [

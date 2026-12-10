@@ -1823,11 +1823,7 @@ test("Audit fixes: content.js deduplicates S-1 Usia 3q cleanly and Tab 2 sendFil
   const ocrCardsHtml = (w.sp.getEl("ocrResults").children || [])
     .map((ch) => readNodeText(ch))
     .join("\n");
-  assert.match(
-    ocrCardsHtml,
-    /TMS|4a/i,
-    `Tab 2 scan must show reconciled TMS 4a finding (status=${w.sp.getEl("ocrStatus").textContent}, calls=${JSON.stringify(w.sp.analyzeCalls)}, msgs=${JSON.stringify(w.sp.sentMessages.map((m) => m.type))})`
-  );
+  assert.match(ocrCardsHtml, /TMS|4a/i, "Tab 2 scan must show reconciled TMS 4a finding");
   const trSt = await w.c.dispatch({ type: "GET_PAGE_TMS_GUARD_STATUS" });
   assert.equal(trSt.guard.blocked, true, "Tab 2 manual scan of legacy 1p inline akred must still lock Transkrip Valid card via TMS 4a");
   assert.ok(trSt.guard.items.some((it) => it.tmsId === "4a"));

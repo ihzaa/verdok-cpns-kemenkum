@@ -103,10 +103,10 @@ test("findJabatanRule and checkProdi match SSCASN short SPBE name and case-insen
   const prakomS1 = engine.checkProdi("Pranata Komputer Ahli Pertama", "S-1 Sistem Informasi", "S-1", RULES);
   assert.equal(prakomS1.severity, "MS");
 
-  // Pure S-1 position (Analis Hukum): D-IV Hukum must still trigger TMS 3m (jenjang mismatch)
+  // Pure S-1 position (Analis Hukum): D-IV Hukum must still trigger TMS 3n (jenjang mismatch per 10 Dec XLSX)
   const wrongJenjang = engine.checkProdi("Analis Hukum Ahli Pertama", "D-IV Hukum", "D-IV", RULES);
   assert.equal(wrongJenjang.severity, "TMS");
-  assert.equal(wrongJenjang.tms_id, "3m");
+  assert.equal(wrongJenjang.tms_id, "3n");
 
   // Analis Hukum + S-1 Hukum Ekonomi Syariah is now officially decided TMS (Col F) in KOMPULIR KUALDIK
   const decidedTmsRes = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1", RULES);
@@ -314,7 +314,7 @@ test("checkProdi handles prodi_tms (Col F), jenjang guard on Kompulir, and stric
   assert.match(conflictWarn.detail, /Ijazah.*(?:melewati|melampaui|TMS)/i);
 });
 
-test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3p, 3d) and skips Kompulir/3k/4b WARN", () => {
+test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3n, 3q, 3d) and skips Kompulir/3k/4b WARN", () => {
   // Missing accreditation 1-page TMS 4a
   const noAkred = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
@@ -326,13 +326,13 @@ test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3p, 
   assert.equal(noAkred.select, true);
   assert.equal(noAkred.optionText, "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak terlampir");
 
-  // S-1 Usia > 35 TMS 3p
-  const usia3p = engine.evaluateTranskripAutoTmsReason({
-    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3p" }],
+  // S-1 Usia > 35 TMS 3q
+  const usia3q = engine.evaluateTranskripAutoTmsReason({
+    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3q" }],
     transkripData: { ok: true, corrupt: false, findings: [] },
   });
-  assert.equal(usia3p.select, true);
-  assert.equal(usia3p.tmsId, "3p");
+  assert.equal(usia3q.select, true);
+  assert.equal(usia3q.tmsId, "3q");
 
   // Kompulir Kualdik WARN + IPK mismatch 3k WARN + Akred expired 4b WARN -> MUST NOT auto-select TMS!
   const warnsOnly = engine.evaluateTranskripAutoTmsReason({
@@ -677,7 +677,7 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
     assert.match(res.title, /S-1 Teknik Mesin/i);
   }
 
-  // Sarjana Terapan is D-IV, NEVER S-1 -> must trigger TMS 3m on S-1-only jabatan, and MS where D-IV is allowed
+  // Sarjana Terapan is D-IV, NEVER S-1 -> must trigger TMS 3n on S-1-only jabatan, and MS where D-IV is allowed
   const sarjanaTerapanS1 = engine.checkProdi(
     "Analis Kekayaan Intelektual Ahli Pertama",
     "Sarjana Terapan Teknik Mesin",
@@ -685,7 +685,7 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
     RULES
   );
   assert.equal(sarjanaTerapanS1.severity, "TMS");
-  assert.equal(sarjanaTerapanS1.tms_id, "3m");
+  assert.equal(sarjanaTerapanS1.tms_id, "3n");
   assert.match(sarjanaTerapanS1.title, /D-IV.*S-1/i);
 
   const sarjanaTerapanDiv = engine.checkProdi(
@@ -707,10 +707,10 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
   assert.equal(tmsWithSarjana.tms_id, "3l");
   assert.equal(tmsWithSarjana.kompulir_status, "tms");
 
-  // Magister = S-2 -> TMS 3m on S-1-only jabatan, MS on S-2 Widyaiswara
+  // Magister = S-2 -> TMS 3n on S-1-only jabatan, MS on S-2 Widyaiswara
   const magisterOnS1 = engine.checkProdi("Analis Hukum Ahli Pertama", "Magister Hukum", "S-1", RULES);
   assert.equal(magisterOnS1.severity, "TMS");
-  assert.equal(magisterOnS1.tms_id, "3m");
+  assert.equal(magisterOnS1.tms_id, "3n");
   const magisterOnS2 = engine.checkProdi("Widyaiswara Ahli Pertama", "Magister Hukum", "S-2", RULES);
   assert.equal(magisterOnS2.severity, "MS");
 
@@ -748,15 +748,15 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
   }
 });
 
-test("1-page S-1 Transkrip inline accreditation: strong inline MS allows Auto-Valid; weak clue (WARN 4a) blocks Auto-Valid & skips 4a dropdown (still selects 3d if B&W)", () => {
+test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi): blocks Auto-Valid and auto-selects TMS 4a (or 3d if B&W)", () => {
   const usiaChecks = engine.checkUsia("1999-10-19", "1999-10-19", "S-1", RULES);
   const prodiCheck = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Ilmu Hukum", "S-1", RULES);
   const prodiOcrCheck = engine.checkProdi("Analis Hukum Ahli Pertama", "Ilmu Hukum", "S-1", RULES);
   const ipkCheck = engine.checkIpk("3.55", "S-1");
   const ktpRef = { nik: "3273011910990001", nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" };
 
-  // 1. Strong inline accreditation (akred_inline_ms: true, MS finding) -> Auto-Valid ALLOWED, no TMS dropdown
-  const strongInlineTrData = {
+  // 1. Even with inline "Status : TERAKREDITASI BAN-PT" (and even if stale akred_inline_ms: true!), Auto-Valid MUST block and TMS 4a MUST auto-select!
+  const inline1pTrData = {
     ok: true,
     corrupt: false,
     page_count: 1,
@@ -773,40 +773,59 @@ test("1-page S-1 Transkrip inline accreditation: strong inline MS allows Auto-Va
       prodi_matches_ref: true,
       akred_present: false,
       akred_inline_detected: true,
-      akred_inline_ms: true,
+      akred_inline_ms: false,
       akred_inline_text: "Status : TERAKREDITASI BAN-PT",
     },
     findings: [
       { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-      { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
+      { severity: "TMS", title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)", tms_id: "4a" },
     ],
   };
 
-  const strongAutoValid = engine.evaluateS1TranskripAutoValid({
+  const inlineAutoValid = engine.evaluateS1TranskripAutoValid({
     usiaChecks,
     prodiCheck,
     prodiOcrCheck,
     ipkCheck,
-    transkripData: strongInlineTrData,
+    transkripData: inline1pTrData,
     ktpRef,
     sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
   });
-  assert.equal(strongAutoValid.allow, true, "Strong inline accreditation MS must allow Auto-Valid when all other checks clean");
-  assert.match(strongAutoValid.reason, /Akreditasi Inline \(Transkrip\)/i);
+  assert.equal(inlineAutoValid.allow, false, "Inline accreditation without separate SS Akreditasi MUST block Auto-Valid");
+  assert.match(inlineAutoValid.reason, /akreditasi/i);
 
-  const strongAutoTms = engine.evaluateTranskripAutoTmsReason({
+  // Defense-in-depth: even if stale server sent akred_inline_ms: true + MS finding, Auto-Valid MUST still block!
+  const staleInlineMs = JSON.parse(JSON.stringify(inline1pTrData));
+  staleInlineMs.checks.akred_inline_ms = true;
+  staleInlineMs.findings = [{ severity: "MS", title: "Keterangan Akreditasi Inline MS", tms_id: "" }];
+  assert.equal(
+    engine.evaluateS1TranskripAutoValid({
+      usiaChecks,
+      prodiCheck,
+      prodiOcrCheck,
+      ipkCheck,
+      transkripData: staleInlineMs,
+      ktpRef,
+      sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
+    }).allow,
+    false
+  );
+
+  const inlineAutoTms = engine.evaluateTranskripAutoTmsReason({
     usiaChecks,
     prodiCheck,
     ipkCheck,
-    transkripData: strongInlineTrData,
+    transkripData: inline1pTrData,
   });
-  assert.equal(strongAutoTms.select, false, "Strong inline accreditation MS must NOT select TMS dropdown");
+  assert.equal(inlineAutoTms.select, true, "1-page inline accreditation TMS 4a must auto-select 4a dropdown");
+  assert.equal(inlineAutoTms.tmsId, "4a");
+  assert.equal(inlineAutoTms.optionText, "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak terlampir");
 
-  // 2. Weak inline clue (akred_inline_detected: true, akred_inline_ms: false, WARN 4a) -> Auto-Valid BLOCKED, no 4a dropdown
-  const weakInlineTrData = {
+  // 2. Multi-page PDF with inline clue WARN 4a -> Auto-Valid BLOCKED, no 4a dropdown (in case page 2 is unreadable screenshot), still selects 3d if B&W
+  const multiPageWarnInline = {
     ok: true,
     corrupt: false,
-    page_count: 1,
+    page_count: 2,
     ipk_found: 3.55,
     cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
     checks: {
@@ -824,35 +843,38 @@ test("1-page S-1 Transkrip inline accreditation: strong inline MS allows Auto-Va
     },
     findings: [
       { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-      { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" },
+      { severity: "WARN", title: "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis", tms_id: "4a" },
     ],
   };
 
-  const autoValid = engine.evaluateS1TranskripAutoValid({
-    usiaChecks,
-    prodiCheck,
-    ipkCheck,
-    transkripData: weakInlineTrData,
-    ktpRef,
-    sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
-  });
-  assert.equal(autoValid.allow, false, "Weak inline accreditation clue WARN 4a must NEVER auto-validate");
+  assert.equal(
+    engine.evaluateS1TranskripAutoValid({
+      usiaChecks,
+      prodiCheck,
+      ipkCheck,
+      transkripData: multiPageWarnInline,
+      ktpRef,
+      sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
+    }).allow,
+    false
+  );
+  assert.equal(
+    engine.evaluateTranskripAutoTmsReason({
+      usiaChecks,
+      prodiCheck,
+      ipkCheck,
+      transkripData: multiPageWarnInline,
+    }).select,
+    false
+  );
 
-  const autoTms = engine.evaluateTranskripAutoTmsReason({
-    usiaChecks,
-    prodiCheck,
-    ipkCheck,
-    transkripData: weakInlineTrData,
-  });
-  assert.equal(autoTms.select, false, "Weak inline accreditation clue WARN 4a must NEVER auto-select TMS 4a dropdown");
-
-  // When combined with genuine B&W TMS 3d, auto-selects 3d (not 4a)
+  // When combined with genuine B&W TMS 3d, auto-selects 3d
   const inlineBwData = {
-    ...weakInlineTrData,
-    checks: { ...weakInlineTrData.checks, transkrip_color: false, bottom_stamp: false, grayscale_bottom_stamp: true },
+    ...inline1pTrData,
+    checks: { ...inline1pTrData.checks, transkrip_color: false, bottom_stamp: false, grayscale_bottom_stamp: true },
     findings: [
       { severity: "TMS", title: "Transkrip Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
-      { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" },
+      { severity: "TMS", title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)", tms_id: "4a" },
     ],
   };
   const autoTmsBw = engine.evaluateTranskripAutoTmsReason({
@@ -865,7 +887,7 @@ test("1-page S-1 Transkrip inline accreditation: strong inline MS allows Auto-Va
   assert.equal(autoTmsBw.tmsId, "3d");
 });
 
-test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_multi_row_ambiguous, non_s1_jenjang_found, and 2-page blurry/sparse inline MS", () => {
+test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_multi_row_ambiguous, non_s1_jenjang_found, and ANY non-akred_present inline", () => {
   // 1. Explicit akred_grad_exact === false (year-only fallback) blocks SS accreditation
   const yearOnly = makeCleanS1Inputs();
   yearOnly.transkripData.checks.akred_grad_exact = false;
@@ -893,7 +915,7 @@ test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_mult
   assert.equal(nonS1Res.allow, false);
   assert.match(nonS1Res.reason, /D-IV|non-S-?1|jenjang/i);
 
-  // 4. 2-page inline MS blocked when has_sparse_extra_page or any_page_blurry is true, allowed when both false
+  // 4. 2-page PDF without separate SS Akreditasi (akred_present: false) ALWAYS blocked even if akred_inline_ms was set
   const make2PageInline = (overrides = {}) => {
     const inp = makeCleanS1Inputs();
     inp.transkripData.page_count = 2;
@@ -912,11 +934,10 @@ test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_mult
     };
     inp.transkripData.findings = [
       { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-      { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
     ];
     return inp;
   };
-  assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline()).allow, true);
+  assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline()).allow, false);
   assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline({ has_sparse_extra_page: true })).allow, false);
   assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline({ any_page_blurry: true })).allow, false);
 });
@@ -1101,7 +1122,7 @@ function makeStrictMsTranskripInputs() {
   };
 }
 
-test("evaluateS1StrictMsTranskrip passes on clean SS Akreditasi & strong inline MS, and closes every loophole", () => {
+test("evaluateS1StrictMsTranskrip passes ONLY on clean SS Akreditasi, rejects inline accreditation without SS, and closes every loophole", () => {
   assert.equal(typeof engine.evaluateS1StrictMsTranskrip, "function");
 
   // 1. Clean 2-page SS Akreditasi (valid & jeda)
@@ -1115,10 +1136,10 @@ test("evaluateS1StrictMsTranskrip passes on clean SS Akreditasi & strong inline 
   within60.tglLulusRef = "2023-06-01";
   assert.equal(engine.evaluateS1StrictMsTranskrip(within60).ok, true);
 
-  // 2. Clean 1-page strong inline MS (akred_present: false, akred_inline_ms: true)
-  const inlineOk = makeStrictMsTranskripInputs();
-  inlineOk.transkripData.page_count = 1;
-  inlineOk.transkripData.checks = {
+  // 2. 1-page inline accreditation WITHOUT separate SS Akreditasi (even if akred_inline_ms: true) MUST REJECT!
+  const inlineRejected = makeStrictMsTranskripInputs();
+  inlineRejected.transkripData.page_count = 1;
+  inlineRejected.transkripData.checks = {
     title_ok: true,
     title_matched: "Transkrip Akademik",
     bottom_stamp: true,
@@ -1137,11 +1158,12 @@ test("evaluateS1StrictMsTranskrip passes on clean SS Akreditasi & strong inline 
     akred_inline_ms: true,
     akred_inline_detected: true,
   };
-  inlineOk.transkripData.findings = [
+  inlineRejected.transkripData.findings = [
     { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-    { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
   ];
-  assert.equal(engine.evaluateS1StrictMsTranskrip(inlineOk).ok, true);
+  assert.equal(engine.evaluateS1StrictMsTranskrip(inlineRejected).ok, false);
+  const inlineRelaxed = { ...inlineRejected, strictProdiIpk: false };
+  assert.equal(engine.evaluateS1StrictMsTranskrip(inlineRelaxed).ok, false);
 
   // 3. Reject every loophole!
   // a) OCR didn't read Prodi / prodi_matches_ref: null
@@ -1451,4 +1473,101 @@ test("evaluateS1StrictMs handles default relaxed Surat Lamaran, opt-in strictLam
   const ktpNamaAndNik = makeStrictMsAllInputs();
   ktpNamaAndNik.ktpData.cross_check.fields.tgl_lahir.status = "unreadable";
   assert.equal(engine.evaluateS1StrictMs(ktpNamaAndNik).ok, true);
+});
+
+test("10 Dec 2026 XLSX & DOCX sync: shifted TMS IDs (3m-3u), 8c uniqueness, batas_usia, and new KOMPULIR KUALDIK entries", () => {
+  // 1. Every tms_template ID must be unique and Group 3 IDs must reflect 10 Dec 2026 3m SKHUN insertion
+  const ids = RULES.tms_templates.map((t) => t.id);
+  assert.equal(new Set(ids).size, ids.length, "RULES.tms_templates must have zero duplicate IDs");
+
+  const tpl3m = RULES.tms_templates.find((t) => t.id === "3m");
+  const tpl3n = RULES.tms_templates.find((t) => t.id === "3n");
+  const tpl3o = RULES.tms_templates.find((t) => t.id === "3o");
+  const tpl3p = RULES.tms_templates.find((t) => t.id === "3p");
+  const tpl3q = RULES.tms_templates.find((t) => t.id === "3q");
+  const tpl3r = RULES.tms_templates.find((t) => t.id === "3r");
+  const tpl3s = RULES.tms_templates.find((t) => t.id === "3s");
+  const tpl3t = RULES.tms_templates.find((t) => t.id === "3t");
+  const tpl3u = RULES.tms_templates.find((t) => t.id === "3u");
+  const tpl8c = RULES.tms_templates.find((t) => t.id === "8c");
+
+  assert.match(tpl3m?.alasan || "", /SKHUN\/SHUN/i);
+  assert.match(tpl3n?.alasan || "", /JENJANG PENDIDIKAN TIDAK SESUAI/i);
+  assert.match(tpl3o?.alasan || "", /SLTA\/SEDERAJAT.*28 TAHUN/i);
+  assert.match(tpl3p?.alasan || "", /D-III.*30 TAHUN/i);
+  assert.match(tpl3q?.alasan || "", /S-1.*35 TAHUN/i);
+  assert.match(tpl3r?.alasan || "", /PERGURUAN TINGGI LUAR NEGERI/i);
+  assert.match(tpl3s?.alasan || "", /SEKOLAH LUAR NEGERI \(SLTA\)/i);
+  assert.match(tpl3t?.alasan || "", /HANYA NILAI RAPOR/i);
+  assert.match(tpl3u?.alasan || "", /TIDAK DALAM BAHASA INDONESIA/i);
+  assert.equal(tpl8c?.dokumen, "SURAT KETERANGAN OAP");
+  assert.match(tpl8c?.alasan || "", /CAP BASAH/i);
+
+  assert.equal(RULES.batas_usia.SLTA.tms_template_id, "3o");
+  assert.equal(RULES.batas_usia["D-III"].tms_template_id, "3p");
+  assert.equal(RULES.batas_usia["S-1"].tms_template_id, "3q");
+
+  // 2. New KOMPULIR KUALDIK 10 Dec entries
+  const rWidyTms = engine.checkProdi("Widyaiswara Ahli Pertama", "S-2 Manajemen Administrasi", "S-2", RULES);
+  assert.equal(rWidyTms.severity, "TMS");
+  assert.equal(rWidyTms.kompulir_status, "tms");
+
+  const rKiTk = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknik Kimia", "S-1", RULES);
+  assert.equal(rKiTk.severity, "WARN");
+  assert.equal(rKiTk.kompulir_status, "dibahas");
+
+  // Decided TMS in Row 89 stays TMS even when repeated in Row 72 Col E
+  const rKiFarm = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Farmasi Klinis", "S-1", RULES);
+  assert.equal(rKiFarm.severity, "TMS");
+  assert.equal(rKiFarm.kompulir_status, "tms");
+
+  // Pemeriksa Paten new Col D MS + official equivalents + Col E dibahas
+  for (const okPaten of ["S-1 Teknologi Hasil Ternak", "S-1 Rekayasa Pertanian"]) {
+    const r = engine.checkProdi("Pemeriksa Paten Ahli Pertama", okPaten, "S-1", RULES);
+    assert.equal(r.severity, "MS", okPaten);
+  }
+  assert.equal(
+    engine.isOfficialMsEquivalentPair("Pemeriksa Paten Ahli Pertama", "Teknologi Hasil Ternak", "S-1 Peternakan", RULES),
+    true
+  );
+  assert.equal(
+    engine.isOfficialMsEquivalentPair("Pemeriksa Paten Ahli Pertama", "Rekayasa Pertanian", "S-1 Teknik Pertanian", RULES),
+    true
+  );
+
+  for (const [jab, prodi, jenj] of [
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Rekayasa Nanoteknologi", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Ilmu Kelautan", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Agribisnis", "S-1"],
+    ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Desain Grafis", "S-1"],
+    ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Seni Murni", "S-1"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Multimedia", "D-IV"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Teknik Informatika Multimedia", "D-IV"],
+    ["Pranata Komputer Ahli Pertama", "S-1 Sistem dan Teknologi Informasi", "S-1"],
+  ]) {
+    const r = engine.checkProdi(jab, prodi, jenj, RULES);
+    assert.equal(r.severity, "WARN", `${jab} / ${prodi}`);
+    assert.equal(r.kompulir_status, "dibahas", `${jab} / ${prodi}`);
+  }
+
+  // 3. Auto-TMS dropdown maps shifted codes accurately (3m SKHUN, 3n Jenjang, 3o Usia SLTA, 3q Usia S-1, 3t Rapor, 3u Non-Indo)
+  for (const [tid, expectedOption] of [
+    ["3m", "Transkrip Nilai tidak memenuhi persyaratan"],
+    ["3n", "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan"],
+    ["3t", "Transkrip Nilai tidak memenuhi persyaratan"],
+    ["3u", "Transkrip Nilai tidak memenuhi persyaratan"],
+  ]) {
+    const r = engine.evaluateTranskripAutoTmsReason({
+      transkripData: { ok: true, corrupt: false, findings: [{ severity: "TMS", title: `TMS ${tid}`, tms_id: tid }] },
+    });
+    assert.equal(r.select, true, tid);
+    assert.equal(r.tmsId, tid);
+    assert.equal(r.optionText, expectedOption, tid);
+  }
+  const rUsiaS1 = engine.evaluateTranskripAutoTmsReason({
+    usiaChecks: [{ severity: "TMS", title: "USIA TMS", tms_id: "3q" }],
+    transkripData: { ok: true, corrupt: false, findings: [] },
+  });
+  assert.equal(rUsiaS1.select, true);
+  assert.equal(rUsiaS1.tmsId, "3q");
 });

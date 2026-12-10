@@ -628,7 +628,8 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
   await c4.getEl("btnQuickSlta").listeners.click[0]();
   assert.ok(c4.sentMessages.some((m) => m.type === "SET_DOC_VALID"), "Ilmu Hukum <-> S-1 Hukum on Analis KI must allow Auto-Valid");
 
-  // Case 5: Mode Cepat SLTA passes tahun_lulus to /analyze for SKHUN < 2024 tolerance!
+  // Case 5: Mode Cepat SLTA passes tahun_lulus to /analyze on clean Daftar Nilai (Auto-Valid),
+  // while SKHUN/SKHU (TMS 3f) blocks Auto-Valid and auto-selects TMS 3f!
   const c5 = buildSidepanelE2E({
     pageData: {
       ...basePageData,
@@ -651,18 +652,51 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
       page_count: 1,
       identity: { nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
       cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
-      checks: { title_ok: true, title_matched: "SKHUN (Lulus 2019)", bottom_stamp: true, legalisir_detected: false },
-      findings: [{ severity: "MS", title: "Judul Dokumen Sesuai (SKHUN — Toleransi Lulus < 2024)", tms_id: "" }],
+      checks: { title_ok: true, title_matched: "Daftar Nilai", bottom_stamp: true, legalisir_detected: false },
+      findings: [{ severity: "MS", title: "Judul Dokumen Sesuai (Daftar Nilai)", tms_id: "" }],
     },
     ocrLamaranResp: cleanLamaran,
   });
   await new Promise((r) => setTimeout(r, 25));
-  // Default mode is SLTA
   await c5.getEl("btnQuickSlta").listeners.click[0]();
   const sltaCall = c5.analyzeCalls.find((x) => x.doc_type === "transkrip_slta");
   assert.ok(sltaCall, "must call /analyze with transkrip_slta");
-  assert.equal(sltaCall.reference.tahun_lulus, "2019", "SLTA quick check must pass tahun_lulus for SKHUN < 2024");
-  assert.ok(c5.sentMessages.some((m) => m.type === "SET_DOC_VALID"), "clean SKHUN < 2024 must auto-toggle Valid");
+  assert.equal(sltaCall.reference.tahun_lulus, "2019", "SLTA quick check must pass tahun_lulus");
+  assert.ok(c5.sentMessages.some((m) => m.type === "SET_DOC_VALID"), "clean Daftar Nilai SLTA must auto-toggle Valid");
+
+  const c5Skhu = buildSidepanelE2E({
+    pageData: {
+      ...basePageData,
+      jabatan: "PENGADMINISTRASI PERKANTORAN",
+      prodi: "SLTA SEDERAJAT",
+      tahun_lulus: "2019",
+      tgl_ijazah_doc: "2019-05-13",
+    },
+    excelRec: {
+      ...baseExcelRec,
+      jabatan: "PENGADMINISTRASI PERKANTORAN",
+      pendidikan: "SLTA SEDERAJAT",
+      tahun_lulus: "2019",
+      tgl_ijazah: "2019-05-13",
+    },
+    ocrTranskripResp: {
+      ok: true,
+      corrupt: false,
+      doc_type: "transkrip_slta",
+      page_count: 1,
+      identity: { nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
+      cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+      checks: { title_ok: false, skhu_detected: true, skhu_label: "SKHUN", bottom_stamp: true, legalisir_detected: false },
+      findings: [{ severity: "TMS", title: "Terdeteksi 'SKHUN' — Bukan Transkrip / Daftar Nilai (TMS 3m)", tms_id: "3m" }],
+    },
+    ocrLamaranResp: cleanLamaran,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  await c5Skhu.getEl("btnQuickSlta").listeners.click[0]();
+  assert.equal(c5Skhu.sentMessages.some((m) => m.type === "SET_DOC_VALID"), false, "SKHUN must NEVER auto-toggle Valid");
+  const skhuTmsMsg = c5Skhu.sentMessages.find((m) => m.type === "SELECT_DOC_TMS_REASON" && m.docKind === "transkrip");
+  assert.ok(skhuTmsMsg, "SKHUN must auto-select TMS reason 3m");
+  assert.equal(skhuTmsMsg.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
   // Case 6: Pemeriksa Paten where SSCASN says 'S-1 TEKNOLOGI PERTANIAN' and Transkrip + Akred Prodi say 'Teknologi Hasil Pertanian'
   // (officially decided MS Col D under S-1 Teknologi Pertanian!) -> reconciles BOTH Transkrip & Akred Prodi and allows Auto-Valid!

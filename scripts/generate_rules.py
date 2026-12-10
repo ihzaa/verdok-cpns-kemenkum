@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generate rules_2026.json from official Kemenkum CPNS 2026 Excel template.
-Source: Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2 (3rd copy).xlsx (9 Dec 2026)
+Source: Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2 (4th copy).xlsx (10 Dec 2026)
 """
 
 import json
@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 BASE_DIR = Path("/home/asus/Verif CPNS 2026")
-XLSX_PATH = BASE_DIR / "Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2 (3rd copy).xlsx"
+XLSX_PATH = BASE_DIR / "Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2 (4th copy).xlsx"
 OUT_PATHS = [
     BASE_DIR / "verdok-copilot" / "data" / "rules_2026.json",
     BASE_DIR / "verdok-copilot" / "extension" / "rules_2026.json",
@@ -67,7 +67,9 @@ def read_xlsx_sheets(path: Path) -> dict[str, list[dict[str, str]]]:
 
 def parse_tms_templates(rows: list[dict[str, str]]) -> list[dict[str, str]]:
     templates = []
+    seen_ids: set[str] = set()
     current_group = ""
+    current_doc = ""
     for r in rows:
         rownum = int(r["_row"])
         if rownum < 5:
@@ -77,7 +79,9 @@ def parse_tms_templates(rows: list[dict[str, str]]) -> list[dict[str, str]]:
                 break
             current_group = r["A"].replace(".0", "")
         sub = r.get("B", "")
-        doc = r.get("C", "")
+        if r.get("C"):
+            current_doc = r["C"]
+        doc = r.get("C") or current_doc
         reason = r.get("D", "")
         note = r.get("E", "")
         if not reason:
@@ -85,11 +89,19 @@ def parse_tms_templates(rows: list[dict[str, str]]) -> list[dict[str, str]]:
         # Skip row 5-7 informational age checks (actual TMS reasons for age are in group 3)
         if rownum in (5, 6, 7):
             continue
-        # Keep Excel ID (e.g. 2m) unique while filing TRANSKRIP row under group 3 chip
+        # Keep Excel ID (e.g. 2m) unique while filing TRANSKRIP row under group 3 chip;
+        # disambiguate duplicate Excel letters (e.g. 10 Dec 8c cap basah vs 8c Akta) cleanly.
+        base_id = f"{current_group}{sub}"
+        tid = base_id
+        suffix = 2
+        while tid in seen_ids:
+            tid = f"{base_id}{suffix}"
+            suffix += 1
+        seen_ids.add(tid)
         chip_group = "3" if (current_group == "2" and "TRANSKRIP" in doc.upper()) else current_group
         templates.append(
             {
-                "id": f"{current_group}{sub}",
+                "id": tid,
                 "group": chip_group,
                 "dokumen": doc,
                 "alasan": reason,
@@ -255,7 +267,7 @@ def main():
                 "max_tahun": 28,
                 "min_tgl_lahir": "1998-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3n",
+                "tms_template_id": "3o",
             },
             "D-III": {
                 "label": "Diploma III (D-III)",
@@ -263,7 +275,7 @@ def main():
                 "max_tahun": 30,
                 "min_tgl_lahir": "1996-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3o",
+                "tms_template_id": "3p",
             },
             "D-IV": {
                 "label": "Diploma IV (D-IV)",
@@ -271,7 +283,7 @@ def main():
                 "max_tahun": 35,
                 "min_tgl_lahir": "1991-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3p",
+                "tms_template_id": "3q",
             },
             "S-1": {
                 "label": "Strata 1 (S-1)",
@@ -279,7 +291,7 @@ def main():
                 "max_tahun": 35,
                 "min_tgl_lahir": "1991-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3p",
+                "tms_template_id": "3q",
             },
             "S-2": {
                 "label": "Strata 2 (S-2)",
@@ -287,14 +299,14 @@ def main():
                 "max_tahun": 35,
                 "min_tgl_lahir": "1991-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3p",
+                "tms_template_id": "3q",
             },
         },
         "formasi_checklist": {
             "Umum": [
                 "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
                 "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-                "Transkrip / Daftar Nilai Asli Berwarna (SLTA: toleransi SKHUN/SKHU MS & kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi toleransi salah satu & jeda akreditasi dari BAN-PT/LAM-PT/PDDIKTI)",
+                "Transkrip / Daftar Nilai Asli Berwarna (SLTA: wajib Transkrip Nilai / Daftar Nilai / Transkrip Nilai Rapor / Semester — SKHU/SKHUN TMS 3m & buku rapor TMS 3t; toleransi kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi wajib lampir SS/sertifikat berlaku/jeda dari BAN-PT/LAM-PT/PDDIKTI)",
             ],
             "Cum Laude": [
                 "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
@@ -305,14 +317,14 @@ def main():
             "Disabilitas": [
                 "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
                 "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-                "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; toleransi tanpa cap basah 6 PT, akreditasi salah satu & jeda akreditasi; SLTA toleransi SKHUN/SKHU MS)",
+                "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; wajib SS/sertifikat Akreditasi berlaku/jeda, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3m)",
                 "Surat Keterangan Dokter RS/Faskes Pemerintah (termasuk Puskesmas) atau RS TNI-Polri (Disabilitas Fisik UU 8/2016, mandiri tanpa alat bantu/orang lain)",
                 "Link Video YouTube di Biodata Diri Profil SSCASN (publik/bisa dibuka, bukan GDrive, tunjukkan kondisi fisik & aktivitas)",
             ],
             "OAP": [
                 "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
                 "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-                "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; toleransi tanpa cap basah 6 PT, akreditasi salah satu & jeda akreditasi; SLTA toleransi SKHUN/SKHU MS)",
+                "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; wajib SS/sertifikat Akreditasi berlaku/jeda, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3m)",
                 "Surat Keterangan OAP (Lurah/Kades/Kepala Kampung/Kepala Suku/Ketua MRP) + Akta Kelahiran/Suket Lahir Disdukcapil (1 PDF, nama pelamar & ortu konsisten)",
             ],
         },

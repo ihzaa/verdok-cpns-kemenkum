@@ -20,7 +20,7 @@ const engine = loadRulesEngine();
 
 // --- 1. Rules Engine: Transkrip Auto-TMS Reason ---
 
-test("evaluateTranskripAutoTmsReason maps SKL (3f), Rapor (3s), and non-Indonesian SLTA (3t) to 'Transkrip Nilai tidak memenuhi persyaratan'", () => {
+test("evaluateTranskripAutoTmsReason maps SKL (3f), SKHUN (3m), Rapor (3t), and non-Indonesian SLTA (3u) to 'Transkrip Nilai tidak memenuhi persyaratan'", () => {
   const skl = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
@@ -39,23 +39,39 @@ test("evaluateTranskripAutoTmsReason maps SKL (3f), Rapor (3s), and non-Indonesi
     transkripData: {
       ok: true,
       corrupt: false,
-      findings: [{ severity: "TMS", title: "Terdeteksi Rapor", tms_id: "3s" }],
+      findings: [{ severity: "TMS", title: "Terdeteksi Rapor", tms_id: "3t" }],
     },
   });
   assert.equal(rapor.select, true);
-  assert.equal(rapor.tmsId, "3s");
+  assert.equal(rapor.tmsId, "3t");
   assert.equal(rapor.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
   const foreignLang = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
       corrupt: false,
-      findings: [{ severity: "TMS", title: "Daftar Nilai SLTA bukan Bahasa Indonesia", tms_id: "3t" }],
+      findings: [{ severity: "TMS", title: "Daftar Nilai SLTA bukan Bahasa Indonesia", tms_id: "3u" }],
     },
   });
   assert.equal(foreignLang.select, true);
-  assert.equal(foreignLang.tmsId, "3t");
+  assert.equal(foreignLang.tmsId, "3u");
   assert.equal(foreignLang.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
+
+  const skhu = engine.evaluateTranskripAutoTmsReason({
+    transkripData: {
+      ok: true,
+      corrupt: false,
+      checks: { title_ok: false, skhu_detected: true, skhu_label: "SKHUN", bottom_stamp: false, grayscale_bottom_stamp: true },
+      findings: [
+        { severity: "TMS", title: "Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
+        { severity: "TMS", title: "Terdeteksi 'SKHUN' — Bukan Transkrip / Daftar Nilai (TMS 3m)", tms_id: "3m" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+      ],
+    },
+  });
+  assert.equal(skhu.select, true);
+  assert.equal(skhu.tmsId, "3m");
+  assert.equal(skhu.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 });
 
 test("evaluateTranskripAutoTmsReason maps B&W/fotokopi (3d) to 'Dokumen tidak asli atau fotocopian'", () => {
@@ -90,20 +106,20 @@ test("evaluateTranskripAutoTmsReason maps IPK < 2.75 (3j) and Prodi/Jenjang mism
   assert.equal(prodiRes.optionText, "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan");
 });
 
-test("evaluateTranskripAutoTmsReason maps clear Usia TMS (3n/3o/3p) when no DOB-mismatch WARN exists", () => {
+test("evaluateTranskripAutoTmsReason maps clear Usia TMS (3o/3p/3q) when no DOB-mismatch WARN exists", () => {
   const clearUsia = engine.evaluateTranskripAutoTmsReason({
-    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3n" }],
+    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3o" }],
     transkripData: { ok: true, corrupt: false, findings: [] },
   });
   assert.equal(clearUsia.select, true);
-  assert.equal(clearUsia.tmsId, "3n");
+  assert.equal(clearUsia.tmsId, "3o");
   assert.equal(clearUsia.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
   // When KTP DOB vs Ijazah DOB conflict exists, do NOT auto-select usia TMS
   const conflictUsia = engine.evaluateTranskripAutoTmsReason({
     usiaChecks: [
       { severity: "WARN", title: "PERBEDAAN Tgl Lahir KTP vs Ijazah!", tms_id: "" },
-      { severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3n" },
+      { severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3o" },
     ],
     transkripData: { ok: true, corrupt: false, findings: [] },
   });

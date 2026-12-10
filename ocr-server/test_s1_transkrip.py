@@ -1245,9 +1245,9 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         )
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3f" for f in findings_skl))
 
-    def test_single_page_transkrip_with_inline_banpt_status_emits_ms_and_green_highlight(self):
-        # Strong inline accreditation statements on 1-page transcript satisfy MS (akred_inline_ms=True)
-        # and highlight in green ("MS Akred Inline") with no 4a WARN/TMS.
+    def test_single_page_transkrip_with_inline_banpt_status_emits_tms_4a_and_red_highlight(self):
+        # Inline accreditation statements printed on 1-page transcript WITHOUT separate SS Akreditasi
+        # are TMS 4a (never MS!) and highlight in red ("AKRED INLINE TMS (4a)" + "NO AKREDITASI (4a)").
         pdf_bytes = _make_digital_pdf([
             {
                 "lines": [
@@ -1284,19 +1284,18 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertFalse(res["checks"]["akred_prodi_ok"])
         self.assertFalse(res["checks"]["akred_source_ok"])
         self.assertTrue(res["checks"]["akred_inline_detected"])
-        self.assertTrue(res["checks"]["akred_inline_ms"])
+        self.assertFalse(res["checks"]["akred_inline_ms"])
         self.assertIn("TERAKREDITASI", res["checks"]["akred_inline_text"].upper())
         self.assertTrue(
             any(
-                f["severity"] == "MS"
-                and f.get("tms_id", "") == ""
-                and "Akreditasi Inline" in f["title"]
+                f["severity"] == "TMS"
+                and f.get("tms_id") == "4a"
                 for f in res["findings"]
             ),
             res["findings"],
         )
         self.assertFalse(
-            any(f.get("tms_id") == "4a" for f in res["findings"]),
+            any(f["severity"] == "MS" and "Akreditasi" in f["title"] for f in res["findings"]),
             res["findings"],
         )
         self.assertFalse(
@@ -1308,9 +1307,9 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertFalse(hl_cats & {"akred_source", "akred_pt", "akred_scope", "akred_validity"}, hls)
         inline_hl = next((h for h in hls if h["category"] == "akred_inline"), None)
         self.assertIsNotNone(inline_hl, hls)
-        self.assertEqual(inline_hl["severity"], "MS")
-        self.assertEqual(inline_hl["label"], "MS Akred Inline")
-        self.assertFalse(
+        self.assertEqual(inline_hl["severity"], "TMS")
+        self.assertEqual(inline_hl["label"], "AKRED INLINE TMS (4a)")
+        self.assertTrue(
             any(h["category"] == "page_banner" and h["severity"] == "TMS" and "4a" in h["label"].lower() for h in hls),
             hls,
         )
@@ -1357,8 +1356,8 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             is_strong, is_any, strong_snip = detect_inline_accreditation_strength(negative)
             self.assertEqual((is_strong, is_any, strong_snip), (False, False, ""))
 
-    def test_single_page_inline_akred_with_bw_still_flags_tms_3d_and_ms_inline(self):
-        # 1-page grayscale transcript with strong inline "Terakreditasi B" -> MS inline (no 4a WARN/TMS) + TMS 3d!
+    def test_single_page_inline_akred_with_bw_flags_both_tms_3d_and_tms_4a(self):
+        # 1-page grayscale transcript with inline "Terakreditasi B" -> TMS 4a AND TMS 3d (no MS Akreditasi!).
         pdf_bytes = _make_digital_pdf([
             {
                 "lines": [
@@ -1377,12 +1376,12 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         res = analyze_bytes(pdf_bytes, "inline_akred_bw.pdf", "transkrip", "Umum", 8, self.ref)
         self.assertTrue(res["ok"])
         self.assertTrue(res["checks"]["akred_inline_detected"])
-        self.assertTrue(res["checks"]["akred_inline_ms"])
-        self.assertTrue(
-            any(f["severity"] == "MS" and "Akreditasi Inline" in f["title"] for f in res["findings"]),
+        self.assertFalse(res["checks"]["akred_inline_ms"])
+        self.assertFalse(
+            any(f["severity"] == "MS" and "Akreditasi" in f["title"] for f in res["findings"]),
             res["findings"],
         )
-        self.assertFalse(any(f.get("tms_id") == "4a" for f in res["findings"]), res["findings"])
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3d" for f in res["findings"]), res["findings"])
 
     def test_single_page_course_mentioning_akreditasi_still_flags_tms_4a(self):
@@ -1408,7 +1407,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertFalse(res["checks"]["akred_inline_ms"])
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
 
-    def test_multipage_transkrip_with_inline_akred_and_no_cert_emits_ms_when_clean(self):
+    def test_multipage_transkrip_with_inline_akred_and_no_cert_emits_warn_4a_never_ms(self):
         pdf_bytes = _make_digital_pdf([
             {
                 "lines": [
@@ -1436,14 +1435,14 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["checks"]["akreditasi_pages"], [])
         self.assertTrue(res["checks"]["akred_inline_detected"])
-        self.assertTrue(res["checks"]["akred_inline_ms"])
+        self.assertFalse(res["checks"]["akred_inline_ms"])
         self.assertFalse(res["checks"]["has_sparse_extra_page"])
         self.assertFalse(res["checks"]["any_page_blurry"])
-        self.assertTrue(
-            any(f["severity"] == "MS" and "Akreditasi Inline" in f["title"] for f in res["findings"]),
+        self.assertFalse(
+            any(f["severity"] == "MS" and "Akreditasi" in f["title"] for f in res["findings"]),
             res["findings"],
         )
-        self.assertFalse(any(f.get("tms_id") == "4a" for f in res["findings"]), res["findings"])
+        self.assertTrue(any(f["severity"] == "WARN" and f.get("tms_id") == "4a" for f in res["findings"]), res["findings"])
 
     def test_inline_akred_negation_and_weak_pddikti_clue(self):
         for negated in (
@@ -1501,7 +1500,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             res_neg["findings"],
         )
 
-        # Weak PDDIKTI clue without accreditation/SK/grade phrase -> (False, True, ...) -> WARN 4a (not MS, not TMS 4a)
+        # 1-page PDF with PDDIKTI clue without standalone accreditation proof -> STILL TMS 4a (never MS, never WARN on 1p)!
         is_strong, is_any, snip = detect_inline_accreditation_strength(
             "TRANSKRIP AKADEMIK\nCek keaslian ijazah di laman PDDIKTI\nIPK : 3.52"
         )
@@ -1527,10 +1526,6 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(res_weak["checks"]["akred_inline_detected"])
         self.assertFalse(res_weak["checks"]["akred_inline_ms"])
         self.assertTrue(
-            any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in res_weak["findings"]),
-            res_weak["findings"],
-        )
-        self.assertFalse(
             any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res_weak["findings"]),
             res_weak["findings"],
         )
@@ -1540,7 +1535,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         )
 
     def test_multipage_inline_akred_with_sparse_or_blurry_page2_downgrades_to_warn(self):
-        # 2-page PDF with strong inline "Terakreditasi B" on Page 1 and nearly empty Page 2 ("...")
+        # 2-page PDF with inline "Terakreditasi B" on Page 1 and nearly empty Page 2 ("...")
         pdf_sparse = _make_digital_pdf([
             {
                 "lines": [
@@ -1560,7 +1555,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             },
         ])
         res_sp = analyze_bytes(pdf_sparse, "inline_sparse_p2.pdf", "transkrip", "Umum", 8, self.ref)
-        self.assertTrue(res_sp["checks"]["akred_inline_ms"])
+        self.assertFalse(res_sp["checks"]["akred_inline_ms"])
         self.assertTrue(res_sp["checks"]["akred_inline_detected"])
         self.assertTrue(res_sp["checks"]["has_sparse_extra_page"])
         self.assertTrue(
@@ -1568,7 +1563,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             res_sp["findings"],
         )
         self.assertFalse(
-            any(f["severity"] == "MS" and "Akreditasi Inline" in f["title"] for f in res_sp["findings"]),
+            any(f["severity"] == "MS" and "Akreditasi" in f["title"] for f in res_sp["findings"]),
             res_sp["findings"],
         )
 
@@ -1983,7 +1978,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         res_div = analyze_bytes(pdf_div, "div_transkrip.pdf", "transkrip", "Umum", 8, self.ref)
         self.assertEqual(res_div["checks"]["non_s1_jenjang_found"], "D-IV")
         self.assertTrue(
-            any(f["severity"] == "WARN" and f["tms_id"] == "3m" for f in res_div["findings"]),
+            any(f["severity"] == "WARN" and f["tms_id"] == "3n" for f in res_div["findings"]),
             res_div["findings"],
         )
 
@@ -2004,7 +1999,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         ])
         res_s1 = analyze_bytes(pdf_s1, "s1_transkrip.pdf", "transkrip", "Umum", 8, self.ref)
         self.assertEqual(res_s1["checks"]["non_s1_jenjang_found"], "")
-        self.assertFalse(any(f.get("tms_id") == "3m" for f in res_s1["findings"]), res_s1["findings"])
+        self.assertFalse(any(f.get("tms_id") == "3n" for f in res_s1["findings"]), res_s1["findings"])
 
     def test_classify_transkrip_pages_ignores_inline_accreditation_notes_and_keeps_valid_proofs(self):
         # 1. Inline BAN-PT note on transcript whose title was missed by OCR (only MATAKULIAH SKS NILAI table)

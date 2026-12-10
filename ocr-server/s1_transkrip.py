@@ -135,6 +135,39 @@ _AKRED_STANDALONE_DOC_RE = re.compile(
     r"(?:profil\s+(?:perguruan\s+tinggi|program\s+studi)|riwayat\s+akreditasi|data\s+akreditasi)[\s\S]{0,400}(?:pddikti|pangkalan\s+data\s+pendidikan\s+tinggi)",
     re.IGNORECASE,
 )
+# Inline accreditation clues printed directly inside a transcript page (e.g. "Terakreditasi B", "Akreditas BANPT").
+# Per 10 Dec 2026 field policy update, these are NOT absolute TMS 4a and must be manually reviewed (WARN 4a).
+_INLINE_AKRED_STRONG_RE = re.compile(
+    r"\bter[\s\-]*akred[il1]tas[il1]?\b|"
+    r"\baccredited\b|"
+    r"\baccreditation\s*(?:status|grade|rank|by|:)|"
+    r"\bban[\s\-]*pt\b|badan\s+akred[il1]tas[il1]\s+nasional|"
+    r"\blam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b|"
+    r"lembaga\s+akred[il1]tas[il1]\s+mandiri|"
+    r"\bpddikti\b|pangkalan\s+data\s+pendidikan\s+tinggi|bianglala|"
+    r"\bakred[il1]tas[il1]?\s+(?:institusi|perguruan\s+tinggi|program\s+studi|prodi|ban[\s\-]*pt|lam[\s\-]*\w+)\b|"
+    r"\b(?:status|peringkat|sk|no\.?|nomor|keputusan|sertifikat|surat\s+keterangan)\s+akred[il1]tas[il1]?\b|"
+    r"\bakred[il1]tas[il1]?\s*[:=\-–—]\s*(?:[\"'“”‘’]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])\b|\d|sk\b|ban|lam)",
+    re.IGNORECASE,
+)
+_INLINE_AKRED_GRADE_LINE_RE = re.compile(
+    r"\bakred[il1]tas[il1]?\s+[\"'“”‘’]?(?:unggul|baik(?:\s+sekali)?|[abc])[\"'“”‘’]?\b",
+    re.IGNORECASE,
+)
+_INLINE_COURSE_ROW_PREFIX_RE = re.compile(r"^\s*\d{1,3}\s*[.)]?\s+")
+
+
+def detect_inline_accreditation(text: str) -> tuple[bool, str]:
+    """Detect inline accreditation statements printed inside a transcript page without matching course rows."""
+    for raw_line in (text or "").splitlines():
+        line = re.sub(r"\s+", " ", raw_line).strip()
+        if not line:
+            continue
+        if _INLINE_AKRED_STRONG_RE.search(line):
+            return True, line[:120]
+        if not _INLINE_COURSE_ROW_PREFIX_RE.match(line) and _INLINE_AKRED_GRADE_LINE_RE.search(line):
+            return True, line[:120]
+    return False, ""
 _TRANSKRIP_PAGE_STRONG_RE = re.compile(
     r"tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+(?:[nmh][il1]l[a4][il1]?|[a4]k[a4]dem[il1][ks]|hasil\s+studi)|"
     r"d[a4]f?t[a4]r\s+(?:[nmh][il1]l[a4][il1]?|prestasi\s+akademik)|academic\s+transcript|official\s+transcript|"
@@ -1616,6 +1649,10 @@ def evaluate_s1_transkrip_document(
         ref_pt=ref_pt,
     )
 
+    akred_inline_detected, akred_inline_text = (
+        (False, "") if transkrip_missing else detect_inline_accreditation(tr_text)
+    )
+
     if formasi == "Cum Laude" and not transkrip_missing:
         has_cumlaude = bool(re.search(r"dengan\s+pujian|cum\s*laude", tr_lower))
         findings.append({
@@ -1630,33 +1667,29 @@ def evaluate_s1_transkrip_document(
         ak_warn_4c = "" if transkrip_missing else "4c"
         ak_warn_4d = "" if transkrip_missing else "4d"
         if not akred_info["has_akred_doc"]:
-            tr_has_inline_akred = bool(_AKRED_PAGE_STRONG_RE.search(tr_text))
-            if page_count <= 1:
-                detail_4a = (
-                    "Hanya 1 halaman Transkrip. Keterangan status/SK akreditasi yang tercetak di dalam halaman Transkrip "
-                    "tidak menggantikan bukti akreditasi terpisah berupa tangkapan layar Bianglala BAN-PT/PDDIKTI atau "
-                    "sertifikat/surat akreditasi resmi (TMS 4a)."
-                    if tr_has_inline_akred
-                    else "Untuk jenjang PT Formasi Umum, Dokumen Akreditasi PT & Prodi WAJIB digabung dalam 1 PDF bersama Transkrip Nilai (TMS 4a)."
-                )
+            if akred_inline_detected:
+                snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)",
+                    "detail": (
+                        f"Terbaca keterangan akreditasi inline pada halaman Transkrip{snippet_note} "
+                        f"(PDF {page_count} hal). Bukan mutlak TMS 4a — cek manual kesesuaian akreditasi/SK pada tahun kelulusan."
+                    ),
+                    "tms_id": ak_warn_4a,
+                })
+            elif page_count <= 1:
                 findings.append({
                     "severity": "TMS",
                     "title": "Bukti Akreditasi PT & Prodi Tidak Terlampir (Hanya 1 Halaman Transkrip)",
-                    "detail": detail_4a,
+                    "detail": "Untuk jenjang PT Formasi Umum, Dokumen Akreditasi PT & Prodi WAJIB digabung dalam 1 PDF bersama Transkrip Nilai (TMS 4a).",
                     "tms_id": "4a",
                 })
             else:
-                detail_4a_multi = (
-                    f"PDF berisi {page_count} halaman, tetapi dokumen/tangkapan layar akreditasi resmi tidak terdeteksi "
-                    "(keterangan akreditasi yang tercetak di dalam halaman Transkrip tidak menggantikan tangkapan layar "
-                    "Bianglala BAN-PT/PDDIKTI atau sertifikat/surat akreditasi). Cek visual seluruh halaman (TMS 4a jika tidak ada)."
-                    if tr_has_inline_akred
-                    else f"PDF berisi {page_count} halaman, tetapi bukti akreditasi BAN-PT/LAM-PT/Bianglala tidak terbaca OCR. Cek visual seluruh halaman (TMS 4a jika tidak ada)."
-                )
                 findings.append({
                     "severity": "WARN",
                     "title": "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis",
-                    "detail": detail_4a_multi,
+                    "detail": f"PDF berisi {page_count} halaman, tetapi bukti akreditasi BAN-PT/LAM-PT/Bianglala tidak terbaca OCR. Cek visual seluruh halaman (TMS 4a jika tidak ada).",
                     "tms_id": ak_warn_4a,
                 })
         else:
@@ -1828,6 +1861,8 @@ def evaluate_s1_transkrip_document(
         "grad_date_found": grad_date_found,
         "is_ptln": ptln_info["is_ptln"],
         "akred_present": akred_info["has_akred_doc"],
+        "akred_inline_detected": akred_inline_detected,
+        "akred_inline_text": akred_inline_text,
         "akred_pt_ok": akred_info["has_pt"],
         "akred_prodi_ok": akred_info["has_prodi"],
         "akred_any_ok": bool(akred_info["has_pt"] or akred_info["has_prodi"]),

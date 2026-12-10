@@ -12,6 +12,7 @@ from inspector import analyze_bytes
 from s1_transkrip import (
     analyze_accreditation,
     classify_transkrip_pages,
+    detect_inline_accreditation,
     detect_ptln_indication,
     extract_graduation_date_from_transkrip,
     extract_ipk_enhanced,
@@ -1240,9 +1241,10 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         )
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3f" for f in findings_skl))
 
-    def test_single_page_transkrip_with_inline_banpt_status_still_flags_tms_4a(self):
-        # Exact regression from real UPN "Veteran" Yogyakarta 1-page Transkrip Akademik:
-        # Transcript header mentions BAN-PT SK status, but NO separate screenshot/certificate is attached.
+    def test_single_page_transkrip_with_inline_banpt_status_flags_warn_4a_not_tms(self):
+        # Real UPN "Veteran" Yogyakarta 1-page Transkrip Akademik with inline BAN-PT status:
+        # Policy update (10 Dec 2026): inline accreditation notes inside transcript are NOT absolute TMS 4a,
+        # must emit WARN 4a (manual check) and keep akred_present=False (no false MS / Auto-Valid).
         pdf_bytes = _make_digital_pdf([
             {
                 "lines": [
@@ -1278,7 +1280,13 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertFalse(res["checks"]["akred_present"])
         self.assertFalse(res["checks"]["akred_prodi_ok"])
         self.assertFalse(res["checks"]["akred_source_ok"])
+        self.assertTrue(res["checks"]["akred_inline_detected"])
+        self.assertIn("TERAKREDITASI", res["checks"]["akred_inline_text"].upper())
         self.assertTrue(
+            any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in res["findings"]),
+            res["findings"],
+        )
+        self.assertFalse(
             any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]),
             res["findings"],
         )
@@ -1292,10 +1300,115 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         )
         hl_cats = {h["category"] for h in res.get("highlights") or []}
         self.assertFalse(hl_cats & {"akred_source", "akred_pt", "akred_scope", "akred_validity"}, res.get("highlights"))
-        self.assertTrue(
+        self.assertFalse(
             any(h["category"] == "page_banner" and h["severity"] == "TMS" and "4a" in h["label"].lower() for h in res.get("highlights") or []),
             res.get("highlights"),
         )
+
+    def test_detect_inline_accreditation_variants_and_course_row_guard(self):
+        for positive in (
+            "Terakreditasi",
+            "Status : Terakreditasi B",
+            "Akreditas Banpt",
+            "Akreditasi BAN-PT No. 123/2020",
+            "Terakredltasi Unggul",
+            "Akreditasi Prodi : Baik Sekali",
+            "Akreditasi : A",
+            "Akreditasi B",
+            "SK LAM-PTKes No. 0123",
+            "Accredited A by BAN-PT",
+        ):
+            ok, snippet = detect_inline_accreditation(f"TRANSKRIP NILAI\n{positive}\nIPK : 3.50")
+            self.assertTrue(ok, f"Expected inline accreditation match for: {positive!r}")
+            self.assertTrue(snippet, f"Expected non-empty snippet for: {positive!r}")
+
+        for negative in (
+            "TRANSKRIP NILAI\nNama : BUDI SANTOSO\nProgram Studi : Ilmu Hukum\nIPK : 3.50",
+            "TRANSKRIP NILAI\n12 Manajemen Akreditasi Rumah Sakit 2 A\nIPK : 3.50",
+            "TRANSKRIP NILAI\n24. Akreditasi Puskesmas dan Klinik 2 B\nIPK : 3.50",
+            "TRANSKRIP NILAI\n31 Sistem Penjaminan Mutu dan Akreditasi 3 A\nIPK : 3.50",
+        ):
+            ok, snippet = detect_inline_accreditation(negative)
+            self.assertFalse(ok, f"Unexpected inline accreditation match ({snippet!r}) for: {negative!r}")
+
+    def test_single_page_inline_akred_with_bw_still_flags_tms_3d_and_warn_4a(self):
+        # Review Focus #1: 1-page grayscale transcript with inline "Terakreditasi B" -> WARN 4a (not TMS 4a) + TMS 3d!
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Terakreditasi B",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                    "IPK : 3.50",
+                ],
+                "color_stamp": False,
+            }
+        ])
+        res = analyze_bytes(pdf_bytes, "inline_akred_bw.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["checks"]["akred_inline_detected"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+        self.assertFalse(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3d" for f in res["findings"]), res["findings"])
+
+    def test_single_page_course_mentioning_akreditasi_still_flags_tms_4a(self):
+        # Review Focus #3: course row mentioning "Akreditasi Rumah Sakit" must NOT suppress TMS 4a!
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "NO MATAKULIAH SKS NILAI",
+                    "12 Manajemen Akreditasi Rumah Sakit 2 A",
+                    "IPK : 3.50",
+                ],
+                "color_stamp": True,
+            }
+        ])
+        res = analyze_bytes(pdf_bytes, "course_akred_1p.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["checks"]["akred_inline_detected"])
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+
+    def test_multipage_transkrip_with_inline_akred_and_no_cert_flags_warn_4a_inline(self):
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Status : Terakreditasi B",
+                    "Mata Kuliah : Hukum Pidana SKS 4 Nilai A",
+                ],
+                "color_stamp": False,
+            },
+            {
+                "lines": [
+                    "45 Skripsi 6 A",
+                    "Total SKS : 144",
+                    "IPK : 3.55",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+        ])
+        res = analyze_bytes(pdf_bytes, "inline_akred_2p.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["checks"]["akreditasi_pages"], [])
+        self.assertTrue(res["checks"]["akred_inline_detected"])
+        warn_4a = [f for f in res["findings"] if f["severity"] == "WARN" and f["tms_id"] == "4a"]
+        self.assertTrue(warn_4a, res["findings"])
+        self.assertIn("bukan mutlak tms", warn_4a[0]["title"].lower() + " " + warn_4a[0]["detail"].lower())
+        self.assertFalse(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
 
     def test_classify_transkrip_pages_ignores_inline_accreditation_notes_and_keeps_valid_proofs(self):
         # 1. Inline BAN-PT note on transcript whose title was missed by OCR (only MATAKULIAH SKS NILAI table)

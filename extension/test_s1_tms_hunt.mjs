@@ -2412,6 +2412,8 @@ test("MS-only Stage 4 HIT on 1-page Transkrip with strong inline accreditation (
   for (const variant of [
     { label: "explicit akred_inline_ms: true", checks: { akred_inline_ms: true }, findings: [{ severity: "MS", title: "Akreditasi Inline MS", tms_id: "" }] },
     { label: "pre-restart absent akred_inline_ms", checks: { akred_inline_ms: undefined, akred_inline_text: "Terakreditasi Unggul BAN-PT" }, findings: [{ severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" }] },
+    { label: "pre-restart wrapped Status Akreditasi", checks: { akred_inline_ms: undefined, akred_inline_text: "Status Akreditasi :\nTerakreditasi B" }, findings: [{ severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" }] },
+    { label: "pre-restart wrapped Akreditasi Prodi Unggul", checks: { akred_inline_ms: undefined, akred_inline_text: "Akreditasi Program Studi :\nUnggul" }, findings: [{ severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" }] },
   ]) {
     const nik = "3273011910991301";
     const h = buildSidepanelHuntHarness({
@@ -2461,6 +2463,65 @@ test("MS-only Stage 4 HIT on 1-page Transkrip with strong inline accreditation (
     assert.equal(h.sentMessages.filter((m) => m.type === "SET_SURAT_LAMARAN_VALID").length, 1, `${variant.label}: SET_SURAT_LAMARAN_VALID`);
     assert.equal(h.soundEvents.length, 1);
     assert.equal(h.soundEvents[0].kind, "ms_found");
+  }
+});
+
+test("MS-only Stage 3 skip on pre-restart fallback (akred_inline_ms: undefined) with empty/in-progress/course-row inline text", async () => {
+  const bogusInlineTexts = [
+    "Akreditasi Program Studi : Dalam Proses",
+    "Status Akreditasi :",
+    "Akreditasi Program Studi :",
+    "Status Akreditasi :\nIPK : 3.50",
+    "Status Akreditasi :\n1. Hukum Pidana 4 A",
+    "Accreditation : Pending",
+    "12 Sistem Akreditasi Perguruan Tinggi 2 A",
+    "12 Manajemen Akreditasi Rumah Sakit 2 A",
+  ];
+  for (const inlineText of bogusInlineTexts) {
+    let nik = "3273011910991399";
+    const h = buildSidepanelHuntHarness({
+      initialStorage: { autoMode: "s1", s1TmsHuntEnabled: false, s1MsHuntEnabled: true, autoHighlightDocs: true },
+      onMessage: async (msg) => {
+        if (msg.type === "GET_SSCASN_PAGE_STATE") {
+          if (!nik) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+          return { ok: true, state: { pageType: "detail", detailReady: true, applicantKey: nik, isS1Detail: true, pageData: makeS1DetailData({ nik }) } };
+        }
+        if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+          return { ok: true, base64: PDF_1_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/tr-${nik}` };
+        }
+        if (msg.type === "EXIT_DETAIL_TO_LIST") {
+          nik = "";
+          return { ok: true, method: "close" };
+        }
+        return { ok: true };
+      },
+      onFetch: async (url) => {
+        if (url.endsWith("/pdf-page-count")) return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, is_pdf: true }) };
+        if (url.endsWith("/analyze")) {
+          return {
+            ok: true,
+            json: async () =>
+              makeStrictTranskripResp("3273011910991399", {
+                page_count: 1,
+                checks: { akred_present: false, akred_inline_detected: true, akred_inline_ms: undefined, akred_inline_text: inlineText },
+                findings: [{ severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" }],
+              }),
+          };
+        }
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+    });
+
+    await h.waitInit();
+    await h.clickBtn("btnToggleAutoSlta");
+    await new Promise((r) => setTimeout(r, 25));
+
+    const exits = h.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST");
+    assert.equal(exits.length, 1, `${inlineText}: pre-restart fallback must skip cleanly at Stage 3`);
+    assert.equal(exits[0].source, "hunt", `${inlineText}: source:'hunt'`);
+    assert.equal(h.sentMessages.filter((m) => m.type === "EXPAND_KTP_SECTION").length, 0, `${inlineText}: must NOT open KTP`);
+    assert.equal(h.sentMessages.filter((m) => m.type === "SET_DOC_VALID").length, 0, `${inlineText}: zero mutations`);
+    assert.equal(h.soundEvents.length, 0, `${inlineText}: must stay silent`);
   }
 });
 

@@ -2151,32 +2151,51 @@ async function runQuickSltaCheck(prefetchedData = null) {
   }
 
   const INLINE_AKRED_QUALIFIED_LABEL_SRC =
-    "(?:(?:status|peringkat|hasil|keterangan)\\s+)?(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|accreditation(?:\\s+status)?)(?:\\s+(?:institusi|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?";
+    "(?:(?:status|peringkat|hasil|keterangan)\\s+)?(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|" +
+    "accreditation(?:\\s+(?:status|grade|rank))?)(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?";
+  const INLINE_AKRED_DOC_REF_LABEL_SRC =
+    "(?:sk|no\\.?|nomor|keputusan|sertifikat|surat\\s+keterangan)\\s+akred[il1]tas[il1]?";
+  const INLINE_AKRED_INPROGRESS_SRC =
+    "(?:(?:masih|sedang|dalam|menunggu)\\s+proses|(?:on|in)[\\s\\-]*process|in[\\s\\-]*progress|pending)";
   const INLINE_AKRED_NEGATION_RE = new RegExp(
     `\\b(?:tidak|belum|bukan|non[\\s\\-]*)\\s*(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\\b|` +
       `\\b(?:not|non[\\s\\-]*)?\\s*\\bunaccredited\\b|\\b(?:not(?:\\s+yet)?|non[\\s\\-]*)\\s*accredited\\b|` +
-      `\\b${INLINE_AKRED_QUALIFIED_LABEL_SRC}\\s*[:=\\-–—]+\\s*(?:tidak|belum|bukan|non|none|null|nil|n\\/?a|kosong)\\b|` +
-      `\\b${INLINE_AKRED_QUALIFIED_LABEL_SRC}\\s*[:=]\\s*[\\-–—]+\\s*(?:$|\\()`,
+      `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s*[:=\\-–—]+\\s*(?:tidak|belum|bukan|non|none|null|nil|n\\/?a|kosong|${INLINE_AKRED_INPROGRESS_SRC})\\b|` +
+      `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s+${INLINE_AKRED_INPROGRESS_SRC}\\b|` +
+      `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s*[:=]\\s*[\\-–—]+\\s*(?:$|\\()`,
     "i"
   );
   const INLINE_AKRED_HEADER_ONLY_RE = new RegExp(
-    `\\b${INLINE_AKRED_QUALIFIED_LABEL_SRC}\\s*[:=\\-–—]?\\s*$`,
+    `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC}(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?)\\s*[:=\\-–—]?\\s*$`,
     "i"
   );
+  const INLINE_AKRED_LAM_SRC =
+    "lam[\\s\\-]*(?:ptkes|ptip|pt\\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\\b";
+  const INLINE_AKRED_VAL_AFTER_SEP_SRC =
+    `(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])\\b|` +
+    `\\d|ter[\\s\\-]*akred[il1]tas[il1]?|accredited\\b|` +
+    `sk\\b|no\\.?|nomor\\b|peringkat\\b|status\\b|sertifikat\\b|` +
+    `ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})`;
+  const INLINE_AKRED_VAL_NO_SEP_SRC =
+    `(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])[\"'“”‘’)]?(?:\\s|$|[.,;:])|` +
+    `ter[\\s\\-]*akred[il1]tas[il1]?|accredited\\b|` +
+    `sk\\b|no\\.?|nomor\\b|` +
+    `ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})`;
   const INLINE_AKRED_MS_STRONG_RE = new RegExp(
-    "\\bter[\\s\\-]*akred[il1]tas[il1]?\\b|" +
-      "\\baccredited\\b|" +
-      "\\baccreditation\\s*(?:status|grade|rank|by|:)|" +
-      "\\bakred[il1]tas[il1]?\\s+(?:institusi|perguruan\\s+tinggi|program\\s+studi|prodi|ban[\\s\\-]*pt|lam[\\s\\-]*\\w+)\\b|" +
-      "\\b(?:status|peringkat|sk|no\\.?|nomor|keputusan|sertifikat|surat\\s+keterangan)\\s+akred[il1]tas[il1]?\\b|" +
-      "\\bakred[il1]tas[il1]?\\s*[:=\\-–—]\\s*(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])\\b|\\d|sk\\b|no\\.?|nomor\\b|peringkat\\b|status\\b|sertifikat\\b|ban|lam)|" +
-      "\\bakred[il1]tas[il1]?\\s*[:=\\-–—]?\\s*\\(\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])\\s*\\)|" +
-      "\\b(?:sk|keputusan|no\\.?|nomor)[^\\n]{0,40}(?:ban[\\s\\-]*pt|lam[\\s\\-]*(?:ptkes|ptip|pt\\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi))\\b",
+    `\\bter[\\s\\-]*akred[il1]tas[il1]?\\b|` +
+      `\\baccredited\\b|` +
+      `\\baccreditation(?:\\s+(?:status|grade|rank))?\\s*(?:[:=\\-–—]\\s*(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|excellent|very\\s+good|good|[abc])\\b|\\d|accredited\\b|ter[\\s\\-]*akred|ban[\\s\\-]*pt\\b|lam[\\s\\-]*\\w+\\b|sk\\b|no\\.?|nomor\\b)|by\\s+(?:ban[\\s\\-]*pt|lam[\\s\\-]*\\w+)\\b)|` +
+      `\\baccreditation\\s+(?:status|grade|rank)\\s+[\"'“”‘’(]?(?:excellent|very\\s+good|good|unggul|baik(?:\\s+sekali)?|[abc])\\b|` +
+      `\\bakred[il1]tas[il1]?\\s*[:=\\-–—]?\\s*(?:ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})|` +
+      `\\b${INLINE_AKRED_DOC_REF_LABEL_SRC}(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*(?:[:=\\-–—]\\s*${INLINE_AKRED_VAL_AFTER_SEP_SRC}|\\s+${INLINE_AKRED_VAL_NO_SEP_SRC})|` +
+      `\\b(?:(?:status|peringkat)\\s+)?akred[il1]tas[il1]?(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*(?:[:=\\-–—]\\s*${INLINE_AKRED_VAL_AFTER_SEP_SRC}|\\s+${INLINE_AKRED_VAL_NO_SEP_SRC})|` +
+      `\\b(?:(?:status|peringkat)\\s+)?akred[il1]tas[il1]?(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*[:=\\-–—]?\\s*\\(\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])\\s*\\)|` +
+      `\\b(?:sk|keputusan|no\\.?|nomor)[^\\n]{0,40}(?:ban[\\s\\-]*pt|${INLINE_AKRED_LAM_SRC})`,
     "i"
   );
   const INLINE_AKRED_GRADE_LINE_RE =
     /\bakred[il1]tas[il1]?\s+["'“”‘’]?(?:unggul|baik(?:\s+sekali)?|[abc])["'“”‘’]?\b/i;
-  const INLINE_AKRED_LABEL_END_RE = /\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*$/i;
+  const INLINE_AKRED_LABEL_END_RE = INLINE_AKRED_HEADER_ONLY_RE;
   const INLINE_COURSE_ROW_PREFIX_RE = /^\s*\d{1,3}\s*[.)]?\s+/;
 
   function isStrongInlineAkredText(rawText) {
@@ -2187,6 +2206,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       .filter(Boolean);
     for (let idx = 0; idx < lines.length; idx += 1) {
       const line = lines[idx];
+      if (INLINE_COURSE_ROW_PREFIX_RE.test(line)) continue;
       if (INLINE_AKRED_NEGATION_RE.test(line)) continue;
       if (
         idx + 1 < lines.length &&
@@ -2195,10 +2215,10 @@ async function runQuickSltaCheck(prefetchedData = null) {
       ) {
         continue;
       }
-      const isCourseRow = INLINE_COURSE_ROW_PREFIX_RE.test(line);
       if (INLINE_AKRED_MS_STRONG_RE.test(line)) return true;
-      if (!isCourseRow && INLINE_AKRED_GRADE_LINE_RE.test(line)) return true;
-      if (!isCourseRow && idx + 1 < lines.length && INLINE_AKRED_LABEL_END_RE.test(line)) {
+      if (INLINE_AKRED_GRADE_LINE_RE.test(line)) return true;
+      if (idx + 1 < lines.length && INLINE_AKRED_LABEL_END_RE.test(line)) {
+        if (INLINE_COURSE_ROW_PREFIX_RE.test(lines[idx + 1])) continue;
         const joined = `${line} ${lines[idx + 1]}`;
         if (INLINE_AKRED_NEGATION_RE.test(joined)) continue;
         if (INLINE_AKRED_MS_STRONG_RE.test(joined) || INLINE_AKRED_GRADE_LINE_RE.test(joined)) {

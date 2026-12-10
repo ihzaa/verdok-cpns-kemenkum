@@ -139,29 +139,48 @@ _AKRED_STANDALONE_DOC_RE = re.compile(
 # or English "Not Accredited" / "Non-Accredited" / "Not Yet Accredited" / "Unaccredited" must NEVER pass as inline MS or WARN.
 _AKRED_QUALIFIED_LABEL = (
     r"(?:(?:status|peringkat|hasil|keterangan)\s+)?(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|"
-    r"accreditation(?:\s+status)?)(?:\s+(?:institusi|perguruan\s+tinggi|pt|program\s+studi|prodi))?"
+    r"accreditation(?:\s+(?:status|grade|rank))?)(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?"
+)
+_AKRED_DOC_REF_LABEL = r"(?:sk|no\.?|nomor|keputusan|sertifikat|surat\s+keterangan)\s+akred[il1]tas[il1]?"
+_INLINE_AKRED_INPROGRESS_PAT = (
+    r"(?:(?:masih|sedang|dalam|menunggu)\s+proses|(?:on|in)[\s\-]*process|in[\s\-]*progress|pending)"
 )
 _INLINE_AKRED_NEGATION_RE = re.compile(
     r"\b(?:tidak|belum|bukan|non[\s\-]*)\s*(?:ter[\s\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\b|"
     r"\b(?:not|non[\s\-]*)?\s*\bunaccredited\b|\b(?:not(?:\s+yet)?|non[\s\-]*)\s*accredited\b|"
-    rf"\b{_AKRED_QUALIFIED_LABEL}\s*[:=\-–—]+\s*(?:tidak|belum|bukan|non|none|null|nil|n/?a|kosong)\b|"
-    rf"\b{_AKRED_QUALIFIED_LABEL}\s*[:=]\s*[-–—]+\s*(?:$|\()",
+    rf"\b(?:{_AKRED_QUALIFIED_LABEL}|{_AKRED_DOC_REF_LABEL})\s*[:=\-–—]+\s*(?:tidak|belum|bukan|non|none|null|nil|n/?a|kosong|{_INLINE_AKRED_INPROGRESS_PAT})\b|"
+    rf"\b(?:{_AKRED_QUALIFIED_LABEL}|{_AKRED_DOC_REF_LABEL})\s+{_INLINE_AKRED_INPROGRESS_PAT}\b|"
+    rf"\b(?:{_AKRED_QUALIFIED_LABEL}|{_AKRED_DOC_REF_LABEL})\s*[:=]\s*[-–—]+\s*(?:$|\()",
     re.IGNORECASE,
 )
 _INLINE_AKRED_HEADER_ONLY_RE = re.compile(
-    rf"\b{_AKRED_QUALIFIED_LABEL}\s*[:=\-–—]?\s*$",
+    rf"\b(?:{_AKRED_QUALIFIED_LABEL}|{_AKRED_DOC_REF_LABEL}(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?)\s*[:=\-–—]?\s*$",
     re.IGNORECASE,
+)
+_INLINE_AKRED_LAM_PAT = r"lam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b"
+_INLINE_AKRED_VAL_AFTER_SEP_PAT = (
+    r"(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])\b|"
+    r"\d|ter[\s\-]*akred[il1]tas[il1]?|accredited\b|"
+    r"sk\b|no\.?|nomor\b|peringkat\b|status\b|sertifikat\b|"
+    rf"ban[\s\-]*pt\b|{_INLINE_AKRED_LAM_PAT})"
+)
+_INLINE_AKRED_VAL_NO_SEP_PAT = (
+    r"(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])[\"'“”‘’)]?(?:\s|$|[.,;:])|"
+    r"ter[\s\-]*akred[il1]tas[il1]?|accredited\b|"
+    r"sk\b|no\.?|nomor\b|"
+    rf"ban[\s\-]*pt\b|{_INLINE_AKRED_LAM_PAT})"
 )
 # Explicit inline accreditation statements printed directly inside a transcript page (strong -> MS).
 _INLINE_AKRED_MS_STRONG_RE = re.compile(
     r"\bter[\s\-]*akred[il1]tas[il1]?\b|"
     r"\baccredited\b|"
-    r"\baccreditation\s*(?:status|grade|rank|by|:)|"
-    r"\bakred[il1]tas[il1]?\s+(?:institusi|perguruan\s+tinggi|program\s+studi|prodi|ban[\s\-]*pt|lam[\s\-]*\w+)\b|"
-    r"\b(?:status|peringkat|sk|no\.?|nomor|keputusan|sertifikat|surat\s+keterangan)\s+akred[il1]tas[il1]?\b|"
-    r"\bakred[il1]tas[il1]?\s*[:=\-–—]\s*(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])\b|\d|sk\b|no\.?|nomor\b|peringkat\b|status\b|sertifikat\b|ban|lam)|"
-    r"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*\(\s*(?:unggul|baik(?:\s+sekali)?|[abc])\s*\)|"
-    r"\b(?:sk|keputusan|no\.?|nomor)[^\n]{0,40}(?:ban[\s\-]*pt|lam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi))\b",
+    r"\baccreditation(?:\s+(?:status|grade|rank))?\s*(?:[:=\-–—]\s*(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|excellent|very\s+good|good|[abc])\b|\d|accredited\b|ter[\s\-]*akred|ban[\s\-]*pt\b|lam[\s\-]*\w+\b|sk\b|no\.?|nomor\b)|by\s+(?:ban[\s\-]*pt|lam[\s\-]*\w+)\b)|"
+    r"\baccreditation\s+(?:status|grade|rank)\s+[\"'“”‘’(]?(?:excellent|very\s+good|good|unggul|baik(?:\s+sekali)?|[abc])\b|"
+    rf"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*(?:ban[\s\-]*pt\b|{_INLINE_AKRED_LAM_PAT})|"
+    rf"\b{_AKRED_DOC_REF_LABEL}(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?\s*(?:[:=\-–—]\s*{_INLINE_AKRED_VAL_AFTER_SEP_PAT}|\s+{_INLINE_AKRED_VAL_NO_SEP_PAT})|"
+    rf"\b(?:(?:status|peringkat)\s+)?akred[il1]tas[il1]?(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?\s*(?:[:=\-–—]\s*{_INLINE_AKRED_VAL_AFTER_SEP_PAT}|\s+{_INLINE_AKRED_VAL_NO_SEP_PAT})|"
+    r"\b(?:(?:status|peringkat)\s+)?akred[il1]tas[il1]?(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?\s*[:=\-–—]?\s*\(\s*(?:unggul|baik(?:\s+sekali)?|[abc])\s*\)|"
+    rf"\b(?:sk|keputusan|no\.?|nomor)[^\n]{{0,40}}(?:ban[\s\-]*pt|{_INLINE_AKRED_LAM_PAT})",
     re.IGNORECASE,
 )
 # Standalone agency/portal clues without explicit accreditation/SK/grade context (weak -> WARN 4a).
@@ -176,7 +195,7 @@ _INLINE_AKRED_GRADE_LINE_RE = re.compile(
     r"\bakred[il1]tas[il1]?\s+[\"'“”‘’]?(?:unggul|baik(?:\s+sekali)?|[abc])[\"'“”‘’]?\b",
     re.IGNORECASE,
 )
-_INLINE_AKRED_LABEL_END_RE = re.compile(r"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*$", re.IGNORECASE)
+_INLINE_AKRED_LABEL_END_RE = _INLINE_AKRED_HEADER_ONLY_RE
 _INLINE_COURSE_ROW_PREFIX_RE = re.compile(r"^\s*\d{1,3}\s*[.)]?\s+")
 
 _S1_JENJANG_STRONG_RE = re.compile(
@@ -188,14 +207,14 @@ _S1_JENJANG_STRONG_RE = re.compile(
 _NON_S1_JENJANG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"\b(?:diploma\s*(?:iv|4)|d[\-\s]+(?:iv|4)|sarjana\s+terapan)\b|\bs\.\s*tr\.",
+            r"\b(?:diploma\s*(?:iv|4)|d[\-\s]*(?:iv|4)|sarjana\s+terapan)\b|\bs\.\s*tr\.",
             re.IGNORECASE,
         ),
         "D-IV",
     ),
     (
         re.compile(
-            r"\b(?:diploma\s*(?:iii|3)|d[\-\s]+(?:iii|3)|ahli\s+madya)\b|\ba\.\s*md\.",
+            r"\b(?:diploma\s*(?:iii|3)|d[\-\s]*(?:iii|3)|ahli\s+madya)\b|\ba\.\s*md\.",
             re.IGNORECASE,
         ),
         "D-III",
@@ -237,6 +256,8 @@ def detect_inline_accreditation_strength(text: str) -> tuple[bool, bool, str]:
 
     weak_snippet = ""
     for idx, line in enumerate(lines):
+        if _INLINE_COURSE_ROW_PREFIX_RE.match(line):
+            continue
         if _INLINE_AKRED_NEGATION_RE.search(line):
             continue
         if (
@@ -245,12 +266,13 @@ def detect_inline_accreditation_strength(text: str) -> tuple[bool, bool, str]:
             and _INLINE_AKRED_NEGATION_RE.search(f"{line} {lines[idx + 1]}")
         ):
             continue
-        is_course_row = bool(_INLINE_COURSE_ROW_PREFIX_RE.match(line))
         if _INLINE_AKRED_MS_STRONG_RE.search(line):
             return True, True, line[:120]
-        if not is_course_row and _INLINE_AKRED_GRADE_LINE_RE.search(line):
+        if _INLINE_AKRED_GRADE_LINE_RE.search(line):
             return True, True, line[:120]
-        if not is_course_row and idx + 1 < len(lines) and _INLINE_AKRED_LABEL_END_RE.search(line):
+        if idx + 1 < len(lines) and _INLINE_AKRED_LABEL_END_RE.search(line):
+            if _INLINE_COURSE_ROW_PREFIX_RE.match(lines[idx + 1]):
+                continue
             joined = f"{line} {lines[idx + 1]}"
             if _INLINE_AKRED_NEGATION_RE.search(joined):
                 continue
@@ -1239,7 +1261,13 @@ def _adj_line_is_other_prodi_row(adj_line: str, ref_prodi: str) -> bool:
         return False
     stripped = re.sub(r"https?://\S+|\S+\.(?:or\.id|go\.id|ac\.id|php|html)\S*", " ", adj_line, flags=re.IGNORECASE)
     stripped = _DATE_TOKEN_RE.sub(" ", stripped)
-    stripped = re.sub(r"\S*\d\S*/\S+", " ", stripped)
+    # Strip numeric SK/decision codes while preserving compact strata/Prodi tokens like S1/Akuntansi or D3/Keperawatan.
+    stripped = re.sub(
+        r"(?<![A-Za-z0-9\-/])(?!(?:S-?[123]|D-?[1234])\/)[A-Za-z0-9._\-/]*\d[A-Za-z0-9._\-/]*/\S+",
+        " ",
+        stripped,
+        flags=re.IGNORECASE,
+    )
     stripped = re.sub(r"\S+/(?:sk|ban[\s\-]*pt|lam[\s\-]*\w+)\S*", " ", stripped, flags=re.IGNORECASE)
     stripped = _PRODI_ROW_BOILERPLATE_RE.sub(" ", stripped)
     return any(True for _ in re.finditer(r"[A-Za-z]{3,}", stripped))
@@ -1392,6 +1420,23 @@ def _extract_row_scoped_prodi_ranges(
     return scoped, False
 
 
+def _page_has_matching_prodi_line(page_txt: str, ref_prodi: str, *, explicit_only: bool = False) -> bool:
+    """Return True when a non-Fakultas, non-campus line on an accreditation page strictly matches ref_prodi."""
+    for raw_ln in (page_txt or "").splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        if re.match(r"^(?:fakultas|faculty|konsentrasi|peminatan)\b", ln, re.IGNORECASE):
+            continue
+        if _PURE_PT_HEADER_RE.match(ln) and "|" not in ln and not _EXPLICIT_PRODI_HEADER_RE.search(ln):
+            continue
+        if explicit_only and "|" not in ln and not _EXPLICIT_PRODI_HEADER_RE.search(ln):
+            continue
+        if _line_matches_prodi(ln, ref_prodi):
+            return True
+    return False
+
+
 def analyze_accreditation(
     akred_texts: list[str],
     full_text: str,
@@ -1414,7 +1459,7 @@ def analyze_accreditation(
     akred_grades: list[str] = []
     akred_sources_found: list[str] = []
     akred_prodi_candidates: list[str] = []
-    akred_prodi_page_texts: list[str] = []
+    akred_prodi_page_entries: list[tuple[str, str]] = []
     akred_multi_row_ambiguous = False
 
     ref_pt_clean = (ref_pt or "").strip()
@@ -1439,8 +1484,8 @@ def analyze_accreditation(
             has_pt = True
         if p_prodi:
             has_prodi = True
-            akred_prodi_page_texts.append(txt)
             page_cand = _extract_akred_prodi_single(txt)
+            akred_prodi_page_entries.append((txt, page_cand))
             if page_cand and page_cand not in akred_prodi_candidates:
                 akred_prodi_candidates.append(page_cand)
 
@@ -1542,11 +1587,16 @@ def analyze_accreditation(
     akred_prodi_found = akred_prodi_candidates[0] if akred_prodi_candidates else ""
     akred_prodi_matches_ref: bool | None = None
     ref_p_clean = (ref_prodi or "").strip()
-    akred_prodi_checked = bool(ref_p_clean and akred_prodi_page_texts)
+    akred_prodi_checked = bool(ref_p_clean and akred_prodi_page_entries)
     if akred_prodi_checked:
-        alt_cores = _prodi_alt_cores(ref_p_clean)
-        joined_norm = _norm_prodi_core("\n".join(akred_prodi_page_texts))
-        joined_hit = any(ac and re.search(rf"\b{re.escape(ac)}\b", joined_norm) for ac in alt_cores)
+        line_hit = any(
+            _page_has_matching_prodi_line(
+                pt_txt,
+                ref_p_clean,
+                explicit_only=bool(p_cand) and len(set(_extract_ranges_from_text(pt_txt))) < 2,
+            )
+            for pt_txt, p_cand in akred_prodi_page_entries
+        )
         if akred_prodi_candidates:
             matched_cand = next(
                 (c for c in akred_prodi_candidates if prodi_matches(c, ref_p_clean) or _is_hukum_synonym(c, ref_p_clean)),
@@ -1555,12 +1605,12 @@ def analyze_accreditation(
             if matched_cand:
                 akred_prodi_found = matched_cand
                 akred_prodi_matches_ref = True
-            elif joined_hit:
+            elif line_hit:
                 akred_prodi_found = ref_p_clean
                 akred_prodi_matches_ref = True
             else:
                 akred_prodi_matches_ref = False
-        elif joined_hit:
+        elif line_hit:
             akred_prodi_found = ref_p_clean
             akred_prodi_matches_ref = True
 

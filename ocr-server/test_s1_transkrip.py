@@ -20,6 +20,7 @@ from s1_transkrip import (
     extract_graduation_date_from_transkrip,
     extract_ipk_enhanced,
     extract_prodi_from_transkrip,
+    _adj_line_is_other_prodi_row,
     prodi_matches,
     pt_matches,
 )
@@ -1957,6 +1958,8 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
     def test_detect_non_s1_jenjang_on_transcript(self):
         self.assertEqual(detect_non_s1_jenjang("Program Diploma IV (D-IV) / Sarjana Terapan"), "D-IV")
         self.assertEqual(detect_non_s1_jenjang("Diploma III (D-III) Keperawatan"), "D-III")
+        self.assertEqual(detect_non_s1_jenjang("Program D4 Teknik Informatika"), "D-IV")
+        self.assertEqual(detect_non_s1_jenjang("Program D3 Keperawatan"), "D-III")
         self.assertEqual(detect_non_s1_jenjang("Ahli Madya (A.Md.Kom)"), "D-III")
         self.assertEqual(detect_non_s1_jenjang("Program Magister (S-2) Ilmu Hukum"), "S-2")
         self.assertEqual(detect_non_s1_jenjang("Program Sarjana (S-1) Ilmu Hukum"), "")
@@ -2207,6 +2210,182 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         res3 = analyze_bytes(pdf_blurry_tr, "blurry_tr.pdf", "transkrip", "Umum", 8, ref_telkom)
         self.assertFalse(res3["checks"]["transkrip_missing"])
         self.assertFalse(any(f.get("tms_id") == "2m" for f in res3["findings"]), res3["findings"])
+
+    def test_final_review_inline_empty_inprogress_course_row_not_strong_ms(self):
+        # Important #1: Empty/in-progress labels and course rows must NEVER become akred_inline_ms=True,
+        # while genuine wrapped labels like "Status Akreditasi :\nTerakreditasi B" and "Akreditasi Program Studi :\nUnggul" still pass.
+        for valid_wrapped in (
+            "Status Akreditasi :\nTerakreditasi B",
+            "Akreditasi Program Studi :\nUnggul",
+            "Akreditasi Program Studi :\nBaik Sekali",
+            "Akreditasi Program Studi BAN-PT No. 123/2020",
+            "Akreditasi Institusi Perguruan Tinggi : Unggul",
+        ):
+            txt = f"TRANSKRIP NILAI\n{valid_wrapped}\nIPK : 3.50"
+            self.assertEqual(
+                detect_inline_accreditation_strength(txt)[:2],
+                (True, True),
+                f"Valid inline accreditation must still be strong MS: {valid_wrapped!r}",
+            )
+
+        for bogus in (
+            "Status Akreditasi :",
+            "Status Akreditasi",
+            "Akreditasi Program Studi :",
+            "Akreditasi Program Studi",
+            "Accreditation :",
+            "Accreditation Status :",
+            "No. Akreditasi :",
+            "SK Akreditasi :",
+            "Status Akreditasi :\nIPK : 3.50",
+            "No. Akreditasi :\nIPK : 3.50",
+            "Akreditasi Program Studi : Dalam Proses",
+            "Status Akreditasi : Dalam Proses",
+            "Status Akreditasi : Sedang Proses",
+            "Akreditasi : Menunggu Proses",
+            "Accreditation : On Process",
+            "Accreditation Status : In Progress",
+            "Akreditasi : Pending",
+            "Status Akreditasi :\nDalam Proses",
+            "Akreditasi Program Studi :\nDalam Proses",
+            "12 Sistem Akreditasi Perguruan Tinggi 2 A",
+            "12 Manajemen Akreditasi Rumah Sakit 2 A",
+        ):
+            txt = f"TRANSKRIP NILAI\n{bogus}\nIPK : 3.50"
+            self.assertEqual(
+                detect_inline_accreditation_strength(txt),
+                (False, False, ""),
+                f"Unfilled/in-progress/course row must NOT trigger inline accreditation: {bogus!r}",
+            )
+
+        # End-to-end 1-page PDFs with in-progress / empty / course row must flag TMS 4a, NOT MS!
+        for line in (
+            "Status Akreditasi :",
+            "Akreditasi Program Studi : Dalam Proses",
+            "12 Sistem Akreditasi Perguruan Tinggi 2 A",
+        ):
+            pdf_bytes = _make_digital_pdf([
+                {
+                    "lines": [
+                        "UNIVERSITAS NUSANTARA",
+                        "TRANSKRIP AKADEMIK",
+                        "Nama : BUDI SANTOSO",
+                        "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                        "Program Studi : Ilmu Hukum",
+                        line,
+                        "IPK : 3.55",
+                    ],
+                    "color_stamp": True,
+                }
+            ])
+            res = analyze_bytes(pdf_bytes, "false_inline_1p.pdf", "transkrip", "Umum", 8, self.ref)
+            self.assertFalse(res["checks"]["akred_inline_ms"], (line, res["checks"]))
+            self.assertFalse(res["checks"]["akred_inline_detected"], (line, res["checks"]))
+            self.assertTrue(
+                any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]),
+                (line, res["findings"]),
+            )
+
+    def test_final_review_single_prodi_cert_substring_and_fakultas_do_not_false_match(self):
+        # Important #2: Single-Prodi cert "Manajemen Informatika" must NOT match ref_prodi="S-1 Manajemen" via joined_hit!
+        cert_mi = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PROGRAM STUDI\n"
+            "2345/SK/BAN-PT/Akred/S/I/2021\n"
+            "Program Studi : Manajemen Informatika\n"
+            "Peringkat : Unggul\n"
+            "berlaku sejak tanggal 10 Januari 2021 sampai dengan 10 Januari 2026"
+        )
+        r_mi = analyze_accreditation(
+            [cert_mi],
+            cert_mi,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Manajemen",
+        )
+        self.assertTrue(r_mi["akred_prodi_checked"])
+        self.assertIs(r_mi["akred_prodi_matches_ref"], False, r_mi)
+
+        # Fakultas Ilmu Hukum + Program Studi : Teknik Mesin must NOT match ref_prodi="S-1 Ilmu Hukum"
+        cert_fak = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI\n"
+            "SERTIFIKAT AKREDITASI PROGRAM STUDI\n"
+            "Fakultas Ilmu Hukum\n"
+            "Program Studi : Teknik Mesin\n"
+            "Peringkat : Unggul\n"
+            "berlaku sejak tanggal 10 Januari 2021 sampai dengan 10 Januari 2026"
+        )
+        r_fak = analyze_accreditation(
+            [cert_fak],
+            cert_fak,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+        )
+        self.assertIs(r_fak["akred_prodi_matches_ref"], False, r_fak)
+
+        # Positive sanity: exact "Program Studi : Manajemen" matches "S-1 Manajemen"
+        cert_ok = cert_mi.replace("Manajemen Informatika", "Manajemen")
+        r_ok = analyze_accreditation(
+            [cert_ok],
+            cert_ok,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Manajemen",
+        )
+        self.assertIs(r_ok["akred_prodi_matches_ref"], True, r_ok)
+
+    def test_final_review_stacked_compact_strata_slash_prodi_fails_closed(self):
+        # Important #3: "S1/Akuntansi" & "D3/Keperawatan" must NOT be wiped by SK slash regex in _adj_line_is_other_prodi_row!
+        self.assertTrue(_adj_line_is_other_prodi_row("S1/Akuntansi", "S-1 Ilmu Hukum"))
+        self.assertTrue(_adj_line_is_other_prodi_row("S-1/Akuntansi", "S-1 Ilmu Hukum"))
+        self.assertTrue(_adj_line_is_other_prodi_row("D3/Keperawatan", "S-1 Ilmu Hukum"))
+        self.assertFalse(_adj_line_is_other_prodi_row("123/SK/BAN-PT/2020", "S-1 Ilmu Hukum"))
+        self.assertFalse(_adj_line_is_other_prodi_row("200/SK/BAN-PT/Ak.Ppj/PT/XI/2022", "S-1 Ilmu Hukum"))
+
+        stacked_compact = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Program Studi : Ilmu Hukum\n"
+            "S1/Akuntansi\n"
+            "B\n"
+            "2020-01-01 s.d. 2025-01-01\n"
+            "Ilmu Hukum\n"
+            "B\n"
+            "2015-01-01 s.d. 2020-01-01\n"
+        )
+        r_st = analyze_accreditation(
+            [stacked_compact],
+            stacked_compact,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertTrue(r_st["akred_multi_row_ambiguous"], r_st)
+        self.assertNotEqual(r_st["validity_status"], "valid", r_st)
+
+        stacked_compact_2line = (
+            "service.banpt.or.id/bianglala/bianglala.php\n"
+            "Program Studi : Ilmu Hukum\n"
+            "S1/Akuntansi\n"
+            "2020-01-01 s.d. 2025-01-01\n"
+            "Ilmu Hukum\n"
+            "2015-01-01 s.d. 2020-01-01\n"
+        )
+        r_st2 = analyze_accreditation(
+            [stacked_compact_2line],
+            stacked_compact_2line,
+            2,
+            tgl_lulus="2023-07-15",
+            tahun_lulus="2023",
+            ref_prodi="S-1 Ilmu Hukum",
+            ref_pt="Universitas Nusantara",
+        )
+        self.assertNotEqual(r_st2["validity_status"], "valid", r_st2)
 
 
 if __name__ == "__main__":

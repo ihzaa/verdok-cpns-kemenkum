@@ -266,8 +266,8 @@ class AuditLogTests(unittest.TestCase):
             )
         )
 
-        # 4. Crisp 1-page S-1 Transkrip with ONLY TMS 4a -> skips Tier-2 (saves ~5s)
-        self.assertFalse(
+        # 4. Crisp 1-page S-1 Transkrip with TMS 4a -> MUST STILL escalate Tier-2 (so small inline "Terakreditasi"/BAN-PT text is never missed!)
+        self.assertTrue(
             inspector._needs_precision_recheck(
                 detected_type="transkrip",
                 had_scanned_pages=True,

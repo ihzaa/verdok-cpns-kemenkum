@@ -12,6 +12,7 @@ from typing import Any
 import pymupdf
 
 from ocr_layout import clip_row_y_to_x_span, entries_to_rows
+from s1_transkrip import detect_inline_accreditation
 
 # RGB tuples in [0.0 .. 1.0] for PyMuPDF shapes
 _SEVERITY_STYLES: dict[str, dict[str, Any]] = {
@@ -875,6 +876,25 @@ def build_document_highlights(
             f_4a_tms = next((f for f in f_list if f.get("tms_id") == "4a" and f.get("severity") == "TMS"), None)
             if f_4a_tms:
                 _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "TMS", "page_banner", "NO AKREDITASI (4a)", f_4a_tms["title"])
+            elif chk.get("akred_inline_detected") and not ak_pages:
+                inline_marked = False
+                for p_idx in tr_pages:
+                    for r in page_rows.get(p_idx) or []:
+                        if detect_inline_accreditation(r["text"])[0]:
+                            _add(p_idx, r["bbox_norm"], "WARN", "akred_inline", "CEK Akred Inline (4a)", r["text"])
+                            inline_marked = True
+                            break
+                    if inline_marked:
+                        break
+                if not inline_marked:
+                    _add(
+                        tr_pages[0],
+                        [0.05, 0.93, 0.95, 0.98],
+                        "WARN",
+                        "akred_inline",
+                        "CEK Akred Inline (4a)",
+                        chk.get("akred_inline_text") or "Keterangan akreditasi pada transkrip",
+                    )
 
         f_skl = next((f for f in f_list if f.get("tms_id") == "3f"), None)
         f_leg = next((f for f in f_list if f.get("tms_id") == "3d" and "Legalisir" in (f.get("title") or "")), None)

@@ -3030,11 +3030,6 @@ def _detect_doc_type(doc_type: str, full_text: str) -> str:
 _BIRTH_DATE_LABEL_RE = re.compile(r"\b(?:lahir|ttl|t\.t\.l|born)\b|tgl\.?\s*lahir", re.IGNORECASE)
 
 
-def _skip_tier2_for_1page_sharp_4a(detected_type: str, page_count: int, mean_score: float, min_boxes: int) -> bool:
-    """On a sharp 1-page S-1 Transkrip, TMS 4a (no separate accreditation page) is structurally certain."""
-    return detected_type == "transkrip" and page_count == 1 and mean_score >= 0.90 and min_boxes >= 30
-
-
 def _skip_tier2_for_slta_no_ttl_label(
     detected_type: str,
     identity: dict[str, str],
@@ -3079,9 +3074,8 @@ def _needs_precision_recheck(
         return True
 
     # 3. Any text-based TMS finding — ALWAYS double-check with 99.86% model before flagging TMS!
-    #    Exception: sharp 1-page S-1 Transkrip TMS 4a cannot contain a separate accreditation page.
-    skip_1p_4a = _skip_tier2_for_1page_sharp_4a(detected_type, page_count, mean_score, min_boxes)
-    tms_recheck_ids = ("2g", "3f", "3m", "3s", "3j", "5a", "6b") if skip_1p_4a else ("2g", "3f", "3m", "3s", "3j", "4a", "5a", "6b")
+    #    Includes 1-page S-1 Transkrip TMS 4a so small inline "Terakreditasi" / BAN-PT notes are never missed.
+    tms_recheck_ids = ("2g", "3f", "3m", "3s", "3j", "4a", "5a", "6b")
     if any(f.get("severity") == "TMS" and f.get("tms_id") in tms_recheck_ids for f in findings):
         return True
 
@@ -3155,8 +3149,7 @@ def _get_precision_recheck_reasons(
         reasons.append("sparse_boxes")
     if cross_check.get("has_mismatch"):
         reasons.append("cross_mismatch")
-    skip_1p_4a = _skip_tier2_for_1page_sharp_4a(detected_type, page_count, mean_score, min_boxes)
-    tms_recheck_ids = ("2g", "3f", "3s", "3j", "5a", "6b") if skip_1p_4a else ("2g", "3f", "3s", "3j", "4a", "5a", "6b")
+    tms_recheck_ids = ("2g", "3f", "3s", "3j", "4a", "5a", "6b")
     tms_hits = [
         f.get("tms_id", "")
         for f in findings

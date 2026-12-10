@@ -92,16 +92,25 @@
   const AGE_GUARD_MODAL_ID = "verdok-age-guard-modal";
   const AGE_CUTOFF = { year: 2026, month: 11, day: 27 };
   const AGE_LIMITS = {
-    SLTA: { minYears: 18, maxYears: 28, minDob: "1998-11-27", maxDob: "2008-11-27", tmsId: "3n" },
-    "D-III": { minYears: 18, maxYears: 30, minDob: "1996-11-27", maxDob: "2008-11-27", tmsId: "3o" },
-    "D-IV": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3p" },
-    "S-1": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3p" },
-    "S-2": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3p" },
+    SLTA: { minYears: 18, maxYears: 28, minDob: "1998-11-27", maxDob: "2008-11-27", tmsId: "3o" },
+    "D-III": { minYears: 18, maxYears: 30, minDob: "1996-11-27", maxDob: "2008-11-27", tmsId: "3p" },
+    "D-IV": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3q" },
+    "S-1": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3q" },
+    "S-2": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3q" },
   };
   let ageGuardOcrContext = null;
+  let tmsGuardContext = null;
   const ageGuardBypassKeys = new Set();
   let ageGuardTimer = null;
   let lastAgeGuardApplicantKey = "";
+  const TMS_CARD_LABELS = {
+    transkrip: "Transkrip / Daftar Nilai",
+    surat_lamaran: "Surat Lamaran & Pernyataan",
+    akreditasi: "Akreditasi PT / Prodi",
+    disabilitas: "Surat Keterangan Disabilitas",
+    oap: "Dokumen OAP (Suket OAP / Akta)",
+    other: "Dokumen Terkait",
+  };
   const DETAIL_CLOSE_PENDING_TTL_MS = 60000;
   let lastDetailIdentity = null;
   let pendingDetailClose = null;
@@ -1760,30 +1769,187 @@
     return "";
   }
 
-  function getMatchedAgeGuardOcrContext(applicantKey, url) {
-    if (!ageGuardOcrContext) return null;
-    const ctxKey = String(ageGuardOcrContext.applicantKey || "").trim();
+  function escapeGuardHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function getTmsCardLabel(kind) {
+    return TMS_CARD_LABELS[kind] || TMS_CARD_LABELS.other;
+  }
+
+  function clearAllGuardState({ keepContext = false } = {}) {
+    ageGuardBypassKeys.clear();
+    if (!keepContext) {
+      ageGuardOcrContext = null;
+      tmsGuardContext = null;
+    }
+    closeAgeGuardModal();
+  }
+
+  function getMatchedGuardContext(ctx, applicantKey, url) {
+    if (!ctx) return null;
+    const ctxKey = String(ctx.applicantKey || "").trim();
     const curKey = String(applicantKey || "").trim();
     if (ctxKey && curKey && ctxKey !== curKey) {
       return null;
     }
-    if (!curKey && ageGuardOcrContext.url && url && ageGuardOcrContext.url !== url) {
+    if (!ctxKey && curKey) {
       return null;
     }
-    return ageGuardOcrContext;
+    if (!curKey && ctx.url && url && ctx.url !== url) {
+      return null;
+    }
+    return ctx;
   }
 
-  function evaluatePageAgeGuard(prefetchedData = null) {
+  function getMatchedAgeGuardOcrContext(applicantKey, url) {
+    return getMatchedGuardContext(ageGuardOcrContext, applicantKey, url);
+  }
+
+  function getActiveTmsContextItems(ctx) {
+    if (!ctx || !(ctx.itemsBySource instanceof Map)) return [];
+    const out = [];
+    for (const list of ctx.itemsBySource.values()) {
+      if (Array.isArray(list)) out.push(...list);
+    }
+    return out;
+  }
+
+  function normalizeIncomingTmsItem(raw, fallbackSource = "full") {
+    if (!raw || typeof raw !== "object") return null;
+    const cardKind = String(raw.cardKind || "").trim().toLowerCase() || "other";
+    const source = String(raw.source || fallbackSource || `doc:${cardKind}`).trim();
+    const tmsId = String(raw.tmsId || raw.tms_id || "").trim().toLowerCase();
+    const title = String(raw.title || raw.detail || (tmsId ? `TMS ${tmsId.toUpperCase()}` : "Temuan TMS")).trim();
+    const detail = String(raw.detail || "").trim();
+    const key = String(raw.key || `${source}|${cardKind}|${tmsId}|${title.toLowerCase()}`).trim();
+    return { key, source, cardKind, tmsId, title, detail };
+  }
+
+  function applyTmsGuardContextMessage(msg = {}) {
+    const applicantKey = String(msg.applicantKey || "").trim();
+    const url = String(msg.url || window.location?.href || "");
+    let pageKey = lastAgeGuardApplicantKey;
+    if (!pageKey && isDetailPageUrl(url)) {
+      try {
+        const pd = extractPageData();
+        pageKey = pd.nik || pd.no_register || "";
+      } catch {
+        pageKey = "";
+      }
+    }
+    if (!applicantKey && pageKey) {
+      return evaluatePageTmsGuard();
+    }
+
+    const prevKey = String(tmsGuardContext?.applicantKey || ageGuardOcrContext?.applicantKey || "").trim();
+    if (prevKey && applicantKey && prevKey !== applicantKey) {
+      clearAllGuardState();
+    }
+
+    const hasAgeFields =
+      "jenjang" in msg ||
+      "hasUsiaTms" in msg ||
+      "hasOcrUsiaWarn" in msg ||
+      "ocrKtpDob" in msg ||
+      "ocrTranskripDob" in msg;
+    const isReplace = msg.mode === "replace" || msg.type === "SET_PAGE_AGE_GUARD_CONTEXT";
+    if (hasAgeFields || isReplace) {
+      ageGuardOcrContext = {
+        applicantKey,
+        url,
+        jenjang: String(msg.jenjang || "").trim(),
+        hasUsiaTms: Boolean(msg.hasUsiaTms),
+        hasOcrUsiaWarn: Boolean(msg.hasOcrUsiaWarn),
+        ocrKtpDob: String(msg.ocrKtpDob || "").trim(),
+        ocrTranskripDob: String(msg.ocrTranskripDob || "").trim(),
+      };
+    }
+
+    if ("tmsItems" in msg || msg.type === "SET_PAGE_TMS_GUARD_CONTEXT") {
+      const prevItems = getActiveTmsContextItems(tmsGuardContext);
+      const prevKeys = new Set(prevItems.map((it) => it.key));
+
+      const rawItems = Array.isArray(msg.tmsItems) ? msg.tmsItems : [];
+      const fallbackSrc = String(msg.source || "full").trim();
+      const normalized = rawItems.map((it) => normalizeIncomingTmsItem(it, fallbackSrc)).filter(Boolean);
+
+      if (msg.mode === "merge_source" && msg.source) {
+        if (!tmsGuardContext || (tmsGuardContext.applicantKey && applicantKey && tmsGuardContext.applicantKey !== applicantKey)) {
+          tmsGuardContext = { applicantKey, url, itemsBySource: new Map() };
+        } else {
+          tmsGuardContext.applicantKey = applicantKey || tmsGuardContext.applicantKey;
+          tmsGuardContext.url = url || tmsGuardContext.url;
+        }
+        tmsGuardContext.itemsBySource.set(String(msg.source), normalized);
+      } else {
+        const grouped = new Map();
+        for (const it of normalized) {
+          const src = it.source || fallbackSrc;
+          if (!grouped.has(src)) grouped.set(src, []);
+          grouped.get(src).push(it);
+        }
+        tmsGuardContext = { applicantKey, url, itemsBySource: grouped };
+      }
+
+      const nextItems = getActiveTmsContextItems(tmsGuardContext);
+      let addedNewItem = false;
+      const newKinds = new Set();
+      for (const it of nextItems) {
+        if (!prevKeys.has(it.key)) {
+          addedNewItem = true;
+          newKinds.add(it.cardKind);
+        }
+      }
+      if (addedNewItem) {
+        ageGuardBypassKeys.delete(`submit|${applicantKey}`);
+        ageGuardBypassKeys.delete("submit|");
+        for (const k of newKinds) {
+          ageGuardBypassKeys.delete(`toggle:${k}|${applicantKey}`);
+          ageGuardBypassKeys.delete(`toggle:${k}|`);
+          if (k === "transkrip") {
+            ageGuardBypassKeys.delete(`toggle|${applicantKey}`);
+            ageGuardBypassKeys.delete("toggle|");
+          }
+        }
+      }
+    }
+
+    refreshAgeGuardBanner();
+    return evaluatePageTmsGuard();
+  }
+
+  function resolveTmsCardKind(rawKind, docSummary = null) {
+    const k = String(rawKind || "").trim().toLowerCase() || "other";
+    if (k === "akreditasi") {
+      const cards = Array.isArray(docSummary?.cards) ? docSummary.cards : [];
+      if (cards.some((c) => c.kind === "akreditasi")) return "akreditasi";
+      if (cards.some((c) => c.kind === "transkrip")) return "transkrip";
+    }
+    return k;
+  }
+
+  function evaluatePageTmsGuard(prefetchedData = null) {
     const url = window.location?.href || "";
     if (!/\/detail(?:[/?#]|$)/i.test(url)) {
-      return { blocked: false, status: "NOT_DETAIL" };
+      if (lastAgeGuardApplicantKey || ageGuardOcrContext || tmsGuardContext || ageGuardBypassKeys.size > 0) {
+        lastAgeGuardApplicantKey = "";
+        clearAllGuardState();
+        removeAgeGuardBanner();
+      }
+      return { blocked: false, ageBlocked: false, status: "NOT_DETAIL", items: [], affectedKinds: [] };
     }
     let d = prefetchedData;
     if (!d) {
       try {
         d = extractPageData();
       } catch {
-        return { blocked: false, status: "NO_DATA" };
+        return { blocked: false, ageBlocked: false, status: "NO_DATA", items: [], affectedKinds: [] };
       }
     }
     const applicantKey = d.nik || d.no_register || "";
@@ -1792,6 +1958,9 @@
       if (ageGuardOcrContext?.applicantKey && ageGuardOcrContext.applicantKey !== applicantKey) {
         ageGuardOcrContext = null;
       }
+      if (tmsGuardContext?.applicantKey && tmsGuardContext.applicantKey !== applicantKey) {
+        tmsGuardContext = null;
+      }
       closeAgeGuardModal();
     }
     if (applicantKey) {
@@ -1799,13 +1968,14 @@
     }
 
     const ctx = getMatchedAgeGuardOcrContext(applicantKey, url);
+    const matchedTmsCtx = getMatchedGuardContext(tmsGuardContext, applicantKey, url);
     const jenjang = inferAgeGuardJenjang(d.prodi, d.jabatan) || ctx?.jenjang || "";
     const spec = AGE_LIMITS[jenjang] || {
       minYears: 18,
       maxYears: 35,
       minDob: "1991-11-27",
       maxDob: "2008-11-27",
-      tmsId: "3p",
+      tmsId: "3q",
     };
 
     const effectiveDob = d.tgl_lahir_ktp || d.tgl_lahir_ijazah || ctx?.ocrKtpDob || "";
@@ -1818,46 +1988,118 @@
     const hasConflictTms =
       !hasPrimaryTms &&
       Boolean(ijazahViolation || ocrKtpViolation || ocrTrViolation || ctx?.hasOcrUsiaWarn);
+    const ageBlocked = hasPrimaryTms || hasConflictTms;
 
-    if (!hasPrimaryTms && !hasConflictTms) {
-      const ageObj = effectiveDob ? calcAgeOnCutoffIso(effectiveDob) : null;
-      return {
-        blocked: false,
-        status: "MS",
-        jenjang: jenjang || "Umum",
-        ageLabel: ageObj ? ageObj.label : "-",
-        applicantKey,
-      };
-    }
-
-    const offenderDob =
-      (primaryViolation && effectiveDob) ||
-      (ijazahViolation && d.tgl_lahir_ijazah) ||
-      (ocrTrViolation && ctx?.ocrTranskripDob) ||
-      (ocrKtpViolation && ctx?.ocrKtpDob) ||
-      effectiveDob;
-    const ageObj = offenderDob ? calcAgeOnCutoffIso(offenderDob) : null;
+    const offenderDob = ageBlocked
+      ? (primaryViolation && effectiveDob) ||
+        (ijazahViolation && d.tgl_lahir_ijazah) ||
+        (ocrTrViolation && ctx?.ocrTranskripDob) ||
+        (ocrKtpViolation && ctx?.ocrKtpDob) ||
+        effectiveDob
+      : "";
+    const ageObj = (ageBlocked ? offenderDob : effectiveDob)
+      ? calcAgeOnCutoffIso(ageBlocked ? offenderDob : effectiveDob)
+      : null;
     const ageLabel = ageObj ? ageObj.label : "-";
-    const violationKind = primaryViolation || ijazahViolation || ocrTrViolation || ocrKtpViolation || "TOO_OLD";
-    const severity = hasPrimaryTms ? "TMS" : "CONFLICT_TMS";
-    const headline =
-      severity === "TMS"
+    const violationKind = ageBlocked
+      ? primaryViolation || ijazahViolation || ocrTrViolation || ocrKtpViolation || "TOO_OLD"
+      : "";
+    const ageSeverity = ageBlocked ? (hasPrimaryTms ? "TMS" : "CONFLICT_TMS") : "";
+    const ageHeadline = !ageBlocked
+      ? ""
+      : ageSeverity === "TMS"
         ? violationKind === "TOO_YOUNG"
           ? `USIA TMS (Belum 18 Tahun) — ${ageLabel} per 27 Nov 2026`
           : `USIA TMS (Terlalu Tua / Lewat Batas) — ${ageLabel} per 27 Nov 2026`
         : `KONFLIK TGL LAHIR BERPOTENSI USIA TMS (${offenderDob} / ${ageLabel} per 27 Nov 2026)`;
 
+    const rawContextItems = getActiveTmsContextItems(matchedTmsCtx);
+    const docSummary =
+      typeof document !== "undefined" && typeof document.querySelectorAll === "function"
+        ? getAllDocCardValidSummary()
+        : { cards: [] };
+
+    const items = [];
+    const seenItemKeys = new Set();
+    if (ageBlocked) {
+      const ageItemKey = `age|transkrip|${spec.tmsId}`;
+      seenItemKeys.add(ageItemKey);
+      items.push({
+        key: ageItemKey,
+        source: "age",
+        cardKind: "transkrip",
+        targetKind: "transkrip",
+        tmsId: spec.tmsId,
+        title: ageHeadline,
+        detail: `Batas ${jenjang || "Umum"}: ${spec.minYears}–${spec.maxYears} thn per 27 Nov 2026 (lahir ${spec.minDob} s.d. ${spec.maxDob}).`,
+      });
+    }
+
+    const nonAgeItems = [];
+    for (const rawIt of rawContextItems) {
+      if (!rawIt) continue;
+      const isAgeCode = ["3n", "3o", "3p"].includes(rawIt.tmsId) && /usia/i.test(rawIt.title || "");
+      if (ageBlocked && isAgeCode) continue;
+      const targetKind = resolveTmsCardKind(rawIt.cardKind, docSummary);
+      const dedupeKey = `${targetKind}|${rawIt.tmsId}|${String(rawIt.title || "").toLowerCase()}`;
+      if (seenItemKeys.has(dedupeKey)) continue;
+      seenItemKeys.add(dedupeKey);
+      const itemObj = {
+        ...rawIt,
+        targetKind,
+      };
+      items.push(itemObj);
+      nonAgeItems.push(itemObj);
+    }
+
+    if (items.length === 0) {
+      return {
+        blocked: false,
+        ageBlocked: false,
+        ageSeverity: "",
+        status: "MS",
+        jenjang: jenjang || "Umum",
+        ageLabel,
+        applicantKey,
+        items: [],
+        affectedKinds: [],
+      };
+    }
+
+    const affectedKinds = [];
+    for (const it of items) {
+      if (it.targetKind && !affectedKinds.includes(it.targetKind)) {
+        affectedKinds.push(it.targetKind);
+      }
+    }
+
+    const severity = hasPrimaryTms || nonAgeItems.length > 0 ? "TMS" : "CONFLICT_TMS";
+    const cardLabelsText = affectedKinds.map((k) => getTmsCardLabel(k)).join(", ");
+    let headline = ageHeadline;
+    if (!ageBlocked) {
+      headline =
+        nonAgeItems.length === 1
+          ? `${nonAgeItems[0].title}${nonAgeItems[0].tmsId ? ` [${nonAgeItems[0].tmsId}]` : ""}`
+          : `${nonAgeItems.length} Temuan TMS (${cardLabelsText})`;
+    } else if (nonAgeItems.length > 0) {
+      headline = `${ageHeadline} + ${nonAgeItems.length} TMS Lain (${cardLabelsText})`;
+    }
+
     return {
       blocked: true,
+      ageBlocked,
+      ageSeverity,
       severity,
       violationKind,
       headline,
+      items,
+      affectedKinds,
       jenjang: jenjang || "Umum",
       maxYears: spec.maxYears,
       minYears: spec.minYears,
       minDob: spec.minDob,
       maxDob: spec.maxDob,
-      tmsId: spec.tmsId,
+      tmsId: ageBlocked ? spec.tmsId : items.find((x) => x.tmsId)?.tmsId || "",
       ageLabel,
       offenderDob,
       applicantKey,
@@ -1867,6 +2109,10 @@
       tglIjazah: d.tgl_lahir_ijazah || "",
       ocrTranskripDob: ctx?.ocrTranskripDob || "",
     };
+  }
+
+  function evaluatePageAgeGuard(prefetchedData = null) {
+    return evaluatePageTmsGuard(prefetchedData);
   }
 
   function isToggleElCurrentlyValid(el) {
@@ -1911,7 +2157,7 @@
             (b.innerText || b.textContent || "").trim()
           )
         ) ||
-        /Transkrip\s+Nilai|Daftar\s+Nilai|Surat\s+Lamaran|Surat\s+Pernyataan/i.test(
+        /Transkrip\s+Nilai|Daftar\s+Nilai|Surat\s+Lamaran|Surat\s+Pernyataan|Surat\s+Keterangan\s+Disabilitas|Suket\s+Disabilitas|Orang\s+Asli\s+Papua|Suket\s+OAP|Sertifikat\s+Akreditasi/i.test(
           node.innerText || node.textContent || ""
         );
       if ((cbs.length === 1 || (cbs.length === 0 && sws.length === 1)) && hasDocMarker) {
@@ -1928,11 +2174,17 @@
     const btnTexts = btns.map((b) => (b.innerText || b.textContent || "").trim()).join(" ");
     if (/Transkrip|Daftar\s+Nilai/i.test(btnTexts)) return "transkrip";
     if (/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(btnTexts)) return "surat_lamaran";
+    if (/Disabilitas/i.test(btnTexts)) return "disabilitas";
+    if (/Papua|OAP|Akta/i.test(btnTexts)) return "oap";
+    if (/Akreditasi/i.test(btnTexts)) return "akreditasi";
     const txt = String(scope.innerText || scope.textContent || "");
-    if (/Transkrip|Daftar\s+Nilai/i.test(txt) && !/Surat\s+Lamaran/i.test(txt)) return "transkrip";
-    if (/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(txt) && !/Transkrip|Daftar\s+Nilai/i.test(txt)) {
-      return "surat_lamaran";
-    }
+    const matches = [];
+    if (/Transkrip|Daftar\s+Nilai/i.test(txt)) matches.push("transkrip");
+    if (/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(txt)) matches.push("surat_lamaran");
+    if (/Surat\s+Keterangan\s+Disabilitas|Suket\s+Disabilitas|\bDisabilitas\b/i.test(txt)) matches.push("disabilitas");
+    if (/Orang\s+Asli\s+Papua|Suket\s+OAP|\bOAP\b|Akta\s+Kelahiran/i.test(txt)) matches.push("oap");
+    if (/Sertifikat\s+Akreditasi|Akreditasi\s+(?:PT|Perguruan|Program\s+Studi)/i.test(txt)) matches.push("akreditasi");
+    if (matches.length === 1) return matches[0];
     return "other";
   }
 
@@ -1961,6 +2213,8 @@
     let totalCards = 0;
     let transkripValid = null;
     let anyInvalid = false;
+    const cards = [];
+    const byKind = {};
     for (const btn of docBtns) {
       const scope = findDocCardScopeForToggle(btn) || findSingleDocCardContainer(btn);
       if (!scope || seenScopes.has(scope)) continue;
@@ -1969,6 +2223,13 @@
       seenScopes.add(scope);
       totalCards += 1;
       const kind = getDocCardKindFromScope(scope);
+      const entry = { kind, scope, valid: Boolean(state.valid) };
+      cards.push(entry);
+      if (!byKind[kind]) {
+        byKind[kind] = entry;
+      } else if (entry.valid) {
+        byKind[kind] = entry;
+      }
       if (kind === "transkrip") {
         transkripValid = state.valid;
       }
@@ -1976,7 +2237,18 @@
         anyInvalid = true;
       }
     }
-    return { totalCards, transkripValid, anyInvalid };
+    return { totalCards, transkripValid, anyInvalid, cards, byKind };
+  }
+
+  function findDocCardScopeByKind(kind) {
+    if (!kind) return findTranskripCardScopeOnPage();
+    const summary = getAllDocCardValidSummary();
+    const validMatch = summary.cards.find((c) => c.kind === kind && c.valid);
+    if (validMatch?.scope) return validMatch.scope;
+    const anyMatch = summary.cards.find((c) => c.kind === kind);
+    if (anyMatch?.scope) return anyMatch.scope;
+    if (kind === "transkrip") return findTranskripCardScopeOnPage();
+    return null;
   }
 
   function removeAgeGuardBanner() {
@@ -1986,7 +2258,7 @@
 
   function refreshAgeGuardBanner() {
     if (!document.body || typeof document.createElement !== "function") return;
-    const guard = evaluatePageAgeGuard();
+    const guard = evaluatePageTmsGuard();
     if (!guard.blocked) {
       removeAgeGuardBanner();
       return;
@@ -1998,16 +2270,32 @@
       banner.id = AGE_GUARD_BANNER_ID;
       document.body.prepend?.(banner);
     }
-    const dobSummary = [
-      guard.tglKtp ? `KTP: ${guard.tglKtp}` : "",
-      guard.tglIjazah ? `Ijazah: ${guard.tglIjazah}` : "",
-      guard.ocrTranskripDob ? `OCR Transkrip: ${guard.ocrTranskripDob}` : "",
-    ]
-      .filter(Boolean)
+    const affectedLabels = (guard.affectedKinds || []).map((k) => getTmsCardLabel(k)).join(", ");
+    const nonAgeItems = (guard.items || []).filter((it) => it.source !== "age");
+    if (guard.ageBlocked && nonAgeItems.length === 0) {
+      const dobSummary = [
+        guard.tglKtp ? `KTP: ${escapeGuardHtml(guard.tglKtp)}` : "",
+        guard.tglIjazah ? `Ijazah: ${escapeGuardHtml(guard.tglIjazah)}` : "",
+        guard.ocrTranskripDob ? `OCR Transkrip: ${escapeGuardHtml(guard.ocrTranskripDob)}` : "",
+      ]
+        .filter(Boolean)
+        .join(" • ");
+      banner.innerHTML =
+        `<div class="verdok-ag-title">⛔ TAHAN! ${escapeGuardHtml(guard.headline)}</div>` +
+        `<div class="verdok-ag-sub">Jenjang ${escapeGuardHtml(guard.jenjang)} (maks ${guard.maxYears} thn, lahir min ${escapeGuardHtml(guard.minDob)}) • ${dobSummary} • <b>Jangan centang Valid pada Transkrip/Daftar Nilai — pilih Tidak Valid + alasan TMS ${escapeGuardHtml(guard.tmsId)}!</b></div>`;
+      return;
+    }
+
+    const summaryItems = (guard.items || [])
+      .slice(0, 4)
+      .map((it) => {
+        const tag = it.tmsId ? `[${escapeGuardHtml(it.tmsId)}] ` : "";
+        return `${escapeGuardHtml(getTmsCardLabel(it.targetKind || it.cardKind))}: ${tag}${escapeGuardHtml(it.title)}`;
+      })
       .join(" • ");
     banner.innerHTML =
-      `<div class="verdok-ag-title">⛔ TAHAN! ${guard.headline}</div>` +
-      `<div class="verdok-ag-sub">Jenjang ${guard.jenjang} (maks ${guard.maxYears} thn, lahir min ${guard.minDob}) • ${dobSummary} • <b>Jangan centang Valid pada Transkrip/Daftar Nilai — pilih Tidak Valid + alasan TMS ${guard.tmsId}!</b></div>`;
+      `<div class="verdok-ag-title">⛔ TAHAN! ${escapeGuardHtml(guard.headline)}</div>` +
+      `<div class="verdok-ag-sub">${summaryItems} • <b>Jangan centang Valid pada ${escapeGuardHtml(affectedLabels || "kartu TMS")} — pilih Tidak Valid + alasan TMS!</b></div>`;
   }
 
   function scheduleAgeGuardRefresh() {
@@ -2020,7 +2308,7 @@
     if (existing) existing.remove();
   }
 
-  function showAgeGuardModal({ mode = "toggle", guard, triggerEl = null }) {
+  function showAgeGuardModal({ mode = "toggle", cardKind = "transkrip", guard, triggerEl = null, unresolvedKinds = [] }) {
     if (!document.body || typeof document.createElement !== "function") return;
     injectStyles();
     closeAgeGuardModal();
@@ -2028,12 +2316,39 @@
     const modal = document.createElement("div");
     modal.id = AGE_GUARD_MODAL_ID;
     const isSubmit = mode === "submit";
-    const headline = isSubmit
-      ? "TAHAN SUBMIT! Pelamar Ini Usia TMS (Melewati Batas)"
-      : "TAHAN! Jangan Validkan Transkrip / Daftar Nilai";
-    const actionAdvice = isSubmit
-      ? `Kamu hampir meloloskan (MS) pelamar yang umurnya melewati batas! Matikan toggle <b>Valid</b> pada kartu <b>Transkrip / Daftar Nilai</b> lalu pilih alasan TMS <b>${guard.tmsId}</b> sebelum Submit.`
-      : `Per Juknis, alasan TMS usia diinput di kartu <b>Transkrip / Daftar Nilai</b> (kode TMS <b>${guard.tmsId}</b>). Jangan ubah kartu ini ke <b>Valid</b>!`;
+    const activeKinds =
+      isSubmit && Array.isArray(unresolvedKinds) && unresolvedKinds.length > 0
+        ? unresolvedKinds
+        : isSubmit
+          ? guard.affectedKinds || ["transkrip"]
+          : [cardKind];
+    const itemsForModal = (guard.items || []).filter((it) =>
+      isSubmit ? activeKinds.includes(it.targetKind || it.cardKind) : (it.targetKind || it.cardKind) === cardKind
+    );
+    const displayItems = itemsForModal.length > 0 ? itemsForModal : guard.items || [];
+    const onlyAge = Boolean(guard.ageBlocked) && displayItems.every((it) => it.source === "age");
+    const targetCardLabel = getTmsCardLabel(cardKind);
+    const submitCardsLabel = activeKinds.map((k) => getTmsCardLabel(k)).join(", ") || "kartu TMS";
+
+    let headline;
+    let actionAdvice;
+    if (isSubmit) {
+      headline = onlyAge
+        ? "TAHAN SUBMIT! Pelamar Ini Usia TMS (Melewati Batas)"
+        : "TAHAN SUBMIT! Ada Temuan TMS yang Belum Ditandai Tidak Valid";
+      actionAdvice = onlyAge
+        ? `Kamu hampir meloloskan (MS) pelamar yang umurnya melewati batas! Matikan toggle <b>Valid</b> pada kartu <b>Transkrip / Daftar Nilai</b> lalu pilih alasan TMS <b>${escapeGuardHtml(guard.tmsId)}</b> sebelum Submit.`
+        : `Kamu hampir meloloskan (MS) pelamar yang memiliki temuan <b>TMS</b>! Pastikan kartu <b>${escapeGuardHtml(submitCardsLabel)}</b> dalam status <b>Tidak Valid</b> dan pilih alasan TMS sebelum Submit.`;
+    } else {
+      headline = onlyAge
+        ? "TAHAN! Jangan Validkan Transkrip / Daftar Nilai"
+        : `TAHAN! Jangan Validkan ${targetCardLabel}`;
+      const firstCode = displayItems.find((it) => it.tmsId)?.tmsId || guard.tmsId || "";
+      const codeHint = firstCode ? ` (kode TMS <b>${escapeGuardHtml(firstCode)}</b>)` : "";
+      actionAdvice = onlyAge
+        ? `Per Juknis, alasan TMS usia diinput di kartu <b>Transkrip / Daftar Nilai</b> (kode TMS <b>${escapeGuardHtml(guard.tmsId)}</b>). Jangan ubah kartu ini ke <b>Valid</b>!`
+        : `Kartu <b>${escapeGuardHtml(targetCardLabel)}</b> memiliki temuan <b>TMS</b>${codeHint}. Pilih <b>Tidak Valid</b> dan isi alasan TMS — jangan ubah ke <b>Valid</b>!`;
+    }
 
     const card = document.createElement("div");
     card.className = "verdok-ag-card";
@@ -2047,11 +2362,19 @@
 
     const meta = document.createElement("div");
     meta.className = "verdok-ag-meta";
-    meta.innerHTML =
-      `<div><b>Pelamar:</b> ${guard.nama || "-"} ${guard.nik ? `(${guard.nik})` : ""}</div>` +
-      `<div><b>Status Usia:</b> ${guard.headline}</div>` +
-      `<div><b>Tgl Lahir KTP / Ijazah:</b> ${guard.tglKtp || "-"} / ${guard.tglIjazah || "-"}${guard.ocrTranskripDob ? ` • OCR: ${guard.ocrTranskripDob}` : ""}</div>` +
-      `<div><b>Batas ${guard.jenjang}:</b> ${guard.minYears}–${guard.maxYears} thn per 27 Nov 2026 (lahir ${guard.minDob} s.d. ${guard.maxDob})</div>`;
+    const pelamarLine = `<div><b>Pelamar:</b> ${escapeGuardHtml(guard.nama || "-")} ${guard.nik ? `(${escapeGuardHtml(guard.nik)})` : ""}</div>`;
+    const ageLines = onlyAge
+      ? `<div><b>Status Usia:</b> ${escapeGuardHtml(guard.headline)}</div>` +
+        `<div><b>Tgl Lahir KTP / Ijazah:</b> ${escapeGuardHtml(guard.tglKtp || "-")} / ${escapeGuardHtml(guard.tglIjazah || "-")}${guard.ocrTranskripDob ? ` • OCR: ${escapeGuardHtml(guard.ocrTranskripDob)}` : ""}</div>` +
+        `<div><b>Batas ${escapeGuardHtml(guard.jenjang)}:</b> ${guard.minYears}–${guard.maxYears} thn per 27 Nov 2026 (lahir ${escapeGuardHtml(guard.minDob)} s.d. ${escapeGuardHtml(guard.maxDob)})</div>`
+      : displayItems
+          .map((it) => {
+            const lbl = escapeGuardHtml(getTmsCardLabel(it.targetKind || it.cardKind));
+            const code = it.tmsId ? `[${escapeGuardHtml(it.tmsId)}] ` : "";
+            return `<div><b>${lbl}:</b> ${code}${escapeGuardHtml(it.title)}</div>`;
+          })
+          .join("");
+    meta.innerHTML = pelamarLine + ageLines;
 
     const advice = document.createElement("div");
     advice.innerHTML = actionAdvice;
@@ -2065,12 +2388,17 @@
     const holdBtn = document.createElement("button");
     holdBtn.id = "verdok-age-btn-hold";
     holdBtn.className = "verdok-ag-btn-safe";
-    holdBtn.textContent = isSubmit ? "🛡️ Tahan Submit — Cek Transkrip" : "🛡️ Tahan & Batalkan (Tetap Tidak Valid)";
+    holdBtn.textContent = isSubmit
+      ? onlyAge
+        ? "🛡️ Tahan Submit — Cek Transkrip"
+        : "🛡️ Tahan Submit — Cek Kartu TMS"
+      : "🛡️ Tahan & Batalkan (Tetap Tidak Valid)";
     holdBtn.addEventListener("click", () => {
       closeAgeGuardModal();
       if (isSubmit) {
-        const trScope = findTranskripCardScopeOnPage();
-        trScope?.scrollIntoView?.({ block: "center" });
+        const scrollKind = activeKinds[0] || "transkrip";
+        const targetScope = findDocCardScopeByKind(scrollKind);
+        targetScope?.scrollIntoView?.({ block: "center" });
       }
     });
 
@@ -2079,8 +2407,15 @@
     overrideBtn.className = "verdok-ag-btn-override";
     overrideBtn.textContent = isSubmit ? "Tetap Lanjutkan Submit" : "Tetap Validkan (Abaikan)";
     overrideBtn.addEventListener("click", () => {
-      const key = `${mode}|${guard.applicantKey || ""}`;
-      ageGuardBypassKeys.add(key);
+      const appKey = guard.applicantKey || "";
+      if (isSubmit) {
+        ageGuardBypassKeys.add(`submit|${appKey}`);
+      } else {
+        ageGuardBypassKeys.add(`toggle:${cardKind}|${appKey}`);
+        if (cardKind === "transkrip") {
+          ageGuardBypassKeys.add(`toggle|${appKey}`);
+        }
+      }
       closeAgeGuardModal();
       if (triggerEl && typeof triggerEl.click === "function") {
         if (!triggerEl.dataset) triggerEl.dataset = {};
@@ -2103,56 +2438,70 @@
     holdBtn.focus?.();
   }
 
-  function handleAgeGuardInteraction(e, target) {
+  function handleTmsGuardInteraction(e, target) {
     if (!target) return;
     if (typeof target.closest === "function" && target.closest(`#${AGE_GUARD_MODAL_ID}, #${AGE_GUARD_BANNER_ID}`)) {
       return;
     }
 
-    // 1. Guard manual SUBMIT VERIFIKASI / SIMPAN DRAF clicks when age is TMS and Transkrip is still Valid (or no card Invalid)
+    // 1. Guard manual SUBMIT VERIFIKASI / SIMPAN DRAF clicks when any TMS card is still Valid (or no card Invalid)
     const actionBtn = typeof target.closest === "function" ? target.closest('button, a, [role="button"]') : null;
     if (actionBtn) {
       if (actionBtn.dataset?.verdokAgeGuardBypass === "1") return;
       const label = (actionBtn.innerText || actionBtn.textContent || "").trim();
       if (/\b(?:SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF)\b/i.test(label)) {
-        const guard = evaluatePageAgeGuard();
+        const guard = evaluatePageTmsGuard();
         if (guard.blocked && !ageGuardBypassKeys.has(`submit|${guard.applicantKey || ""}`)) {
           const docSummary = getAllDocCardValidSummary();
+          const affected = Array.isArray(guard.affectedKinds) ? guard.affectedKinds : [];
+          const unresolvedKinds = affected.filter((k) =>
+            docSummary.cards.some((c) => c.kind === k && c.valid === true)
+          );
           const shouldHoldSubmit =
-            docSummary.transkripValid === true ||
+            unresolvedKinds.length > 0 ||
             (docSummary.totalCards > 0 && !docSummary.anyInvalid) ||
             docSummary.totalCards === 0;
           if (shouldHoldSubmit) {
             e.preventDefault?.();
             e.stopPropagation?.();
             e.stopImmediatePropagation?.();
-            showAgeGuardModal({ mode: "submit", guard, triggerEl: actionBtn });
+            showAgeGuardModal({ mode: "submit", guard, triggerEl: actionBtn, unresolvedKinds });
           }
         }
         return;
       }
     }
 
-    // 2. Guard manual toggle turning Transkrip/Daftar Nilai ON (Valid) when age is TMS
+    // 2. Guard manual toggle turning an offending TMS card ON (Tidak Valid -> Valid)
     const toggleTrigger = findToggleTriggerFromEventTarget(target);
     if (toggleTrigger) {
       if (toggleTrigger.dataset?.verdokAgeGuardBypass === "1") return;
       const scope = findDocCardScopeForToggle(toggleTrigger);
       if (!scope) return;
       const kind = getDocCardKindFromScope(scope);
-      if (kind !== "transkrip") return;
       const cardToggleState = isCardToggleCurrentlyValid(scope);
       if ((cardToggleState.ok && cardToggleState.valid) || isToggleElCurrentlyValid(toggleTrigger)) {
         return; // never block turning OFF (Valid -> Tidak Valid), including MDC sibling labels
       }
-      const guard = evaluatePageAgeGuard();
-      if (guard.blocked && !ageGuardBypassKeys.has(`toggle|${guard.applicantKey || ""}`)) {
+      const guard = evaluatePageTmsGuard();
+      if (!guard.blocked) return;
+      const affected = Array.isArray(guard.affectedKinds) ? guard.affectedKinds : [];
+      if (!affected.includes(kind)) return;
+      const appKey = guard.applicantKey || "";
+      const hasBypass =
+        ageGuardBypassKeys.has(`toggle:${kind}|${appKey}`) ||
+        (kind === "transkrip" && ageGuardBypassKeys.has(`toggle|${appKey}`));
+      if (!hasBypass) {
         e.preventDefault?.();
         e.stopPropagation?.();
         e.stopImmediatePropagation?.();
-        showAgeGuardModal({ mode: "toggle", guard, triggerEl: toggleTrigger });
+        showAgeGuardModal({ mode: "toggle", cardKind: kind, guard, triggerEl: toggleTrigger });
       }
     }
+  }
+
+  function handleAgeGuardInteraction(e, target) {
+    return handleTmsGuardInteraction(e, target);
   }
 
   function extractQuickDetailIdentity() {
@@ -2563,8 +2912,25 @@
     );
   }
 
-  function setDocumentValidBlockedCheck() {
-    return evaluatePageAgeGuard();
+  function setDocumentValidBlockedCheck(cardKind = "transkrip") {
+    const guard = evaluatePageTmsGuard();
+    if (!guard.blocked) return { blocked: false, blockedByAgeGuard: false, blockedByTmsGuard: false, reason: "" };
+    const affected = Array.isArray(guard.affectedKinds) ? guard.affectedKinds : [];
+    if (!affected.includes(cardKind)) {
+      return { blocked: false, blockedByAgeGuard: false, blockedByTmsGuard: false, reason: "" };
+    }
+    const cardItems = (guard.items || []).filter((it) => (it.targetKind || it.cardKind) === cardKind);
+    const isAge = Boolean(guard.ageBlocked) && cardKind === "transkrip" && cardItems.some((it) => it.source === "age");
+    const detailText =
+      cardItems.map((it) => (it.tmsId ? `[${it.tmsId}] ${it.title}` : it.title)).join("; ") || guard.headline;
+    return {
+      blocked: true,
+      blockedByAgeGuard: isAge,
+      blockedByTmsGuard: true,
+      reason: isAge
+        ? `Diblokir pengaman usia: ${guard.headline}`
+        : `Diblokir pengaman TMS (${getTmsCardLabel(cardKind)}): ${detailText}`,
+    };
   }
 
   if (document.body && /\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) {
@@ -2583,12 +2949,13 @@
     if (!/Transkrip|Daftar\s+Nilai/i.test(label)) {
       return { ok: false, reason: "Auto-centang Valid hanya diizinkan untuk kartu Transkrip/Daftar Nilai." };
     }
-    const ageGuard = setDocumentValidBlockedCheck();
-    if (ageGuard.blocked) {
+    const tmsGuard = setDocumentValidBlockedCheck("transkrip");
+    if (tmsGuard.blocked) {
       return {
         ok: false,
-        blockedByAgeGuard: true,
-        reason: `Diblokir pengaman usia: ${ageGuard.headline}`,
+        blockedByAgeGuard: tmsGuard.blockedByAgeGuard,
+        blockedByTmsGuard: true,
+        reason: tmsGuard.reason,
       };
     }
 
@@ -2615,6 +2982,14 @@
     }
     if (!/Surat\s+Lamaran|Surat\s+Pernyataan/i.test(label)) {
       return { ok: false, reason: "Aksi ini hanya diizinkan untuk kartu Surat Lamaran & Pernyataan." };
+    }
+    const tmsGuard = setDocumentValidBlockedCheck("surat_lamaran");
+    if (tmsGuard.blocked) {
+      return {
+        ok: false,
+        blockedByTmsGuard: true,
+        reason: tmsGuard.reason,
+      };
     }
 
     const allButtons = Array.from(document.querySelectorAll("button"));
@@ -4994,12 +5369,12 @@
       return true;
     }
 
-    if (msg?.type === "GET_PAGE_AGE_GUARD_STATUS") {
+    if (msg?.type === "GET_PAGE_AGE_GUARD_STATUS" || msg?.type === "GET_PAGE_TMS_GUARD_STATUS") {
       try {
         refreshAgeGuardBanner();
         sendResponse({
           ok: true,
-          guard: evaluatePageAgeGuard(),
+          guard: evaluatePageTmsGuard(),
           docSummary: getAllDocCardValidSummary(),
         });
       } catch (err) {
@@ -5008,19 +5383,10 @@
       return true;
     }
 
-    if (msg?.type === "SET_PAGE_AGE_GUARD_CONTEXT") {
+    if (msg?.type === "SET_PAGE_AGE_GUARD_CONTEXT" || msg?.type === "SET_PAGE_TMS_GUARD_CONTEXT") {
       try {
-        ageGuardOcrContext = {
-          applicantKey: String(msg.applicantKey || "").trim(),
-          url: String(msg.url || window.location?.href || ""),
-          jenjang: String(msg.jenjang || "").trim(),
-          hasUsiaTms: Boolean(msg.hasUsiaTms),
-          hasOcrUsiaWarn: Boolean(msg.hasOcrUsiaWarn),
-          ocrKtpDob: String(msg.ocrKtpDob || "").trim(),
-          ocrTranskripDob: String(msg.ocrTranskripDob || "").trim(),
-        };
-        refreshAgeGuardBanner();
-        sendResponse({ ok: true, guard: evaluatePageAgeGuard() });
+        const guard = applyTmsGuardContextMessage(msg);
+        sendResponse({ ok: true, guard });
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });
       }

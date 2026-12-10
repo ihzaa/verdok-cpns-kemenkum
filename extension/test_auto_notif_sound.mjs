@@ -816,3 +816,219 @@ test("Hunt skip counter badge (#s1MsHuntCounterBadge) and skipped-set clearing o
   await h.tick();
   assert.ok(!lastStateMsg?.excludeNiks?.includes(skippedNik));
 });
+
+test("Combined TMS + MS mode plays 'tms_found' on TMS HIT, 'ms_found' on MS HIT, and stays completely silent on skips", async () => {
+  let activeScenario = "tms_biodata";
+  let pageState = { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 };
+
+  const makeCombinedDetail = (nik, ipk = "3.50") => ({
+    pageType: "detail",
+    detailReady: true,
+    isSltaDetail: false,
+    isS1Detail: true,
+    applicantKey: nik,
+    url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+    pageData: {
+      url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+      nik,
+      no_register: `3004${nik.slice(4)}`,
+      nama: "PELAMAR COMBINED",
+      tempat_lahir_ktp: "BANDUNG",
+      tempat_lahir_ijazah: "BANDUNG",
+      formasi: "Umum",
+      jenis_formasi: "UMUM",
+      lokasi_formasi: "Kementerian Hukum - Kantor Wilayah",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Ilmu Hukum",
+      perguruan_tinggi: "Universitas Padjadjaran",
+      ipk,
+      tgl_lahir_ktp: "1998-06-15",
+      tgl_lahir_ijazah: "1998-06-15",
+      tgl_ijazah_doc: "2023-07-20",
+      tahun_lulus: "2023",
+      meterai_info: "Berkas menggunakan meterai tempel",
+      docs: [
+        { url: "https://sscasn/ktp.jpg", label: "e-KTP", kind: "image", docType: "ktp", mode: "direct" },
+        { buttonText: "Transkrip Nilai", label: "Transkrip Nilai", kind: "pdf", docType: "transkrip", mode: "modal_button" },
+        { buttonText: "Surat Lamaran dan Pernyataan", label: "Surat Lamaran dan Pernyataan", kind: "pdf", docType: "surat_lamaran", mode: "modal_button" },
+      ],
+    },
+  });
+
+  const h = buildSidepanelSoundHarness({
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: true,
+      s1MsHuntEnabled: true,
+      s1MsHuntStrictProdiIpk: true,
+      s1MsHuntStrictLamaran: false,
+    },
+    onMessage: (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") return { ok: true, state: pageState };
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        const isTr = /Transkrip/i.test(msg.buttonText);
+        return { ok: true, base64: Buffer.from("%PDF-1.4\n").toString("base64"), contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${isTr ? "tr" : "sl"}` };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+      if (msg.type === "EXIT_DETAIL_TO_LIST") {
+        pageState = { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 };
+        return { ok: true, method: "close" };
+      }
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/pdf-page-count")) {
+        return { ok: true, json: async () => ({ ok: true, page_count: 2 }) };
+      }
+      if (url.endsWith("/analyze")) {
+        const dt = init?.body?.get?.("doc_type");
+        const nik = pageState.applicantKey;
+        if (dt === "transkrip") {
+          if (activeScenario === "skip_warn") {
+            return {
+              ok: true,
+              json: async () => ({
+                ok: true,
+                corrupt: false,
+                doc_type: "transkrip",
+                page_count: 2,
+                ipk_found: 3.5,
+                identity: { nik, nama: "PELAMAR COMBINED", tgl_lahir: "1998-06-15" },
+                cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+                checks: {
+                  title_ok: true,
+                  bottom_stamp: true,
+                  transkrip_color: true,
+                  ipk_found: 3.5,
+                  ipk_matches_ref: true,
+                  prodi_found: "Ilmu Hukum",
+                  prodi_matches_ref: true,
+                  grad_date_found: "2023-07-15",
+                  akred_present: true,
+                  akred_pt_ok: true,
+                  akred_prodi_ok: true,
+                  akred_source_ok: true,
+                  akred_pt_checked: true,
+                  akred_pt_matches_ref: true,
+                  akred_prodi_checked: true,
+                  akred_prodi_matches_ref: true,
+                  akred_ranges: [["2020-01-01", "2025-01-01"]],
+                  akred_validity: "expired",
+                },
+                findings: [{ severity: "WARN", title: "Masa berlaku akreditasi kedaluwarsa", tms_id: "4b" }],
+              }),
+            };
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              corrupt: false,
+              doc_type: "transkrip",
+              page_count: 2,
+              ipk_found: 3.5,
+              identity: { nik, nama: "PELAMAR COMBINED", tgl_lahir: "1998-06-15" },
+              cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+              checks: {
+                title_ok: true,
+                bottom_stamp: true,
+                transkrip_color: true,
+                ipk_found: 3.5,
+                ipk_matches_ref: true,
+                prodi_found: "Ilmu Hukum",
+                prodi_matches_ref: true,
+                grad_date_found: "2023-07-15",
+                akred_present: true,
+                akred_pt_ok: true,
+                akred_prodi_ok: true,
+                akred_source_ok: true,
+                akred_pt_checked: true,
+                akred_pt_matches_ref: true,
+                akred_prodi_checked: true,
+                akred_prodi_matches_ref: true,
+                akred_ranges: [["2020-01-01", "2025-01-01"]],
+                akred_validity: "valid",
+              },
+              findings: [{ severity: "MS", title: "Transkrip + Akreditasi MS", tms_id: "" }],
+            }),
+          };
+        }
+        if (dt === "ktp") {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              corrupt: false,
+              doc_type: "ktp",
+              page_count: 1,
+              identity: { nik, nama: "PELAMAR COMBINED", tgl_lahir: "1998-06-15" },
+              cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+              findings: [{ severity: "MS", title: "KTP MS", tms_id: "" }],
+            }),
+          };
+        }
+        if (dt === "surat_lamaran") {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              corrupt: false,
+              doc_type: "surat_lamaran",
+              page_count: 2,
+              identity: { nik, nama: "PELAMAR COMBINED", tgl_lahir: "1998-06-15" },
+              cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+              checks: {
+                tujuan_status: "ms",
+                lamaran_fields: { checked: true, has_issue: false },
+                pernyataan_points: { missing_numbers: [], extra_numbers: [], butir_count: 11, complete: true },
+              },
+              surat_lamaran_auth: {
+                eligible_auto_valid: true,
+                meterai: { confidence: "high", kind: "meterai_tempel", colored: true },
+                signature: { confidence: "high", kind: "ttd_basah", ink_color: "black" },
+                block_reasons: [],
+              },
+              findings: [{ severity: "MS", title: "Lamaran MS", tms_id: "" }],
+            }),
+          };
+        }
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+
+  await h.flush();
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  // 1) TMS Biodata HIT -> plays "tms_found"
+  activeScenario = "tms_biodata";
+  pageState = makeCombinedDetail("3271000000007001", "2.40");
+  h.advanceMs(200);
+  await h.tick();
+  assert.equal(h.soundEvents.length, 1);
+  assert.equal(h.soundEvents[0].kind, "tms_found");
+
+  // Back to list
+  pageState = { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 };
+  h.advanceMs(200);
+  await h.tick();
+
+  // 2) 2-page WARN 4b skip -> stays completely SILENT
+  activeScenario = "skip_warn";
+  pageState = makeCombinedDetail("3271000000007002", "3.50");
+  h.advanceMs(200);
+  await h.tick();
+  assert.equal(h.soundEvents.length, 1, "Skip in combined mode must stay silent");
+  assert.equal(pageState.pageType, "list");
+
+  // 3) 2-page strict MS HIT -> plays "ms_found"
+  activeScenario = "ms_clean";
+  pageState = makeCombinedDetail("3271000000007003", "3.50");
+  h.advanceMs(200);
+  await h.tick();
+  assert.equal(h.soundEvents.length, 2, "MS HIT in combined mode must chime");
+  assert.equal(h.soundEvents[1].kind, "ms_found");
+});

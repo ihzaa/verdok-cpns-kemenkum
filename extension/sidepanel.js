@@ -21,6 +21,7 @@ let CURRENT_APPLICANT_META = {
   jenis_formasi: "",
   lokasi_formasi: "",
   perguruan_tinggi: "",
+  meterai_info: "",
 };
 
 function cleanMetaField(val) {
@@ -854,6 +855,7 @@ async function readFromActiveTab(prefetchedData = null) {
       jenis_formasi: d.jenis_formasi || d.formasi || "",
       lokasi_formasi: d.lokasi_formasi || "",
       perguruan_tinggi: d.perguruan_tinggi || "",
+      meterai_info: d.meterai_info || "",
     };
 
     $("inFormasi").value = d.formasi || "Umum";
@@ -2099,11 +2101,212 @@ async function runQuickSltaCheck(prefetchedData = null) {
   }
 }
 
+  const S1_HUNT_ANALYZE_TIMEOUT_MS = 20000;
+  const s1ActiveAbortCtrls = new Set();
+  let s1RequestEpoch = 0;
+
+  function registerS1AbortController(timeoutMs = 0) {
+    if (typeof AbortController !== "function") {
+      const sig =
+        timeoutMs > 0 && typeof AbortSignal?.timeout === "function"
+          ? AbortSignal.timeout(timeoutMs)
+          : undefined;
+      return { ctrl: null, signal: sig, cleanup: () => {} };
+    }
+    const ctrl = new AbortController();
+    s1ActiveAbortCtrls.add(ctrl);
+    let timeoutId = null;
+    if (timeoutMs > 0) {
+      timeoutId = setTimeout(() => {
+        try {
+          ctrl.abort();
+        } catch {
+          // ignore abort error
+        }
+      }, timeoutMs);
+    }
+    return {
+      ctrl,
+      signal: ctrl.signal,
+      cleanup: () => {
+        if (timeoutId) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        s1ActiveAbortCtrls.delete(ctrl);
+      },
+    };
+  }
+
+  function abortAllS1Requests() {
+    s1RequestEpoch += 1;
+    for (const ctrl of Array.from(s1ActiveAbortCtrls)) {
+      try {
+        ctrl.abort();
+      } catch {
+        // ignore abort error
+      }
+    }
+    s1ActiveAbortCtrls.clear();
+  }
+
+  const INLINE_AKRED_QUALIFIED_LABEL_SRC =
+    "(?:(?:status|peringkat|hasil|keterangan)\\s+)?(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|accreditation(?:\\s+status)?)(?:\\s+(?:institusi|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?";
+  const INLINE_AKRED_NEGATION_RE = new RegExp(
+    `\\b(?:tidak|belum|bukan|non[\\s\\-]*)\\s*(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\\b|` +
+      `\\b(?:not|non[\\s\\-]*)?\\s*\\bunaccredited\\b|\\b(?:not(?:\\s+yet)?|non[\\s\\-]*)\\s*accredited\\b|` +
+      `\\b${INLINE_AKRED_QUALIFIED_LABEL_SRC}\\s*[:=\\-–—]+\\s*(?:tidak|belum|bukan|non|none|null|nil|n\\/?a|kosong)\\b|` +
+      `\\b${INLINE_AKRED_QUALIFIED_LABEL_SRC}\\s*[:=]\\s*[\\-–—]+\\s*(?:$|\\()`,
+    "i"
+  );
+  const INLINE_AKRED_HEADER_ONLY_RE = new RegExp(
+    `\\b${INLINE_AKRED_QUALIFIED_LABEL_SRC}\\s*[:=\\-–—]?\\s*$`,
+    "i"
+  );
+  const INLINE_AKRED_MS_STRONG_RE = new RegExp(
+    "\\bter[\\s\\-]*akred[il1]tas[il1]?\\b|" +
+      "\\baccredited\\b|" +
+      "\\baccreditation\\s*(?:status|grade|rank|by|:)|" +
+      "\\bakred[il1]tas[il1]?\\s+(?:institusi|perguruan\\s+tinggi|program\\s+studi|prodi|ban[\\s\\-]*pt|lam[\\s\\-]*\\w+)\\b|" +
+      "\\b(?:status|peringkat|sk|no\\.?|nomor|keputusan|sertifikat|surat\\s+keterangan)\\s+akred[il1]tas[il1]?\\b|" +
+      "\\bakred[il1]tas[il1]?\\s*[:=\\-–—]\\s*(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])\\b|\\d|sk\\b|no\\.?|nomor\\b|peringkat\\b|status\\b|sertifikat\\b|ban|lam)|" +
+      "\\bakred[il1]tas[il1]?\\s*[:=\\-–—]?\\s*\\(\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])\\s*\\)|" +
+      "\\b(?:sk|keputusan|no\\.?|nomor)[^\\n]{0,40}(?:ban[\\s\\-]*pt|lam[\\s\\-]*(?:ptkes|ptip|pt\\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi))\\b",
+    "i"
+  );
+  const INLINE_AKRED_GRADE_LINE_RE =
+    /\bakred[il1]tas[il1]?\s+["'“”‘’]?(?:unggul|baik(?:\s+sekali)?|[abc])["'“”‘’]?\b/i;
+  const INLINE_AKRED_LABEL_END_RE = /\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*$/i;
+  const INLINE_COURSE_ROW_PREFIX_RE = /^\s*\d{1,3}\s*[.)]?\s+/;
+
+  function isStrongInlineAkredText(rawText) {
+    const unwrapped = String(rawText || "").replace(/(\bter)-\s*\n\s*(akred[il1]tas[il1]?\b)/gi, "$1$2");
+    const lines = unwrapped
+      .split(/\r?\n/)
+      .map((ln) => ln.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx];
+      if (INLINE_AKRED_NEGATION_RE.test(line)) continue;
+      if (
+        idx + 1 < lines.length &&
+        (/[:=\-–—]\s*$/.test(line) || INLINE_AKRED_HEADER_ONLY_RE.test(line)) &&
+        INLINE_AKRED_NEGATION_RE.test(`${line} ${lines[idx + 1]}`)
+      ) {
+        continue;
+      }
+      const isCourseRow = INLINE_COURSE_ROW_PREFIX_RE.test(line);
+      if (INLINE_AKRED_MS_STRONG_RE.test(line)) return true;
+      if (!isCourseRow && INLINE_AKRED_GRADE_LINE_RE.test(line)) return true;
+      if (!isCourseRow && idx + 1 < lines.length && INLINE_AKRED_LABEL_END_RE.test(line)) {
+        const joined = `${line} ${lines[idx + 1]}`;
+        if (INLINE_AKRED_NEGATION_RE.test(joined)) continue;
+        if (INLINE_AKRED_MS_STRONG_RE.test(joined) || INLINE_AKRED_GRADE_LINE_RE.test(joined)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) {
+    const checks = transkripData?.checks;
+    const prodiOcrFound = checks?.prodi_found || "";
+    const prodiOcrCheck =
+      prodiOcrFound && jabatan
+        ? window.VerdokRulesEngine.checkProdi(jabatan, prodiOcrFound, "S-1", RULES)
+        : null;
+    const isOfficialPair = (candProdi) => {
+      if (!candProdi || !prodi) return false;
+      if (typeof window.VerdokRulesEngine?.isOfficialMsEquivalentPair === "function") {
+        return window.VerdokRulesEngine.isOfficialMsEquivalentPair(jabatan, candProdi, prodi, RULES);
+      }
+      return Boolean(window.VerdokRulesEngine?.isHukumSynonymPair?.(candProdi, prodi));
+    };
+
+    if (
+      checks?.prodi_matches_ref === false &&
+      prodiCheck?.severity === "MS" &&
+      prodiOcrCheck?.severity === "MS" &&
+      isOfficialPair(prodiOcrFound)
+    ) {
+      checks.prodi_matches_ref = true;
+      if (Array.isArray(transkripData.findings)) {
+        transkripData.findings = transkripData.findings.map((f) =>
+          f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
+            ? {
+                severity: "MS",
+                title: `Prodi di Transkrip Sesuai (${prodiOcrFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
+                detail: `Program Studi "${prodiOcrFound}" pada Transkrip disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
+                tms_id: "",
+              }
+            : f
+        );
+      }
+    }
+
+    const akredProdiFound = checks?.akred_prodi_found || "";
+    if (
+      checks?.akred_prodi_matches_ref === false &&
+      prodiCheck?.severity === "MS" &&
+      (!prodiOcrCheck || prodiOcrCheck.severity === "MS") &&
+      isOfficialPair(akredProdiFound)
+    ) {
+      checks.akred_prodi_matches_ref = true;
+      if (Array.isArray(transkripData.findings)) {
+        transkripData.findings = transkripData.findings.map((f) =>
+          f && f.severity === "WARN" && /Prodi pada Akreditasi Berbeda/i.test(f.title || "")
+            ? {
+                severity: "MS",
+                title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
+                detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
+                tms_id: "",
+              }
+            : f
+        );
+      }
+    }
+
+    // Graceful pre-restart inline-MS reconciliation when akred_inline_ms is absent from an older server
+    if (
+      checks &&
+      !checks.akred_present &&
+      checks.akred_inline_detected &&
+      typeof checks.akred_inline_ms !== "boolean"
+    ) {
+      const inlineText = String(checks.akred_inline_text || "").trim();
+      const strong = isStrongInlineAkredText(inlineText);
+      const pageCount = Number(transkripData.page_count) || 1;
+      const inlineBlockedByExtraPage =
+        pageCount >= 2 && (Boolean(checks.any_page_blurry) || Boolean(checks.has_sparse_extra_page));
+      checks.akred_inline_ms = strong;
+      if (strong && !inlineBlockedByExtraPage && Array.isArray(transkripData.findings)) {
+        transkripData.findings = transkripData.findings.map((f) =>
+          f &&
+          f.severity === "WARN" &&
+          String(f.tms_id || "").trim().toLowerCase() === "4a" &&
+          /Keterangan Akreditasi di Transkrip/i.test(f.title || "")
+            ? {
+                severity: "MS",
+                title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)",
+                detail: `Terbaca keterangan terakreditasi eksplisit pada halaman Transkrip ("${inlineText}") (PDF ${pageCount} hal).`,
+                tms_id: "",
+              }
+            : f
+        );
+      }
+    }
+
+    return { prodiOcrFound, prodiOcrCheck };
+  }
+
   // --- Mode Cepat S-1 Formasi Umum (Pipelined Parallel: e-KTP + Transkrip/Akreditasi + Surat Lamaran) ---
   async function runQuickS1Check(prefetchedData = null, opts = {}) {
     const validPrefetch = prefetchedData && Array.isArray(prefetchedData.docs) ? prefetchedData : null;
     const prefetchedTranskripBlob = opts?.prefetchedTranskripBlob?.ok ? opts.prefetchedTranskripBlob : null;
     const prefetchedTranskripOcr = opts?.prefetchedTranskripOcr?.ok ? opts.prefetchedTranskripOcr : null;
+    const deferPageMutations = Boolean(opts?.deferPageMutations);
+    const myEpoch = s1RequestEpoch;
     const tStart = performance.now();
     const btn = $("btnQuickSlta");
     const out = $("sltaQuickResults");
@@ -2118,12 +2321,15 @@ async function runQuickSltaCheck(prefetchedData = null) {
 
     try {
       await readFromActiveTab(validPrefetch);
+      if (deferPageMutations && myEpoch !== s1RequestEpoch) {
+        return { ok: false, aborted: true, error: "Dibatalkan." };
+      }
 
-      const formasi = $("inFormasi").value || "Umum";
-      const jabatan = $("inJabatan").value || CURRENT_APPLICANT_META.jabatan || "";
-      const prodi = $("inProdi").value || CURRENT_APPLICANT_META.prodi || "";
-      const ipk = $("inIpk").value || CURRENT_APPLICANT_META.ipk || "";
-      const jenjang = $("inJenjang").value || inferJenjang(prodi);
+      const formasi = ($("inFormasi").value || "Umum").trim() || "Umum";
+      const jabatan = ($("inJabatan").value || CURRENT_APPLICANT_META.jabatan || "").trim();
+      const prodi = ($("inProdi").value || CURRENT_APPLICANT_META.prodi || "").trim();
+      const ipk = ($("inIpk").value || CURRENT_APPLICANT_META.ipk || "").trim();
+      const jenjang = ($("inJenjang").value || inferJenjang(prodi)).trim();
 
       // Strict S-1 Formasi Umum guard (rejects Cum Laude, Disabilitas, OAP, D-IV, D-III, S-2, SLTA)
       const s1Eligibility = window.VerdokRulesEngine?.isS1UmumApplicant
@@ -2153,7 +2359,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
             detail: "Usia, Prodi & IPK SSCASN sudah dicek di bawah, tapi scan e-KTP, Transkrip+Akreditasi & Surat Lamaran butuh ./start.sh menyala di http://127.0.0.1:8765.",
           })
         );
-        return { ok: false, error: "Local OCR Server offline (jalankan ./start.sh)." };
+        return { ok: false, isNetworkOrServerError: true, error: "Local OCR Server offline (jalankan ./start.sh)." };
       }
 
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -2206,6 +2412,11 @@ async function runQuickSltaCheck(prefetchedData = null) {
       };
 
       const postBlobToOcr = async (blobResp, docType, referenceObj, flagKey) => {
+        if (deferPageMutations && myEpoch !== s1RequestEpoch) {
+          const abortErr = new Error("Dibatalkan.");
+          abortErr.isAborted = true;
+          throw abortErr;
+        }
         const ext = (blobResp.contentType || "").includes("pdf")
           ? "pdf"
           : (blobResp.contentType || "").includes("jpeg")
@@ -2219,15 +2430,32 @@ async function runQuickSltaCheck(prefetchedData = null) {
         if (referenceObj && Object.values(referenceObj).some(Boolean)) {
           fd.append("reference_json", JSON.stringify(referenceObj));
         }
-        const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
-        if (!ocrResp.ok) throw new Error(`OCR HTTP ${ocrResp.status}`);
-        const ocrData = await ocrResp.json();
-        doneFlags[flagKey] = true;
-        updateProgressText();
-        return ocrData;
+        const reqAbort = registerS1AbortController(deferPageMutations ? S1_HUNT_ANALYZE_TIMEOUT_MS : 0);
+        try {
+          const fetchOpts = { method: "POST", body: fd };
+          if (reqAbort.signal) fetchOpts.signal = reqAbort.signal;
+          const ocrResp = await fetch(`${OCR_SERVER}/analyze`, fetchOpts);
+          if (!ocrResp.ok) {
+            const httpErr = new Error(`OCR HTTP ${ocrResp.status}`);
+            httpErr.httpStatus = ocrResp.status;
+            httpErr.isNetworkOrServerError = ocrResp.status >= 500;
+            throw httpErr;
+          }
+          const ocrData = await ocrResp.json();
+          doneFlags[flagKey] = true;
+          updateProgressText();
+          return ocrData;
+        } catch (err) {
+          if (err && typeof err === "object" && typeof err.isNetworkOrServerError !== "boolean") {
+            err.isNetworkOrServerError = true;
+          }
+          throw err;
+        } finally {
+          reqAbort.cleanup();
+        }
       };
 
-      const fetchDocFromTab = async (doc, opts = {}) => {
+      const fetchDocFromTab = async (doc, docOpts = {}) => {
         if (!doc) return { ok: false, missing: true, error: "Dokumen tidak ditemukan di halaman." };
         const msg =
           doc.mode === "modal_button"
@@ -2236,7 +2464,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
                 buttonText: doc.buttonText,
                 // Always keep PDF viewers open so verifier can visually inspect Transkrip, Akreditasi & Lamaran
                 autoClose: false,
-                excludeUrls: opts.excludeUrls || [],
+                excludeUrls: docOpts.excludeUrls || [],
               }
             : { type: "FETCH_DOC_BLOB", url: doc.url };
         return chrome.tabs.sendMessage(tab.id, msg);
@@ -2298,7 +2526,13 @@ async function runQuickSltaCheck(prefetchedData = null) {
           }
         }
         return firstResult;
-      })().catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+      })().catch((err) => ({
+        errorResp: {
+          ok: false,
+          error: err.message,
+          isNetworkOrServerError: Boolean(err?.isNetworkOrServerError),
+        },
+      }));
 
       // 2) Simultaneously fetch Transkrip+Akreditasi and Surat Lamaran PDFs & fire OCR as bytes arrive
       let trOcrPromise = Promise.resolve({ errorResp: { ok: false, missing: true, error: "Dokumen tidak ditemukan." } });
@@ -2313,7 +2547,13 @@ async function runQuickSltaCheck(prefetchedData = null) {
       } else if (trBlobResp?.ok) {
         trOcrPromise = postBlobToOcr(trBlobResp, "transkrip", s1TranskripRef, "tr")
           .then((data) => ({ data }))
-          .catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+          .catch((err) => ({
+            errorResp: {
+              ok: false,
+              error: err.message,
+              isNetworkOrServerError: Boolean(err?.isNetworkOrServerError),
+            },
+          }));
       } else {
         doneFlags.tr = true;
         trOcrPromise = Promise.resolve({ errorResp: trBlobResp });
@@ -2351,7 +2591,13 @@ async function runQuickSltaCheck(prefetchedData = null) {
         const s1LamaranRef = buildSuratLamaranRef(initialRef, "Umum");
         slOcrPromise = postBlobToOcr(slBlobResp, "surat_lamaran", s1LamaranRef, "sl")
           .then((data) => ({ data }))
-          .catch((err) => ({ errorResp: { ok: false, error: err.message } }));
+          .catch((err) => ({
+            errorResp: {
+              ok: false,
+              error: err.message,
+              isNetworkOrServerError: Boolean(err?.isNetworkOrServerError),
+            },
+          }));
       } else {
         doneFlags.sl = true;
         slOcrPromise = Promise.resolve({
@@ -2363,6 +2609,18 @@ async function runQuickSltaCheck(prefetchedData = null) {
 
       updateProgressText();
       const [ktpRes, trRes, slRes, expandKtpRes] = await Promise.all([ktpTask, trOcrPromise, slOcrPromise, expandKtpPromise]);
+      if (deferPageMutations && myEpoch !== s1RequestEpoch) {
+        return { ok: false, aborted: true, error: "Dibatalkan." };
+      }
+
+      const ocrServerErrRes = [ktpRes, trRes, slRes].find((r) => r?.errorResp?.isNetworkOrServerError);
+      if (deferPageMutations && ocrServerErrRes) {
+        return {
+          ok: false,
+          isNetworkOrServerError: true,
+          error: ocrServerErrRes.errorResp.error || "Local OCR Server bermasalah.",
+        };
+      }
 
       const ktpData = ktpRes?.data || null;
       const transkripData = trRes?.data || null;
@@ -2381,30 +2639,44 @@ async function runQuickSltaCheck(prefetchedData = null) {
         ktpRef.nama !== initialRef.nama ||
         ktpRef.tempat_lahir !== initialRef.tempat_lahir ||
         ktpRef.tgl_lahir !== initialRef.tgl_lahir;
+      let crosscheckServerErr = "";
       if (refChanged) {
         const reconcile = async (docData, docType) => {
           if (!docData?.identity) return;
+          const ccAbort = registerS1AbortController(deferPageMutations ? S1_HUNT_ANALYZE_TIMEOUT_MS : 0);
           try {
-            const ccResp = await fetch(`${OCR_SERVER}/crosscheck`, {
+            const fetchOpts = {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ doc_type: docType, identity: docData.identity, reference: ktpRef }),
-            });
+            };
+            if (ccAbort.signal) fetchOpts.signal = ccAbort.signal;
+            const ccResp = await fetch(`${OCR_SERVER}/crosscheck`, fetchOpts);
             if (ccResp.ok) {
               const newCc = await ccResp.json();
               const oldCcTitles = new Set((docData.cross_check?.findings || []).map((f) => f.title));
               docData.findings = (docData.findings || []).filter((f) => !oldCcTitles.has(f.title));
               if (newCc.findings?.length) docData.findings.push(...newCc.findings);
               docData.cross_check = newCc;
+            } else if (ccResp.status >= 500) {
+              crosscheckServerErr = `OCR HTTP ${ccResp.status} saat crosscheck`;
             }
-          } catch {
-            // keep original cross-check
+          } catch (err) {
+            crosscheckServerErr = err?.message || "Gagal menghubungi /crosscheck";
+          } finally {
+            ccAbort.cleanup();
           }
         };
         await Promise.all([
           reconcile(transkripData, "transkrip"),
           reconcile(lamaranData, "surat_lamaran"),
         ]);
+        if (deferPageMutations && myEpoch !== s1RequestEpoch) {
+          return { ok: false, aborted: true, error: "Dibatalkan." };
+        }
+        if (deferPageMutations && crosscheckServerErr) {
+          return { ok: false, isNetworkOrServerError: true, error: crosscheckServerErr };
+        }
       }
 
       const renderDocCard = (resObj, labelPrefix, preferredTmsId = "") => {
@@ -2467,69 +2739,14 @@ async function runQuickSltaCheck(prefetchedData = null) {
           });
         }
       }
-      void pushAgeGuardContextToTab(tab.id, {
-        applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || "",
-        jenjang: "S-1",
-        usiaChecks,
-        ocrKtpDob: ktpRaw.tgl_lahir || "",
-        ocrTranskripDob: ocrTrDobS1,
-      });
+
       const prodiCheck = window.VerdokRulesEngine.checkProdi(jabatan, prodi, "S-1", RULES);
-      const prodiOcrFound = transkripData?.checks?.prodi_found || "";
-      const prodiOcrCheck =
-        prodiOcrFound && jabatan
-          ? window.VerdokRulesEngine.checkProdi(jabatan, prodiOcrFound, "S-1", RULES)
-          : null;
-      // Reconcile official KOMPULIR KUALDIK Col C <-> Col D MS equivalents (including Hukum <-> Ilmu Hukum when both MS)
-      const isOfficialPair = (candProdi) => {
-        if (!candProdi || !prodi) return false;
-        if (typeof window.VerdokRulesEngine?.isOfficialMsEquivalentPair === "function") {
-          return window.VerdokRulesEngine.isOfficialMsEquivalentPair(jabatan, candProdi, prodi, RULES);
-        }
-        return Boolean(window.VerdokRulesEngine?.isHukumSynonymPair?.(candProdi, prodi));
-      };
-      if (
-        transkripData?.checks?.prodi_matches_ref === false &&
-        prodiCheck?.severity === "MS" &&
-        prodiOcrCheck?.severity === "MS" &&
-        isOfficialPair(prodiOcrFound)
-      ) {
-        transkripData.checks.prodi_matches_ref = true;
-        if (Array.isArray(transkripData.findings)) {
-          transkripData.findings = transkripData.findings.map((f) =>
-            f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
-              ? {
-                  severity: "MS",
-                  title: `Prodi di Transkrip Sesuai (${prodiOcrFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
-                  detail: `Program Studi "${prodiOcrFound}" pada Transkrip disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
-                  tms_id: "",
-                }
-              : f
-          );
-        }
-      }
-      // Also reconcile Akreditasi Prodi name when it uses the official Col D MS equivalent of SSCASN Prodi
-      const akredProdiFound = transkripData?.checks?.akred_prodi_found || "";
-      if (
-        transkripData?.checks?.akred_prodi_matches_ref === false &&
-        prodiCheck?.severity === "MS" &&
-        (!prodiOcrCheck || prodiOcrCheck.severity === "MS") &&
-        isOfficialPair(akredProdiFound)
-      ) {
-        transkripData.checks.akred_prodi_matches_ref = true;
-        if (Array.isArray(transkripData.findings)) {
-          transkripData.findings = transkripData.findings.map((f) =>
-            f && f.severity === "WARN" && /Prodi pada Akreditasi Berbeda/i.test(f.title || "")
-              ? {
-                  severity: "MS",
-                  title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
-                  detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
-                  tms_id: "",
-                }
-              : f
-          );
-        }
-      }
+      const { prodiOcrFound, prodiOcrCheck } = reconcileS1TranskripOcr({
+        transkripData,
+        jabatan,
+        prodi,
+        prodiCheck,
+      });
       const ipkCheck = window.VerdokRulesEngine.checkIpk(ipk, "S-1");
 
       const coreFindings = [...usiaChecks, prodiCheck, ipkCheck];
@@ -2573,182 +2790,230 @@ async function runQuickSltaCheck(prefetchedData = null) {
       renderDocCard(ktpRes, "2. e-KTP (Patokan Utama)");
       renderDocCard(trRes, "3. Transkrip Nilai + Akreditasi", evalTrTms?.select ? evalTrTms.tmsId : "");
 
-      // Guarded fail-closed Auto-Valid for S-1 Transkrip + Akreditasi (NEVER auto-submits!)
-      let transkripAutoValid = { attempted: false, ok: false, alreadyValid: false, reason: "" };
-      const autoValidEnabled = $("chkAutoValidTranskrip") ? $("chkAutoValidTranskrip").checked : true;
-      if (
-        autoValidEnabled &&
-        docTranskrip?.mode === "modal_button" &&
-        transkripData?.ok &&
-        window.VerdokRulesEngine?.evaluateS1TranskripAutoValid
-      ) {
-        const evalRes = window.VerdokRulesEngine.evaluateS1TranskripAutoValid({
+      const commitAgeGuard = () => {
+        void pushAgeGuardContextToTab(tab.id, {
+          applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || "",
+          jenjang: "S-1",
           usiaChecks,
-          prodiCheck,
-          prodiOcrCheck,
-          ipkCheck,
-          ktpData,
-          transkripData,
-          ktpRef,
-          sscasnIdentity,
+          ocrKtpDob: ktpRaw.tgl_lahir || "",
+          ocrTranskripDob: ocrTrDobS1,
         });
-        if (evalRes.allow) {
-          transkripAutoValid.attempted = true;
-          try {
-            const toggleResp = await sendTabMessageSafe(tab.id, {
-              type: "SET_DOC_VALID",
-              buttonText: docTranskrip.buttonText,
-            });
-            transkripAutoValid.ok = Boolean(toggleResp?.ok);
-            transkripAutoValid.alreadyValid = Boolean(toggleResp?.alreadyValid);
-            transkripAutoValid.reason = toggleResp?.reason || evalRes.reason;
-            if (toggleResp?.ok) {
-              out.appendChild(
-                renderFindingCard({
-                  severity: "MS",
-                  title: toggleResp.alreadyValid
-                    ? "✓ Transkrip + Akreditasi Sudah Berstatus Valid"
-                    : "✅ Transkrip + Akreditasi S-1 Otomatis Dicentang Valid",
-                  detail: `${evalRes.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
-                })
-              );
-            } else {
+      };
+
+      const commitTranskripPageActions = async () => {
+        let transkripAutoValid = { attempted: false, ok: false, alreadyValid: false, reason: "" };
+        const autoValidEnabled = $("chkAutoValidTranskrip") ? $("chkAutoValidTranskrip").checked : true;
+        if (
+          autoValidEnabled &&
+          docTranskrip?.mode === "modal_button" &&
+          transkripData?.ok &&
+          window.VerdokRulesEngine?.evaluateS1TranskripAutoValid
+        ) {
+          const evalRes = window.VerdokRulesEngine.evaluateS1TranskripAutoValid({
+            usiaChecks,
+            prodiCheck,
+            prodiOcrCheck,
+            ipkCheck,
+            ktpData,
+            transkripData,
+            ktpRef,
+            sscasnIdentity,
+          });
+          if (evalRes.allow) {
+            transkripAutoValid.attempted = true;
+            try {
+              const toggleResp = await sendTabMessageSafe(tab.id, {
+                type: "SET_DOC_VALID",
+                buttonText: docTranskrip.buttonText,
+              });
+              transkripAutoValid.ok = Boolean(toggleResp?.ok);
+              transkripAutoValid.alreadyValid = Boolean(toggleResp?.alreadyValid);
+              transkripAutoValid.reason = toggleResp?.reason || evalRes.reason;
+              if (toggleResp?.ok) {
+                out.appendChild(
+                  renderFindingCard({
+                    severity: "MS",
+                    title: toggleResp.alreadyValid
+                      ? "✓ Transkrip + Akreditasi Sudah Berstatus Valid"
+                      : "✅ Transkrip + Akreditasi S-1 Otomatis Dicentang Valid",
+                    detail: `${evalRes.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
+                  })
+                );
+              } else {
+                out.appendChild(
+                  renderFindingCard({
+                    severity: "INFO",
+                    title: "Auto-Centang Valid Transkrip S-1 Gagal di Halaman SSCASN",
+                    detail: `${toggleResp?.reason || "Toggle tidak berubah"} — centang manual di halaman SSCASN.`,
+                  })
+                );
+              }
+            } catch (err) {
+              transkripAutoValid.reason = err.message;
               out.appendChild(
                 renderFindingCard({
                   severity: "INFO",
-                  title: "Auto-Centang Valid Transkrip S-1 Gagal di Halaman SSCASN",
-                  detail: `${toggleResp?.reason || "Toggle tidak berubah"} — centang manual di halaman SSCASN.`,
+                  title: "Auto-Centang Valid Transkrip S-1 Gagal",
+                  detail: `${err.message} — centang manual di halaman SSCASN.`,
                 })
               );
             }
-          } catch (err) {
-            transkripAutoValid.reason = err.message;
-            out.appendChild(
-              renderFindingCard({
-                severity: "INFO",
-                title: "Auto-Centang Valid Transkrip S-1 Gagal",
-                detail: `${err.message} — centang manual di halaman SSCASN.`,
-              })
+          } else {
+            transkripAutoValid.reason = evalRes.reason;
+            const trHasAlert = (transkripData.findings || []).some(
+              (f) => f.severity === "TMS" || f.severity === "WARN"
             );
-          }
-        } else {
-          transkripAutoValid.reason = evalRes.reason;
-          const trHasAlert = (transkripData.findings || []).some(
-            (f) => f.severity === "TMS" || f.severity === "WARN"
-          );
-          const coreHasAlert = coreFindings.some((f) => f.severity === "TMS" || f.severity === "WARN");
-          if (!trHasAlert && !coreHasAlert) {
-            out.appendChild(
-              renderFindingCard({
-                severity: "INFO",
-                title: "Toggle Valid Transkrip S-1 Tidak Dicentang Otomatis",
-                detail: evalRes.reason,
-              })
-            );
+            const coreHasAlert = coreFindings.some((f) => f.severity === "TMS" || f.severity === "WARN");
+            if (!trHasAlert && !coreHasAlert) {
+              out.appendChild(
+                renderFindingCard({
+                  severity: "INFO",
+                  title: "Toggle Valid Transkrip S-1 Tidak Dicentang Otomatis",
+                  detail: evalRes.reason,
+                })
+              );
+            }
           }
         }
-      }
 
-      // Guarded auto-select Alasan Tidak Valid dropdown for Transkrip S-1 ONLY on clear TMS (NEVER Kompulir/3k/4b WARN; NEVER fills textarea!)
-      if (!transkripAutoValid.ok && docTranskrip?.mode === "modal_button" && evalTrTms) {
-        await tryAutoSelectTmsReason({
-          tabId: tab.id,
-          docKind: "transkrip",
-          doc: docTranskrip,
-          evalTms: evalTrTms,
-          out,
-        });
+        // Guarded auto-select Alasan Tidak Valid dropdown for Transkrip S-1 ONLY on clear TMS (NEVER Kompulir/3k/4b WARN; NEVER fills textarea!)
+        if (!transkripAutoValid.ok && docTranskrip?.mode === "modal_button" && evalTrTms) {
+          await tryAutoSelectTmsReason({
+            tabId: tab.id,
+            docKind: "transkrip",
+            doc: docTranskrip,
+            evalTms: evalTrTms,
+            out,
+          });
+        }
+      };
+
+      if (!deferPageMutations) {
+        commitAgeGuard();
+        await commitTranskripPageActions();
       }
 
       // 4. Surat Lamaran & Pernyataan (100% same rules as SLTA!)
       renderDocCard(slRes, "4. Surat Lamaran & Pernyataan");
 
-      let lamaranAutoValid = { attempted: false, ok: false, alreadyValid: false, reason: "" };
-      const autoValidLamaranEnabled = $("chkAutoValidLamaran") ? $("chkAutoValidLamaran").checked : true;
-      if (
-        autoValidLamaranEnabled &&
-        docSurat?.mode === "modal_button" &&
-        lamaranData?.ok &&
-        window.VerdokRulesEngine?.evaluateSuratLamaranAutoValid
-      ) {
-        const evalLamaran = window.VerdokRulesEngine.evaluateSuratLamaranAutoValid({
-          lamaranData,
-          ktpData,
-          ktpRef,
-        });
-        if (evalLamaran.allow) {
-          lamaranAutoValid.attempted = true;
-          try {
-            const toggleResp = await sendTabMessageSafe(tab.id, {
-              type: "SET_SURAT_LAMARAN_VALID",
-              buttonText: docSurat.buttonText,
-            });
-            lamaranAutoValid.ok = Boolean(toggleResp?.ok);
-            lamaranAutoValid.alreadyValid = Boolean(toggleResp?.alreadyValid);
-            lamaranAutoValid.reason = toggleResp?.reason || evalLamaran.reason;
-            if (toggleResp?.ok) {
-              out.appendChild(
-                renderFindingCard({
-                  severity: "MS",
-                  title: toggleResp.alreadyValid
-                    ? "✓ Surat Lamaran Sudah Berstatus Valid"
-                    : "✅ Surat Lamaran Otomatis Dicentang Valid",
-                  detail: `${evalLamaran.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
-                })
-              );
-            } else {
+      const commitLamaranPageActions = async () => {
+        let lamaranAutoValid = { attempted: false, ok: false, alreadyValid: false, reason: "" };
+        const autoValidLamaranEnabled = $("chkAutoValidLamaran") ? $("chkAutoValidLamaran").checked : true;
+        if (
+          autoValidLamaranEnabled &&
+          docSurat?.mode === "modal_button" &&
+          lamaranData?.ok &&
+          window.VerdokRulesEngine?.evaluateSuratLamaranAutoValid
+        ) {
+          const evalLamaran = window.VerdokRulesEngine.evaluateSuratLamaranAutoValid({
+            lamaranData,
+            ktpData,
+            ktpRef,
+          });
+          if (evalLamaran.allow) {
+            lamaranAutoValid.attempted = true;
+            try {
+              const toggleResp = await sendTabMessageSafe(tab.id, {
+                type: "SET_SURAT_LAMARAN_VALID",
+                buttonText: docSurat.buttonText,
+              });
+              lamaranAutoValid.ok = Boolean(toggleResp?.ok);
+              lamaranAutoValid.alreadyValid = Boolean(toggleResp?.alreadyValid);
+              lamaranAutoValid.reason = toggleResp?.reason || evalLamaran.reason;
+              if (toggleResp?.ok) {
+                out.appendChild(
+                  renderFindingCard({
+                    severity: "MS",
+                    title: toggleResp.alreadyValid
+                      ? "✓ Surat Lamaran Sudah Berstatus Valid"
+                      : "✅ Surat Lamaran Otomatis Dicentang Valid",
+                    detail: `${evalLamaran.reason} Klik SUBMIT VERIFIKASI tetap manual.`,
+                  })
+                );
+              } else {
+                out.appendChild(
+                  renderFindingCard({
+                    severity: "INFO",
+                    title: "Auto-Centang Valid Surat Lamaran Gagal di Halaman SSCASN",
+                    detail: `${toggleResp?.reason || "Toggle tidak berubah"} — centang manual di halaman SSCASN.`,
+                  })
+                );
+              }
+            } catch (err) {
+              lamaranAutoValid.reason = err.message;
               out.appendChild(
                 renderFindingCard({
                   severity: "INFO",
-                  title: "Auto-Centang Valid Surat Lamaran Gagal di Halaman SSCASN",
-                  detail: `${toggleResp?.reason || "Toggle tidak berubah"} — centang manual di halaman SSCASN.`,
+                  title: "Auto-Centang Valid Surat Lamaran Gagal",
+                  detail: `${err.message} — centang manual di halaman SSCASN.`,
                 })
               );
             }
-          } catch (err) {
-            lamaranAutoValid.reason = err.message;
-            out.appendChild(
-              renderFindingCard({
-                severity: "INFO",
-                title: "Auto-Centang Valid Surat Lamaran Gagal",
-                detail: `${err.message} — centang manual di halaman SSCASN.`,
-              })
+          } else {
+            lamaranAutoValid.reason = evalLamaran.reason;
+            const slHasAlert = (lamaranData.findings || []).some(
+              (f) => f.severity === "TMS" || f.severity === "WARN"
             );
-          }
-        } else {
-          lamaranAutoValid.reason = evalLamaran.reason;
-          const slHasAlert = (lamaranData.findings || []).some(
-            (f) => f.severity === "TMS" || f.severity === "WARN"
-          );
-          if (!slHasAlert) {
-            out.appendChild(
-              renderFindingCard({
-                severity: "INFO",
-                title: "Toggle Valid Surat Lamaran Tidak Dicentang Otomatis",
-                detail: evalLamaran.reason,
-              })
-            );
+            if (!slHasAlert) {
+              out.appendChild(
+                renderFindingCard({
+                  severity: "INFO",
+                  title: "Toggle Valid Surat Lamaran Tidak Dicentang Otomatis",
+                  detail: evalLamaran.reason,
+                })
+              );
+            }
           }
         }
+
+        if (
+          !lamaranAutoValid.ok &&
+          docSurat?.mode === "modal_button" &&
+          lamaranData?.ok &&
+          window.VerdokRulesEngine?.evaluateSuratLamaranAutoTmsReason
+        ) {
+          const evalSlTms = window.VerdokRulesEngine.evaluateSuratLamaranAutoTmsReason({
+            lamaranData,
+          });
+          await tryAutoSelectTmsReason({
+            tabId: tab.id,
+            docKind: "surat_lamaran",
+            doc: docSurat,
+            evalTms: evalSlTms,
+            out,
+          });
+        }
+      };
+
+      if (!deferPageMutations) {
+        await commitLamaranPageActions();
       }
 
-      if (
-        !lamaranAutoValid.ok &&
-        docSurat?.mode === "modal_button" &&
-        lamaranData?.ok &&
-        window.VerdokRulesEngine?.evaluateSuratLamaranAutoTmsReason
-      ) {
-        const evalSlTms = window.VerdokRulesEngine.evaluateSuratLamaranAutoTmsReason({
-          lamaranData,
-        });
-        await tryAutoSelectTmsReason({
-          tabId: tab.id,
-          docKind: "surat_lamaran",
-          doc: docSurat,
-          evalTms: evalSlTms,
-          out,
-        });
-      }
+      const { strictProdiIpk, strictLamaran } = getS1MsHuntTargets();
+      const extraDocs = DETECTED_PAGE_DOCS.filter(
+        (d) => d?.mode === "modal_button" && !["transkrip", "surat_lamaran"].includes(d.docType)
+      );
+      const strictMsEval = window.VerdokRulesEngine?.evaluateS1StrictMs
+        ? window.VerdokRulesEngine.evaluateS1StrictMs({
+            usiaChecks,
+            prodiCheck,
+            prodiOcrCheck,
+            ipkCheck,
+            ktpData,
+            transkripData,
+            lamaranData,
+            ktpRef,
+            sscasnIdentity,
+            tglLulusRef: tglLulusVal,
+            tahunLulusRef: tahunLulusVal,
+            perguruanTinggiRef: perguruanTinggiVal,
+            docFetchFailed,
+            extraDocs,
+            meteraiInfo: CURRENT_APPLICANT_META.meterai_info || "",
+            strictProdiIpk,
+            strictLamaran,
+          })
+        : { ok: false, reason: "Rules engine S-1 Strict MS tidak tersedia.", lamaranNeedsVisualCheck: false };
 
       // Identity Cross-Check Matrix Card (right below verdict banner)
       out.prepend(
@@ -2784,7 +3049,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       );
       statusEl.textContent = `⚡ Mode Cepat S-1 selesai dalam ${elapsedSec} dtk!`;
 
-      // Fire visual highlighting ("arsir stabilo") asynchronously AFTER verdict & Auto-Valid render (zero latency impact!)
+      // Prepare visual highlighting ("arsir stabilo") jobs
       const s1HlJobs = [];
       if (ktpData?.ok) {
         s1HlJobs.push({
@@ -2821,22 +3086,41 @@ async function runQuickSltaCheck(prefetchedData = null) {
           overrides: buildHighlightOverrides({ docType: "surat_lamaran", ocrData: lamaranData }),
         });
       }
-      if (s1HlJobs.length > 0) {
-        void applyVisualHighlightsAsync({ tabId: tab.id, jobs: s1HlJobs });
+
+      const commitHighlights = () => {
+        if (s1HlJobs.length > 0) {
+          void applyVisualHighlightsAsync({ tabId: tab.id, jobs: s1HlJobs });
+        }
+      };
+
+      let pageActionsCommitted = !deferPageMutations;
+      if (!deferPageMutations) {
+        commitHighlights();
       }
+
+      const commitPageActions = async () => {
+        if (pageActionsCommitted) return;
+        pageActionsCommitted = true;
+        commitAgeGuard();
+        await commitTranskripPageActions();
+        await commitLamaranPageActions();
+        commitHighlights();
+      };
 
       return {
         ok: true,
         hasTms,
         hasWarn,
         docFetchFailed,
+        strictMsEval,
+        commitPageActions,
         elapsedSec,
         applicantKey: CURRENT_SSCASN_IDENTITY.nik || "",
       };
     } catch (err) {
       lastOcrOnline = false;
       statusEl.textContent = `Error Mode Cepat S-1: ${err.message}`;
-      return { ok: false, error: err.message };
+      return { ok: false, isNetworkOrServerError: Boolean(err?.isNetworkOrServerError), error: err.message };
     } finally {
       loader.classList.add("hidden");
       btn.disabled = false;
@@ -2887,8 +3171,6 @@ async function runQuickSltaCheck(prefetchedData = null) {
   const S1_HUNT_MAX_UNCHANGED_REFRESHES = 5;
   const S1_HUNT_UNCHANGED_BACKOFF_MS = 2000;
   const S1_HUNT_STUCK_EXIT_MS = 4000;
-  const S1_HUNT_ANALYZE_TIMEOUT_MS = 20000;
-  let s1HuntAnalyzeAbortCtrl = null;
   let s1HuntSkippedNiks = new Set();
   let s1HuntSkippedRegs = new Set();
   let s1NonTargetSkippedNiks = new Set();
@@ -3118,7 +3400,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
 
   async function analyzeTranskripForHunt(blobResp, s1TranskripRef = {}) {
     if (!blobResp?.ok || !blobResp.base64) {
-      return { ok: false, ocrData: null, error: "Data Transkrip kosong." };
+      return { ok: false, ocrData: null, isNetworkOrServerError: false, error: "Data Transkrip kosong." };
     }
     const ctype = String(blobResp.contentType || "");
     const ext = ctype.includes("pdf")
@@ -3128,8 +3410,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       : ctype.includes("jpeg") || ctype.includes("jpg")
       ? "jpg"
       : "bin";
-    let ctrl = null;
-    let timeoutId = null;
+    const reqAbort = registerS1AbortController(S1_HUNT_ANALYZE_TIMEOUT_MS);
     try {
       const file = await base64ToFile(blobResp.base64, ctype || "application/pdf", `s1_transkrip.${ext}`);
       const fd = new FormData();
@@ -3140,76 +3421,83 @@ async function runQuickSltaCheck(prefetchedData = null) {
         fd.append("reference_json", JSON.stringify(s1TranskripRef));
       }
       const fetchOpts = { method: "POST", body: fd };
-      if (typeof AbortController === "function") {
-        ctrl = new AbortController();
-        s1HuntAnalyzeAbortCtrl = ctrl;
-        timeoutId = setTimeout(() => {
-          try {
-            ctrl.abort();
-          } catch {
-            // ignore abort error
-          }
-        }, S1_HUNT_ANALYZE_TIMEOUT_MS);
-        fetchOpts.signal = ctrl.signal;
-      } else if (typeof AbortSignal?.timeout === "function") {
-        const sig = AbortSignal.timeout(S1_HUNT_ANALYZE_TIMEOUT_MS);
-        if (sig) fetchOpts.signal = sig;
-      }
+      if (reqAbort.signal) fetchOpts.signal = reqAbort.signal;
       const ocrResp = await fetch(`${OCR_SERVER}/analyze`, fetchOpts);
       if (!ocrResp.ok) {
-        return { ok: false, ocrData: null, error: `OCR HTTP ${ocrResp.status} saat cek Transkrip 1 halaman.` };
+        return {
+          ok: false,
+          ocrData: null,
+          isNetworkOrServerError: ocrResp.status >= 500,
+          error: `OCR HTTP ${ocrResp.status} saat cek Transkrip.`,
+        };
       }
       const ocrData = await ocrResp.json().catch(() => null);
       if (ocrData?.ok && !ocrData.corrupt) {
-        return { ok: true, ocrData, error: "" };
+        return { ok: true, ocrData, isNetworkOrServerError: false, error: "" };
       }
       return {
         ok: false,
         ocrData,
+        isNetworkOrServerError: false,
         error: ocrData?.corrupt ? "PDF Transkrip rusak/corrupt." : "Hasil /analyze Transkrip tidak valid.",
       };
     } catch (err) {
-      return { ok: false, ocrData: null, error: err?.message || "Gagal menghubungi /analyze." };
+      return {
+        ok: false,
+        ocrData: null,
+        isNetworkOrServerError: true,
+        error: err?.message || "Gagal menghubungi /analyze.",
+      };
     } finally {
-      if (timeoutId) clearTimeout(timeoutId);
-      if (ctrl && s1HuntAnalyzeAbortCtrl === ctrl) {
-        s1HuntAnalyzeAbortCtrl = null;
-      }
+      reqAbort.cleanup();
     }
   }
 
   async function countTranskripPagesFast(blobResp, s1TranskripRef = {}) {
     if (!blobResp?.ok || !blobResp.base64) {
-      return { ok: false, error: "Data Transkrip kosong." };
+      return { ok: false, isNetworkOrServerError: false, error: "Data Transkrip kosong." };
     }
     const ctype = String(blobResp.contentType || "");
     if (/^image\//i.test(ctype)) {
-      return { ok: true, pageCount: 1, source: "image" };
+      return { ok: true, pageCount: 1, source: "image", isNetworkOrServerError: false };
     }
 
     const ext = ctype.includes("pdf") ? "pdf" : ctype.includes("jpeg") ? "jpg" : "bin";
     const file = await base64ToFile(blobResp.base64, ctype || "application/pdf", `s1_transkrip.${ext}`);
 
+    const reqAbort = registerS1AbortController(4000);
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const resp = await fetch(`${OCR_SERVER}/pdf-page-count`, {
-        method: "POST",
-        body: fd,
-        signal: AbortSignal.timeout(4000),
-      });
+      const fetchOpts = { method: "POST", body: fd };
+      if (reqAbort.signal) fetchOpts.signal = reqAbort.signal;
+      const resp = await fetch(`${OCR_SERVER}/pdf-page-count`, fetchOpts);
       if (resp.ok) {
         const d = await resp.json().catch(() => ({}));
         if (d?.ok && Number(d.page_count) >= 1) {
-          return { ok: true, pageCount: Number(d.page_count), source: "server" };
+          return { ok: true, pageCount: Number(d.page_count), source: "server", isNetworkOrServerError: false };
         }
-        return { ok: false, error: d?.error || "PDF Transkrip rusak atau tidak terbaca." };
+        return {
+          ok: false,
+          isNetworkOrServerError: false,
+          error: d?.error || "PDF Transkrip rusak atau tidak terbaca.",
+        };
       }
       if (resp.status !== 404) {
-        return { ok: false, error: `HTTP ${resp.status} saat cek jumlah halaman PDF.` };
+        return {
+          ok: false,
+          isNetworkOrServerError: resp.status >= 500,
+          error: `HTTP ${resp.status} saat cek jumlah halaman PDF.`,
+        };
       }
     } catch (err) {
-      return { ok: false, error: err?.message || "Gagal menghubungi OCR server saat cek halaman." };
+      return {
+        ok: false,
+        isNetworkOrServerError: true,
+        error: err?.message || "Gagal menghubungi OCR server saat cek halaman.",
+      };
+    } finally {
+      reqAbort.cleanup();
     }
 
     // Graceful fallback when running OCR server hasn't been restarted yet (HTTP 404 on /pdf-page-count):
@@ -3218,7 +3506,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       const bytes = base64ToUint8Array(blobResp.base64);
       const jsCount = window.VerdokRulesEngine?.parsePdfPageCountFromBytes?.(bytes);
       if (typeof jsCount === "number" && jsCount >= 1) {
-        return { ok: true, pageCount: jsCount, source: "js_fallback" };
+        return { ok: true, pageCount: jsCount, source: "js_fallback", isNetworkOrServerError: false };
       }
     } catch {
       // Fall through to /analyze fallback
@@ -3232,19 +3520,30 @@ async function runQuickSltaCheck(prefetchedData = null) {
         pageCount: Number(fbRes.ocrData.page_count),
         source: "analyze_fallback",
         prefetchedOcrData: fbRes.ocrData,
+        isNetworkOrServerError: false,
       };
     }
-    return { ok: false, error: fbRes.error || "Jumlah halaman Transkrip tidak terbaca pada /analyze." };
+    return {
+      ok: false,
+      isNetworkOrServerError: Boolean(fbRes.isNetworkOrServerError),
+      error: fbRes.error || "Jumlah halaman Transkrip tidak terbaca pada /analyze.",
+    };
   }
 
   async function runS1TmsHuntProbe(tabId, st) {
     await readFromActiveTab(st.pageData || null);
+    if (!autoSltaEnabled || !isAnyS1HuntActive()) {
+      return { action: "aborted" };
+    }
 
-    const formasi = $("inFormasi").value || "Umum";
-    const jabatan = $("inJabatan").value || CURRENT_APPLICANT_META.jabatan || "";
-    const prodi = $("inProdi").value || CURRENT_APPLICANT_META.prodi || "";
-    const ipk = $("inIpk").value || CURRENT_APPLICANT_META.ipk || "";
-    const jenjang = $("inJenjang").value || inferJenjang(prodi, jabatan);
+    const tmsOn = isS1TmsHuntActive();
+    const msOn = isS1MsHuntActive();
+
+    const formasi = ($("inFormasi").value || "Umum").trim() || "Umum";
+    const jabatan = ($("inJabatan").value || CURRENT_APPLICANT_META.jabatan || "").trim();
+    const prodi = ($("inProdi").value || CURRENT_APPLICANT_META.prodi || "").trim();
+    const ipk = ($("inIpk").value || CURRENT_APPLICANT_META.ipk || "").trim();
+    const jenjang = ($("inJenjang").value || inferJenjang(prodi, jabatan)).trim();
 
     const s1Eligibility = window.VerdokRulesEngine?.isS1UmumApplicant
       ? window.VerdokRulesEngine.isS1UmumApplicant({ formasi, jenjang, jabatan, prodi }, RULES)
@@ -3259,7 +3558,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     }
 
     const { want1Page, wantBiodata } = getS1TmsHuntTargets();
-    if (!want1Page && !wantBiodata) {
+    if (tmsOn && !want1Page && !wantBiodata) {
       return {
         action: "pause",
         error: "Centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan).",
@@ -3271,12 +3570,18 @@ async function runQuickSltaCheck(prefetchedData = null) {
     const nama = CURRENT_SSCASN_IDENTITY.nama || st.pageData?.nama || "";
     const tglKtp = $("inTglKtp").value || CURRENT_SSCASN_IDENTITY.tgl_lahir || "";
     const tglIjazah = $("inTglIjazah").value || CURRENT_SSCASN_IDENTITY.tgl_lahir_ijazah || "";
+    const tglLulusVal = ($("inTglLulus")?.value || CURRENT_APPLICANT_META.tgl_lulus || "").trim();
+    const tahunLulusVal = (
+      CURRENT_APPLICANT_META.tahun_lulus || (tglLulusVal ? tglLulusVal.slice(0, 4) : "")
+    ).trim();
+    const perguruanTinggiVal = cleanMetaField(CURRENT_APPLICANT_META.perguruan_tinggi);
 
-    // 1) 0ms Biodata Instant TMS check BEFORE touching any PDF or KTP
-    if (wantBiodata && window.VerdokRulesEngine?.evaluateS1BiodataInstantTms) {
-      const usiaChecks = window.VerdokRulesEngine.checkUsia(tglKtp, tglIjazah, "S-1", RULES);
-      const prodiCheck = window.VerdokRulesEngine.checkProdi(jabatan, prodi, "S-1", RULES);
-      const ipkCheck = window.VerdokRulesEngine.checkIpk(ipk, "S-1");
+    const usiaChecks = window.VerdokRulesEngine.checkUsia(tglKtp, tglIjazah, "S-1", RULES);
+    const prodiCheck = window.VerdokRulesEngine.checkProdi(jabatan, prodi, "S-1", RULES);
+    const ipkCheck = window.VerdokRulesEngine.checkIpk(ipk, "S-1");
+
+    // Stage 1: 0ms Biodata Instant TMS & Strict MS Precheck BEFORE touching any PDF or KTP
+    if (tmsOn && wantBiodata && window.VerdokRulesEngine?.evaluateS1BiodataInstantTms) {
       const bioEval = window.VerdokRulesEngine.evaluateS1BiodataInstantTms({
         usiaChecks,
         prodiCheck,
@@ -3285,6 +3590,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       if (bioEval.hit) {
         return {
           action: "hit",
+          hitType: "tms",
           hitReason: bioEval.reasons[0] || "TMS Biodata S-1",
           prefetchedTranskripBlob: null,
           prefetchedTranskripOcr: null,
@@ -3292,98 +3598,153 @@ async function runQuickSltaCheck(prefetchedData = null) {
       }
     }
 
-    // 2) Transkrip-ONLY fast page-count probe (NEVER touches KTP or Surat Lamaran!)
-    if (want1Page) {
-      const docTranskrip = DETECTED_PAGE_DOCS.find((d) => d.docType === "transkrip");
-      if (!docTranskrip) {
-        return { action: "fallback_full", reason: "Dokumen Transkrip tidak ditemukan di halaman." };
-      }
-
-      const tglLulusVal = ($("inTglLulus")?.value || CURRENT_APPLICANT_META.tgl_lulus || "").trim();
-      const tahunLulusVal = (
-        CURRENT_APPLICANT_META.tahun_lulus || (tglLulusVal ? tglLulusVal.slice(0, 4) : "")
-      ).trim();
-      const s1TranskripRef = {
-        nik,
-        nama,
-        tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
-        tgl_lahir: tglKtp,
-        ipk: String(ipk || "").trim(),
-        prodi: String(prodi || "").trim(),
-        perguruan_tinggi: cleanMetaField(CURRENT_APPLICANT_META.perguruan_tinggi),
-        jabatan: String(jabatan || "").trim(),
-        tgl_lulus: tglLulusVal,
-        tahun_lulus: tahunLulusVal,
-      };
-
-      setAutoSltaStatus("🎯 Fokus Transkrip: mengambil PDF & mengecek jumlah halaman...");
-      const fetchMsg =
-        docTranskrip.mode === "modal_button"
-          ? {
-              type: "OPEN_AND_FETCH_DOC_BUTTON",
-              buttonText: docTranskrip.buttonText,
-              autoClose: false,
-              excludeUrls: [],
-            }
-          : { type: "FETCH_DOC_BLOB", url: docTranskrip.url };
-
-      const trBlobResp = await sendTabMessageSafe(tabId, fetchMsg).catch((err) => ({
-        ok: false,
-        error: err?.message || "Gagal mengambil Transkrip",
-      }));
-      if (!autoSltaEnabled || !isS1TmsHuntActive()) {
-        return { action: "aborted" };
-      }
-      if (!trBlobResp?.ok) {
-        return { action: "fallback_full", reason: trBlobResp?.error || "Gagal mengambil PDF Transkrip." };
-      }
-
-      const countRes = await countTranskripPagesFast(trBlobResp, s1TranskripRef);
-      if (!autoSltaEnabled || !isS1TmsHuntActive()) {
-        return { action: "aborted" };
-      }
-      if (!countRes.ok) {
-        return { action: "fallback_full", reason: countRes.error || "Jumlah halaman Transkrip tidak terbaca." };
-      }
-      if (countRes.pageCount <= 1) {
-        let ocrData = countRes.prefetchedOcrData || null;
-        if (!ocrData) {
-          setAutoSltaStatus("🎯 Transkrip 1 hal: mengecek apakah ada keterangan Terakreditasi/BAN-PT...");
-          const ocrRes = await analyzeTranskripForHunt(trBlobResp, s1TranskripRef);
-          if (!autoSltaEnabled || !isS1TmsHuntActive()) {
-            return { action: "aborted" };
-          }
-          if (!ocrRes.ok || !ocrRes.ocrData?.ok || ocrRes.ocrData?.corrupt) {
-            return {
-              action: "fallback_full",
-              reason: ocrRes.error || "Gagal mengecek isi Transkrip 1 halaman.",
-              prefetchedTranskripBlob: trBlobResp,
-            };
-          }
-          ocrData = ocrRes.ocrData;
+    let canStillBeMs = msOn;
+    if (msOn) {
+      const extraDocs = DETECTED_PAGE_DOCS.filter(
+        (d) => d?.mode === "modal_button" && !["transkrip", "surat_lamaran"].includes(d.docType)
+      );
+      let msBioReason = "";
+      if (extraDocs.length > 0) {
+        const extraLabels = extraDocs
+          .map((d) => d?.label || d?.buttonText || d?.docType || "dokumen tambahan")
+          .slice(0, 3)
+          .join(", ");
+        msBioReason = `Terdapat dokumen tambahan (${extraLabels}) — wajib cek manual.`;
+      } else if (window.VerdokRulesEngine?.evaluateS1BiodataStrictMsPrecheck) {
+        const msBioEval = window.VerdokRulesEngine.evaluateS1BiodataStrictMsPrecheck({
+          usiaChecks,
+          prodiCheck,
+          ipkCheck,
+          tglKtp,
+          tglIjazah,
+          jabatan,
+          prodi,
+          ipk,
+        });
+        if (!msBioEval.ok) {
+          msBioReason = msBioEval.reason || "Biodata S-1 belum memenuhi syarat Pasti MS.";
         }
-        const tmsFinding = Array.isArray(ocrData.findings)
-          ? ocrData.findings.find((f) => String(f?.severity || "").toUpperCase() === "TMS")
-          : null;
-        if (tmsFinding) {
+      }
+      if (msBioReason) {
+        if (!tmsOn || !want1Page) {
           return {
-            action: "hit",
-            hitReason: tmsFinding.title || "Transkrip 1 halaman polos tanpa akreditasi (TMS 4a)",
-            prefetchedTranskripBlob: trBlobResp,
-            prefetchedTranskripOcr: ocrData,
+            action: "skip",
+            pageCount: null,
+            skipReason: msBioReason,
+            nik,
+            noRegister,
+            nama,
           };
         }
+        canStillBeMs = false;
+      }
+    }
+
+    const needTranskripProbe = (tmsOn && want1Page) || (msOn && canStillBeMs);
+    if (!needTranskripProbe) {
+      return {
+        action: "skip",
+        pageCount: null,
+        nik,
+        noRegister,
+        nama,
+      };
+    }
+
+    // Stage 2: Transkrip-ONLY fast page-count probe (NEVER touches KTP or Surat Lamaran!)
+    const docTranskrip = DETECTED_PAGE_DOCS.find((d) => d.docType === "transkrip");
+    if (!docTranskrip) {
+      if (tmsOn) {
+        return { action: "fallback_full", reason: "Dokumen Transkrip tidak ditemukan di halaman." };
+      }
+      return {
+        action: "skip",
+        pageCount: null,
+        skipReason: "Dokumen Transkrip tidak ditemukan di halaman.",
+        nik,
+        noRegister,
+        nama,
+      };
+    }
+
+    const s1TranskripRef = {
+      nik,
+      nama,
+      tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
+      tgl_lahir: tglKtp,
+      ipk: String(ipk || "").trim(),
+      prodi: String(prodi || "").trim(),
+      perguruan_tinggi: perguruanTinggiVal,
+      jabatan: String(jabatan || "").trim(),
+      tgl_lulus: tglLulusVal,
+      tahun_lulus: tahunLulusVal,
+    };
+
+    setAutoSltaStatus(
+      msOn && canStillBeMs
+        ? "🔍 Fokus Transkrip: mengambil PDF & cek halaman sebelum buka KTP/Lamaran..."
+        : "🎯 Fokus Transkrip: mengambil PDF & mengecek jumlah halaman..."
+    );
+    const fetchMsg =
+      docTranskrip.mode === "modal_button"
+        ? {
+            type: "OPEN_AND_FETCH_DOC_BUTTON",
+            buttonText: docTranskrip.buttonText,
+            autoClose: false,
+            excludeUrls: [],
+          }
+        : { type: "FETCH_DOC_BLOB", url: docTranskrip.url };
+
+    const trBlobResp = await sendTabMessageSafe(tabId, fetchMsg).catch((err) => ({
+      ok: false,
+      error: err?.message || "Gagal mengambil Transkrip",
+    }));
+    if (!autoSltaEnabled || !isAnyS1HuntActive()) {
+      return { action: "aborted" };
+    }
+    if (!trBlobResp?.ok) {
+      if (tmsOn) {
+        return { action: "fallback_full", reason: trBlobResp?.error || "Gagal mengambil PDF Transkrip." };
+      }
+      if (trBlobResp?.missing) {
         return {
           action: "skip",
-          pageCount: Number(ocrData.page_count) || countRes.pageCount,
-          skipReason: ocrData.checks?.akred_inline_detected
-            ? "Transkrip 1 hal ada ket. akreditasi inline"
-            : "Transkrip 1 hal bukan mutlak TMS",
+          pageCount: null,
+          skipReason: trBlobResp.error || "Transkrip tidak ditemukan.",
           nik,
           noRegister,
           nama,
         };
       }
+      return { action: "pause", error: trBlobResp?.error || "Gagal mengambil PDF Transkrip dari SSCASN." };
+    }
+
+    const countRes = await countTranskripPagesFast(trBlobResp, s1TranskripRef);
+    if (!autoSltaEnabled || !isAnyS1HuntActive()) {
+      return { action: "aborted" };
+    }
+    if (!countRes.ok) {
+      if (msOn && countRes.isNetworkOrServerError) {
+        return {
+          action: "pause",
+          error: countRes.error || "Local OCR Server offline/error saat cek halaman Transkrip.",
+        };
+      }
+      if (tmsOn) {
+        return { action: "fallback_full", reason: countRes.error || "Jumlah halaman Transkrip tidak terbaca." };
+      }
+      return {
+        action: "skip",
+        pageCount: null,
+        skipReason: countRes.error || "PDF Transkrip rusak/tidak terbaca.",
+        nik,
+        noRegister,
+        nama,
+      };
+    }
+
+    // If MS is ruled out (TMS-only or Biodata failed MS precheck in combined mode), skip 2+ page at <5ms!
+    if ((!msOn || !canStillBeMs) && countRes.pageCount > 1) {
       return {
         action: "skip",
         pageCount: countRes.pageCount,
@@ -3393,9 +3754,127 @@ async function runQuickSltaCheck(prefetchedData = null) {
       };
     }
 
+    // Stage 3: Transkrip-only OCR (1-page TMS check and/or Strict MS Transkrip+Akreditasi check)
+    let ocrData = countRes.prefetchedOcrData || null;
+    if (!ocrData) {
+      setAutoSltaStatus(
+        msOn && canStillBeMs
+          ? countRes.pageCount <= 1
+            ? "🔍 Transkrip 1 hal: mengecek akreditasi inline / TMS 4a..."
+            : `🔍 Transkrip ${countRes.pageCount} hal: cek Prodi, IPK, cap & Akreditasi sebelum buka KTP/Lamaran...`
+          : "🎯 Transkrip 1 hal: mengecek apakah ada keterangan Terakreditasi/BAN-PT..."
+      );
+      const ocrRes = await analyzeTranskripForHunt(trBlobResp, s1TranskripRef);
+      if (!autoSltaEnabled || !isAnyS1HuntActive()) {
+        return { action: "aborted" };
+      }
+      if (!ocrRes.ok || !ocrRes.ocrData?.ok || ocrRes.ocrData?.corrupt) {
+        if (msOn && ocrRes.isNetworkOrServerError) {
+          return {
+            action: "pause",
+            error: ocrRes.error || "Local OCR Server offline/error saat scan Transkrip.",
+          };
+        }
+        if (tmsOn) {
+          return {
+            action: "fallback_full",
+            reason: ocrRes.error || "Gagal mengecek isi Transkrip.",
+            prefetchedTranskripBlob: trBlobResp,
+          };
+        }
+        return {
+          action: "skip",
+          pageCount: Number(ocrRes.ocrData?.page_count) || countRes.pageCount,
+          skipReason: ocrRes.error || "PDF Transkrip rusak/corrupt.",
+          nik,
+          noRegister,
+          nama,
+        };
+      }
+      ocrData = ocrRes.ocrData;
+    }
+
+    const { prodiOcrCheck } = reconcileS1TranskripOcr({
+      transkripData: ocrData,
+      jabatan,
+      prodi,
+      prodiCheck,
+    });
+
+    if (tmsOn) {
+      const tmsFinding = Array.isArray(ocrData.findings)
+        ? ocrData.findings.find((f) => String(f?.severity || "").toUpperCase() === "TMS")
+        : null;
+      if (tmsFinding) {
+        return {
+          action: "hit",
+          hitType: "tms",
+          hitReason: tmsFinding.title || "Transkrip terindikasi TMS",
+          prefetchedTranskripBlob: trBlobResp,
+          prefetchedTranskripOcr: ocrData,
+        };
+      }
+    }
+
+    if (!msOn || !canStillBeMs) {
+      return {
+        action: "skip",
+        pageCount: Number(ocrData.page_count) || countRes.pageCount,
+        skipReason: ocrData.checks?.akred_inline_detected
+          ? "Transkrip 1 hal ada ket. akreditasi inline"
+          : "Transkrip 1 hal bukan mutlak TMS",
+        nik,
+        noRegister,
+        nama,
+      };
+    }
+
+    const { strictProdiIpk } = getS1MsHuntTargets();
+    const stage3KtpRef = {
+      nik,
+      nama,
+      tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
+      tgl_lahir: tglKtp,
+    };
+    const stage3SscasnIdentity = {
+      nik,
+      nama,
+      tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
+      tgl_lahir: tglKtp,
+      tgl_lahir_ijazah: tglIjazah,
+    };
+    const trMsEval = window.VerdokRulesEngine?.evaluateS1StrictMsTranskrip
+      ? window.VerdokRulesEngine.evaluateS1StrictMsTranskrip({
+          usiaChecks,
+          prodiCheck,
+          prodiOcrCheck,
+          ipkCheck,
+          transkripData: ocrData,
+          ktpRef: stage3KtpRef,
+          sscasnIdentity: stage3SscasnIdentity,
+          tglLulusRef: tglLulusVal,
+          tahunLulusRef: tahunLulusVal,
+          perguruanTinggiRef: perguruanTinggiVal,
+          strictProdiIpk,
+        })
+      : { ok: false, reason: "Rules engine S-1 Strict MS tidak tersedia." };
+
+    if (!trMsEval.ok) {
+      return {
+        action: "skip",
+        pageCount: Number(ocrData.page_count) || countRes.pageCount,
+        skipReason: trMsEval.reason || "Transkrip/Akreditasi belum Pasti MS",
+        nik,
+        noRegister,
+        nama,
+      };
+    }
+
     return {
-      action: "skip",
-      pageCount: null,
+      action: "verify_ms_full",
+      pageCount: Number(ocrData.page_count) || countRes.pageCount,
+      prefetchedTranskripBlob: trBlobResp,
+      prefetchedTranskripOcr: ocrData,
       nik,
       noRegister,
       nama,
@@ -3996,14 +4475,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     s1HuntPendingExit = null;
     s1HuntUnchangedRefreshCount = 0;
     s1HuntLastExhaustedSig = "";
-    if (s1HuntAnalyzeAbortCtrl) {
-      try {
-        s1HuntAnalyzeAbortCtrl.abort();
-      } catch {
-        // ignore abort error
-      }
-      s1HuntAnalyzeAbortCtrl = null;
-    }
+    abortAllS1Requests();
     if (autoSltaPollTimer) {
       clearInterval(autoSltaPollTimer);
       autoSltaPollTimer = null;
@@ -4042,14 +4514,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     s1HuntPendingExit = null;
     s1HuntUnchangedRefreshCount = 0;
     s1HuntLastExhaustedSig = "";
-    if (s1HuntAnalyzeAbortCtrl) {
-      try {
-        s1HuntAnalyzeAbortCtrl.abort();
-      } catch {
-        // ignore abort error
-      }
-      s1HuntAnalyzeAbortCtrl = null;
-    }
+    abortAllS1Requests();
     autoSltaListEmptyTicks = 0;
     autoSltaFilterAppliedOnList = false;
     autoSltaCooldownUntil = 0;
@@ -4098,6 +4563,40 @@ async function runQuickSltaCheck(prefetchedData = null) {
       return;
     }
     autoS1OpenedDetailFromList = false;
+    autoSltaHandledDetailKey = handledKey;
+    s1HuntPendingExit = { key: handledKey, since: Date.now() };
+    autoSltaCooldownUntil = Date.now() + 120;
+  }
+
+  async function exitS1HuntSkippedDetail(
+    tabId,
+    st,
+    modeLabel,
+    { nik = "", noRegister = "", reasonLabel = "" } = {}
+  ) {
+    const skipNik = String(nik || st.applicantKey || "").trim();
+    const skipReg = String(noRegister || "").trim();
+    if (skipNik) addCappedSetItem(s1HuntSkippedNiks, skipNik);
+    if (skipReg) addCappedSetItem(s1HuntSkippedRegs, skipReg);
+    s1HuntSkippedCount += 1;
+    renderS1TmsHuntUi();
+    const handledKey = st.applicantKey || skipNik || "handled";
+    const reasonTag = reasonLabel || "Bukan target S-1";
+    setAutoSltaStatus(`⏭️ Skip #${s1HuntSkippedCount} (${reasonTag}) — menutup pelamar & cari berikutnya...`);
+    const exitResp = await sendTabMessageSafe(tabId, {
+      type: "EXIT_DETAIL_TO_LIST",
+      source: "hunt",
+    }).catch((err) => ({
+      ok: false,
+      error: err?.message || "gagal menghubungi halaman SSCASN",
+    }));
+    if (!autoSltaEnabled) return;
+    if (!exitResp?.ok) {
+      stopAutoSlta(
+        `${modeLabel} dijeda: gagal keluar otomatis dari halaman detail (${exitResp?.error || "error"}). Tutup/Refresh manual.`
+      );
+      return;
+    }
     autoSltaHandledDetailKey = handledKey;
     s1HuntPendingExit = { key: handledKey, since: Date.now() };
     autoSltaCooldownUntil = Date.now() + 120;
@@ -4521,8 +5020,16 @@ async function runQuickSltaCheck(prefetchedData = null) {
           },
         });
 
-        if (isS1 && isS1TmsHuntActive()) {
-          setAutoSltaStatus("🎯 Cari TMS Cepat S-1: cek biodata & jumlah halaman Transkrip dulu...");
+        if (isS1 && isAnyS1HuntActive()) {
+          const tmsOn = isS1TmsHuntActive();
+          const msOn = isS1MsHuntActive();
+          setAutoSltaStatus(
+            tmsOn && msOn
+              ? "🎯 Cari TMS + Pasti MS S-1: cek biodata & Transkrip dulu..."
+              : msOn
+                ? "✅ Cari Pasti MS S-1: cek biodata & Transkrip dulu..."
+                : "🎯 Cari TMS Cepat S-1: cek biodata & jumlah halaman Transkrip dulu..."
+          );
           const tProbe0 = Date.now();
           const probe = await runS1TmsHuntProbe(tab.id, st);
           emitAuditEvent("hunt_probe_done", {
@@ -4534,7 +5041,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
               reason: probe?.skipReason || probe?.reason || "",
             },
           });
-          if (!autoSltaEnabled || !isS1TmsHuntActive() || probe?.action === "aborted") {
+          if (!autoSltaEnabled || !isAnyS1HuntActive() || probe?.action === "aborted") {
             return;
           }
           if (probe?.action === "skip_non_s1") {
@@ -4545,32 +5052,92 @@ async function runQuickSltaCheck(prefetchedData = null) {
             return;
           }
           if (probe?.action === "pause") {
-            stopAutoSlta(`${modeLabel} dijeda: ${probe.error || "tidak memenuhi syarat Cari TMS Cepat S-1."}`);
+            stopAutoSlta(`${modeLabel} dijeda: ${probe.error || "tidak memenuhi syarat Hunt S-1."}`);
             return;
           }
           if (probe?.action === "skip") {
-            const skipNik = String(probe.nik || st.applicantKey || "").trim();
-            const skipReg = String(probe.noRegister || "").trim();
-            if (skipNik) addCappedSetItem(s1HuntSkippedNiks, skipNik);
-            if (skipReg) addCappedSetItem(s1HuntSkippedRegs, skipReg);
-            s1HuntSkippedCount += 1;
-            renderS1TmsHuntUi();
-            const handledKey = st.applicantKey || skipNik || "handled";
-            const pgTag = probe.skipReason || (probe.pageCount ? `Transkrip ${probe.pageCount} hal` : "Biodata bukan TMS");
-            setAutoSltaStatus(`⏭️ Skip #${s1HuntSkippedCount} (${pgTag}) — menutup pelamar & cari berikutnya...`);
-            const exitResp = await sendTabMessageSafe(tab.id, { type: "EXIT_DETAIL_TO_LIST" }).catch((err) => ({
-              ok: false,
-              error: err?.message || "gagal menghubungi halaman SSCASN",
-            }));
-            if (!exitResp?.ok) {
-              stopAutoSlta(
-                `${modeLabel} dijeda: gagal keluar otomatis dari halaman detail (${exitResp?.error || "error"}). Tutup/Refresh manual.`
+            const pgTag =
+              probe.skipReason || (probe.pageCount ? `Transkrip ${probe.pageCount} hal` : "Biodata bukan target");
+            await exitS1HuntSkippedDetail(tab.id, st, modeLabel, {
+              nik: probe.nik,
+              noRegister: probe.noRegister,
+              reasonLabel: pgTag,
+            });
+            return;
+          }
+
+          if (probe?.action === "verify_ms_full") {
+            setAutoSltaStatus("✅ Transkrip+Akreditasi S-1 lolos! Melengkapi cek e-KTP & Surat Lamaran...");
+            const tQuickMs0 = Date.now();
+            const summary = await runQuickS1Check(st.pageData || null, {
+              prefetchedTranskripBlob: probe.prefetchedTranskripBlob || null,
+              prefetchedTranskripOcr: probe.prefetchedTranskripOcr || null,
+              deferPageMutations: true,
+            });
+            emitAuditEvent("quick_check_done", {
+              durationMs: Math.max(0, Date.now() - tQuickMs0),
+              meta: {
+                ok: Boolean(summary?.ok),
+                has_tms: Boolean(summary?.hasTms),
+                has_warn: Boolean(summary?.hasWarn),
+                strict_ms_ok: Boolean(summary?.strictMsEval?.ok),
+                action: "verify_ms_full",
+              },
+            });
+            if (!autoSltaEnabled || !isAnyS1HuntActive() || summary?.aborted) {
+              return;
+            }
+            if (!summary?.ok) {
+              if (summary?.nonS1OrKhusus) {
+                await autoSkipNonS1Detail(tab.id, st, summary.error || "", {
+                  nik: probe.nik,
+                  noRegister: probe.noRegister,
+                });
+                return;
+              }
+              if (summary?.isNetworkOrServerError || !summary?.docFetchFailed) {
+                stopAutoSlta(`${modeLabel} dijeda: ${summary?.error || "gagal menghubungi Local OCR Server."}`);
+                return;
+              }
+              await exitS1HuntSkippedDetail(tab.id, st, modeLabel, {
+                nik: probe.nik,
+                noRegister: probe.noRegister,
+                reasonLabel: summary?.error || "Gagal verifikasi lengkap S-1",
+              });
+              return;
+            }
+
+            const speedTag = summary.elapsedSec ? ` (${summary.elapsedSec} dtk)` : "";
+            if (summary.strictMsEval?.ok) {
+              triggerAutoNotifSound("ms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
+              await summary.commitPageActions?.();
+              if (!autoSltaEnabled) return;
+              autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
+              const visualNote = summary.strictMsEval.lamaranNeedsVisualCheck
+                ? " (cek visual Surat Lamaran)"
+                : "";
+              setAutoSltaStatus(
+                `✅ TARGET PASTI MS DITEMUKAN${speedTag}${visualNote}: ${summary.strictMsEval.reason} Cek sekilas lalu Submit manual (atau Close untuk lanjut).`
               );
               return;
             }
-            autoSltaHandledDetailKey = handledKey;
-            s1HuntPendingExit = { key: handledKey, since: Date.now() };
-            autoSltaCooldownUntil = Date.now() + 120;
+
+            if (isS1TmsHuntActive() && summary.hasTms) {
+              triggerAutoNotifSound("tms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
+              await summary.commitPageActions?.();
+              if (!autoSltaEnabled) return;
+              autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
+              setAutoSltaStatus(
+                `🎯 TARGET TMS DITEMUKAN${speedTag}: ditemukan indikasi TMS pada verifikasi lengkap. Cek detail lalu Submit manual (atau Close untuk lanjut).`
+              );
+              return;
+            }
+
+            await exitS1HuntSkippedDetail(tab.id, st, modeLabel, {
+              nik: probe.nik || summary.applicantKey,
+              noRegister: probe.noRegister,
+              reasonLabel: summary.strictMsEval?.reason || "Belum Pasti MS (KTP/Lamaran/Ekstra)",
+            });
             return;
           }
 
@@ -4611,6 +5178,14 @@ async function runQuickSltaCheck(prefetchedData = null) {
           } else if (summary.hasTms) {
             triggerAutoNotifSound("tms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
             setAutoSltaStatus(`⛔ Ada potensi TMS${speedTag} — cek detail lalu Submit manual, atau Close/F5 untuk skip.`);
+          } else if (isS1MsHuntActive() && summary.strictMsEval?.ok) {
+            triggerAutoNotifSound("ms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
+            const visualNote = summary.strictMsEval.lamaranNeedsVisualCheck
+              ? " (cek visual Surat Lamaran)"
+              : "";
+            setAutoSltaStatus(
+              `✅ TARGET PASTI MS DITEMUKAN${speedTag}${visualNote}: ${summary.strictMsEval.reason} Cek sekilas lalu Submit manual (atau Close untuk lanjut).`
+            );
           } else {
             setAutoSltaStatus(`⚠️ Cek manual${speedTag} (fallback gagal hitung halaman) — Submit atau Close untuk lanjut.`);
           }
@@ -4716,6 +5291,10 @@ async function runQuickSltaCheck(prefetchedData = null) {
       ipk: "",
       prodi: "",
       jabatan: "",
+      jenis_formasi: "",
+      lokasi_formasi: "",
+      perguruan_tinggi: "",
+      meterai_info: "",
     };
     renderDetectedPageDocs();
     runVerification();
@@ -4983,12 +5562,20 @@ async function runQuickSltaCheck(prefetchedData = null) {
     $("chkS1MsHuntStrictProdiIpk").addEventListener("change", () => {
       s1MsHuntStrictProdiIpk = Boolean($("chkS1MsHuntStrictProdiIpk").checked);
       chrome.storage?.local?.set?.({ s1MsHuntStrictProdiIpk });
+      if (!s1MsHuntStrictProdiIpk && isS1MsHuntActive()) {
+        clearS1HuntSkipped();
+        renderS1TmsHuntUi();
+      }
     });
   }
   if ($("chkS1MsHuntStrictLamaran")) {
     $("chkS1MsHuntStrictLamaran").addEventListener("change", () => {
       s1MsHuntStrictLamaran = Boolean($("chkS1MsHuntStrictLamaran").checked);
       chrome.storage?.local?.set?.({ s1MsHuntStrictLamaran });
+      if (!s1MsHuntStrictLamaran && isS1MsHuntActive()) {
+        clearS1HuntSkipped();
+        renderS1TmsHuntUi();
+      }
     });
   }
 

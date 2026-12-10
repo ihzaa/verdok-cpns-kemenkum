@@ -13,6 +13,7 @@ let CURRENT_SSCASN_IDENTITY = {
   tgl_lahir_ijazah: "",
 };
 let CURRENT_APPLICANT_META = {
+  no_register: "",
   tgl_lulus: "",
   tahun_lulus: "",
   ipk: "",
@@ -605,6 +606,90 @@ function updateFormVisibility() {
   $("wrapYoutube").classList.toggle("hidden", formasi !== "Disabilitas");
 }
 
+function resolveTmsGuardDocCardKind(rawType, docData = null) {
+  let dt = String(rawType || "").trim().toLowerCase();
+  if (!dt || dt === "auto") {
+    dt = String(docData?.doc_type || "").trim().toLowerCase();
+  }
+  if (dt === "transkrip" || dt === "transkrip_slta") return "transkrip";
+  if (dt === "surat_lamaran") return "surat_lamaran";
+  if (dt === "akreditasi" || dt === "disabilitas" || dt === "oap") return dt;
+  return "";
+}
+
+async function pushTmsGuardContextToTab(tabId, opts = {}) {
+  try {
+    const {
+      applicantKey = "",
+      jenjang = "",
+      mode = "replace",
+      source = "",
+      usiaChecks,
+      prodiCheck = null,
+      ipkCheck = null,
+      transkripData = null,
+      lamaranData = null,
+      docData = null,
+      docType = "",
+      ocrKtpDob = "",
+      ocrTranskripDob = "",
+    } = opts || {};
+
+    const cleanKey = String(applicantKey || "").trim();
+    if (!cleanKey && mode === "merge_source") return;
+
+    let targetTabId = tabId;
+    if (!targetTabId && chrome?.tabs?.query) {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id || !/\/detail(?:[/?#]|$)/i.test(tab.url || "")) return;
+      targetTabId = tab.id;
+    }
+    if (!targetTabId || !chrome?.tabs?.sendMessage) return;
+
+    const tmsItems = window.VerdokRulesEngine?.collectActiveTmsGuardItems
+      ? window.VerdokRulesEngine.collectActiveTmsGuardItems({
+          usiaChecks: Array.isArray(usiaChecks) ? usiaChecks : [],
+          prodiCheck,
+          ipkCheck,
+          transkripData,
+          lamaranData,
+          docData,
+          docType,
+          source: mode === "merge_source" ? source : "",
+        })
+      : [];
+
+    const payload = {
+      type: "SET_PAGE_TMS_GUARD_CONTEXT",
+      applicantKey: cleanKey,
+      mode: mode === "merge_source" ? "merge_source" : "replace",
+      ...(source ? { source: String(source) } : {}),
+      tmsItems,
+    };
+
+    // Only emit age fields on replace or explicit age checks so doc-only merges keep existing age context
+    const includeAgeFields = mode === "replace" || "usiaChecks" in (opts || {});
+    if (includeAgeFields) {
+      const usiaList = Array.isArray(usiaChecks) ? usiaChecks : [];
+      payload.jenjang = jenjang;
+      payload.hasUsiaTms = usiaList.some((u) => u && u.severity === "TMS");
+      payload.hasOcrUsiaWarn = usiaList.some(
+        (u) => u && u.severity === "WARN" && /melampaui\s+batas\s+usia/i.test(`${u.title || ""} ${u.detail || ""}`)
+      );
+      if ("ocrKtpDob" in (opts || {}) || mode === "replace") {
+        payload.ocrKtpDob = ocrKtpDob;
+      }
+      if ("ocrTranskripDob" in (opts || {}) || mode === "replace") {
+        payload.ocrTranskripDob = ocrTranskripDob;
+      }
+    }
+
+    await chrome.tabs.sendMessage(targetTabId, payload).catch(() => {});
+  } catch {
+    // ignore if tab unavailable
+  }
+}
+
 async function pushAgeGuardContextToTab(
   tabId,
   { applicantKey = "", jenjang = "", usiaChecks = [], ocrKtpDob = "", ocrTranskripDob = "" } = {}
@@ -638,7 +723,7 @@ async function pushAgeGuardContextToTab(
   }
 }
 
-function runVerification() {
+function runVerification(opts = {}) {
   if (!RULES) return;
   updateFormVisibility();
 
@@ -652,16 +737,25 @@ function runVerification() {
   const tglLulus = $("inTglLulus").value;
 
   const usiaChecks = window.VerdokRulesEngine.checkUsia(tglKtp, tglIjazah, jenjang, RULES);
+  const prodiCheck = window.VerdokRulesEngine.checkProdi(jabatan, prodi, jenjang, RULES);
+  const ipkCheck = window.VerdokRulesEngine.checkIpk(ipk, jenjang);
   const findings = [];
   findings.push(...usiaChecks);
-  findings.push(window.VerdokRulesEngine.checkProdi(jabatan, prodi, jenjang, RULES));
-  findings.push(window.VerdokRulesEngine.checkIpk(ipk, jenjang));
+  findings.push(prodiCheck);
+  findings.push(ipkCheck);
 
-  void pushAgeGuardContextToTab(null, {
-    applicantKey: CURRENT_SSCASN_IDENTITY?.nik || "",
-    jenjang,
-    usiaChecks,
-  });
+  if (!opts?.skipGuardSync) {
+    const applicantKey = CURRENT_SSCASN_IDENTITY?.nik || CURRENT_APPLICANT_META?.no_register || "";
+    void pushTmsGuardContextToTab(opts?.tabId || null, {
+      applicantKey,
+      jenjang,
+      mode: "merge_source",
+      source: "biodata",
+      usiaChecks,
+      prodiCheck,
+      ipkCheck,
+    });
+  }
 
   const cumCheck = window.VerdokRulesEngine.checkCumLaudeDate(tglLulus, formasi);
   if (cumCheck) findings.push(cumCheck);
@@ -805,10 +899,11 @@ function inferJenjang(pendidikan, jabatan = "") {
   return "S-1";
 }
 
-async function readFromActiveTab(prefetchedData = null) {
+async function readFromActiveTab(prefetchedData = null, opts = {}) {
   const statusEl = $("pageStatus");
   statusEl.textContent = "Membaca halaman aktif...";
   try {
+    let activeTabId = null;
     let d = prefetchedData && Array.isArray(prefetchedData.docs) ? prefetchedData : null;
     if (!d) {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -816,6 +911,7 @@ async function readFromActiveTab(prefetchedData = null) {
         statusEl.textContent = "Tidak ada tab aktif.";
         return;
       }
+      activeTabId = tab.id;
       let resp;
       try {
         resp = await chrome.tabs.sendMessage(tab.id, { type: "EXTRACT_SSCASN_DATA" });
@@ -847,6 +943,7 @@ async function readFromActiveTab(prefetchedData = null) {
     };
 
     CURRENT_APPLICANT_META = {
+      no_register: d.no_register || "",
       tgl_lulus: d.tgl_ijazah_doc || "",
       tahun_lulus: d.tahun_lulus || (d.tgl_ijazah_doc ? d.tgl_ijazah_doc.slice(0, 4) : ""),
       ipk: d.ipk || "",
@@ -966,7 +1063,7 @@ async function readFromActiveTab(prefetchedData = null) {
 
     const meteraiNote = d.meterai_info ? ` • ${d.meterai_info}` : "";
     statusEl.textContent = `Berhasil baca halaman (${d.nik ? "NIK " + d.nik : d.no_register ? "#" + d.no_register : "OK"}, ${DETECTED_PAGE_DOCS.length} dokumen${enrichedNote}${meteraiNote}).`;
-    runVerification();
+    runVerification({ skipGuardSync: Boolean(opts?.skipGuardSync), tabId: activeTabId });
   } catch (err) {
     statusEl.textContent = `Tidak bisa membaca tab ini (${err.message}). Kamu tetap bisa isi manual atau drop PDF di Tab 2.`;
   }
@@ -1088,6 +1185,19 @@ async function sendFileToOcr(file, options = {}) {
 
     // Guarded auto-toggle Valid for Surat Lamaran ONLY when scanned directly from SSCASN page (never local drop!)
     const fromDoc = options?.fromSscasnDoc || null;
+    if (fromDoc && options?.tabId && data?.ok && !data?.corrupt) {
+      const scanCardKind = resolveTmsGuardDocCardKind(fromDoc.docType || docType, data);
+      const scanKey = CURRENT_SSCASN_IDENTITY?.nik || CURRENT_APPLICANT_META?.no_register || "";
+      if (scanCardKind && scanKey) {
+        await pushTmsGuardContextToTab(options.tabId, {
+          applicantKey: scanKey,
+          mode: "merge_source",
+          source: `doc:${scanCardKind}`,
+          docData: data,
+          docType: scanCardKind,
+        });
+      }
+    }
     const autoValidLamaranOn = $("chkAutoValidLamaran") ? $("chkAutoValidLamaran").checked : true;
     if (
       autoValidLamaranOn &&
@@ -1784,12 +1894,15 @@ async function runQuickSltaCheck(prefetchedData = null) {
       if (u.severity === "WARN") hasWarn = true;
       out.appendChild(renderFindingCard({ ...u, title: `1. ${u.title}` }));
     });
-    void pushAgeGuardContextToTab(tab.id, {
-      applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || "",
+    await pushTmsGuardContextToTab(tab.id, {
+      applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || CURRENT_APPLICANT_META.no_register || "",
       jenjang: "SLTA",
+      mode: "replace",
       usiaChecks,
       ocrKtpDob: ktpRaw.tgl_lahir || "",
       ocrTranskripDob: ocrTrDob,
+      transkripData,
+      lamaranData,
     });
 
     // 2-4. Per-document summary cards in logical order
@@ -2150,85 +2263,6 @@ async function runQuickSltaCheck(prefetchedData = null) {
     s1ActiveAbortCtrls.clear();
   }
 
-  const INLINE_AKRED_QUALIFIED_LABEL_SRC =
-    "(?:(?:status|peringkat|hasil|keterangan)\\s+)?(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|" +
-    "accreditation(?:\\s+(?:status|grade|rank))?)(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?";
-  const INLINE_AKRED_DOC_REF_LABEL_SRC =
-    "(?:sk|no\\.?|nomor|keputusan|sertifikat|surat\\s+keterangan)\\s+akred[il1]tas[il1]?";
-  const INLINE_AKRED_INPROGRESS_SRC =
-    "(?:(?:masih|sedang|dalam|menunggu)\\s+proses|(?:on|in)[\\s\\-]*process|in[\\s\\-]*progress|pending)";
-  const INLINE_AKRED_NEGATION_RE = new RegExp(
-    `\\b(?:tidak|belum|bukan|non[\\s\\-]*)\\s*(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\\b|` +
-      `\\b(?:not|non[\\s\\-]*)?\\s*\\bunaccredited\\b|\\b(?:not(?:\\s+yet)?|non[\\s\\-]*)\\s*accredited\\b|` +
-      `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s*[:=\\-–—]+\\s*(?:tidak|belum|bukan|non|none|null|nil|n\\/?a|kosong|${INLINE_AKRED_INPROGRESS_SRC})\\b|` +
-      `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s+${INLINE_AKRED_INPROGRESS_SRC}\\b|` +
-      `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s*[:=]\\s*[\\-–—]+\\s*(?:$|\\()`,
-    "i"
-  );
-  const INLINE_AKRED_HEADER_ONLY_RE = new RegExp(
-    `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC}(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?)\\s*[:=\\-–—]?\\s*$`,
-    "i"
-  );
-  const INLINE_AKRED_LAM_SRC =
-    "lam[\\s\\-]*(?:ptkes|ptip|pt\\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\\b";
-  const INLINE_AKRED_VAL_AFTER_SEP_SRC =
-    `(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])\\b|` +
-    `\\d|ter[\\s\\-]*akred[il1]tas[il1]?|accredited\\b|` +
-    `sk\\b|no\\.?|nomor\\b|peringkat\\b|status\\b|sertifikat\\b|` +
-    `ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})`;
-  const INLINE_AKRED_VAL_NO_SEP_SRC =
-    `(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])[\"'“”‘’)]?(?:\\s|$|[.,;:])|` +
-    `ter[\\s\\-]*akred[il1]tas[il1]?|accredited\\b|` +
-    `sk\\b|no\\.?|nomor\\b|` +
-    `ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})`;
-  const INLINE_AKRED_MS_STRONG_RE = new RegExp(
-    `\\bter[\\s\\-]*akred[il1]tas[il1]?\\b|` +
-      `\\baccredited\\b|` +
-      `\\baccreditation(?:\\s+(?:status|grade|rank))?\\s*(?:[:=\\-–—]\\s*(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|excellent|very\\s+good|good|[abc])\\b|\\d|accredited\\b|ter[\\s\\-]*akred|ban[\\s\\-]*pt\\b|lam[\\s\\-]*\\w+\\b|sk\\b|no\\.?|nomor\\b)|by\\s+(?:ban[\\s\\-]*pt|lam[\\s\\-]*\\w+)\\b)|` +
-      `\\baccreditation\\s+(?:status|grade|rank)\\s+[\"'“”‘’(]?(?:excellent|very\\s+good|good|unggul|baik(?:\\s+sekali)?|[abc])\\b|` +
-      `\\bakred[il1]tas[il1]?\\s*[:=\\-–—]?\\s*(?:ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})|` +
-      `\\b${INLINE_AKRED_DOC_REF_LABEL_SRC}(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*(?:[:=\\-–—]\\s*${INLINE_AKRED_VAL_AFTER_SEP_SRC}|\\s+${INLINE_AKRED_VAL_NO_SEP_SRC})|` +
-      `\\b(?:(?:status|peringkat)\\s+)?akred[il1]tas[il1]?(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*(?:[:=\\-–—]\\s*${INLINE_AKRED_VAL_AFTER_SEP_SRC}|\\s+${INLINE_AKRED_VAL_NO_SEP_SRC})|` +
-      `\\b(?:(?:status|peringkat)\\s+)?akred[il1]tas[il1]?(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*[:=\\-–—]?\\s*\\(\\s*(?:unggul|baik(?:\\s+sekali)?|[abc])\\s*\\)|` +
-      `\\b(?:sk|keputusan|no\\.?|nomor)[^\\n]{0,40}(?:ban[\\s\\-]*pt|${INLINE_AKRED_LAM_SRC})`,
-    "i"
-  );
-  const INLINE_AKRED_GRADE_LINE_RE =
-    /\bakred[il1]tas[il1]?\s+["'“”‘’]?(?:unggul|baik(?:\s+sekali)?|[abc])["'“”‘’]?\b/i;
-  const INLINE_AKRED_LABEL_END_RE = INLINE_AKRED_HEADER_ONLY_RE;
-  const INLINE_COURSE_ROW_PREFIX_RE = /^\s*\d{1,3}\s*[.)]?\s+/;
-
-  function isStrongInlineAkredText(rawText) {
-    const unwrapped = String(rawText || "").replace(/(\bter)-\s*\n\s*(akred[il1]tas[il1]?\b)/gi, "$1$2");
-    const lines = unwrapped
-      .split(/\r?\n/)
-      .map((ln) => ln.replace(/\s+/g, " ").trim())
-      .filter(Boolean);
-    for (let idx = 0; idx < lines.length; idx += 1) {
-      const line = lines[idx];
-      if (INLINE_COURSE_ROW_PREFIX_RE.test(line)) continue;
-      if (INLINE_AKRED_NEGATION_RE.test(line)) continue;
-      if (
-        idx + 1 < lines.length &&
-        (/[:=\-–—]\s*$/.test(line) || INLINE_AKRED_HEADER_ONLY_RE.test(line)) &&
-        INLINE_AKRED_NEGATION_RE.test(`${line} ${lines[idx + 1]}`)
-      ) {
-        continue;
-      }
-      if (INLINE_AKRED_MS_STRONG_RE.test(line)) return true;
-      if (INLINE_AKRED_GRADE_LINE_RE.test(line)) return true;
-      if (idx + 1 < lines.length && INLINE_AKRED_LABEL_END_RE.test(line)) {
-        if (INLINE_COURSE_ROW_PREFIX_RE.test(lines[idx + 1])) continue;
-        const joined = `${line} ${lines[idx + 1]}`;
-        if (INLINE_AKRED_NEGATION_RE.test(joined)) continue;
-        if (INLINE_AKRED_MS_STRONG_RE.test(joined) || INLINE_AKRED_GRADE_LINE_RE.test(joined)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
   function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) {
     const checks = transkripData?.checks;
     const prodiOcrFound = checks?.prodi_found || "";
@@ -2287,33 +2321,38 @@ async function runQuickSltaCheck(prefetchedData = null) {
       }
     }
 
-    // Graceful pre-restart inline-MS reconciliation when akred_inline_ms is absent from an older server
-    if (
-      checks &&
-      !checks.akred_present &&
-      checks.akred_inline_detected &&
-      typeof checks.akred_inline_ms !== "boolean"
-    ) {
-      const inlineText = String(checks.akred_inline_text || "").trim();
-      const strong = isStrongInlineAkredText(inlineText);
+    // Fail-closed reconciliation against pre-restart/cached older OCR server responses:
+    // Inline accreditation in Transkrip is TMS 4a on 1-page PDFs (WARN 4a on 2+ pages), NEVER MS!
+    if (checks && !checks.akred_present) {
+      checks.akred_inline_ms = false;
       const pageCount = Number(transkripData.page_count) || 1;
-      const inlineBlockedByExtraPage =
-        pageCount >= 2 && (Boolean(checks.any_page_blurry) || Boolean(checks.has_sparse_extra_page));
-      checks.akred_inline_ms = strong;
-      if (strong && !inlineBlockedByExtraPage && Array.isArray(transkripData.findings)) {
-        transkripData.findings = transkripData.findings.map((f) =>
-          f &&
-          f.severity === "WARN" &&
-          String(f.tms_id || "").trim().toLowerCase() === "4a" &&
-          /Keterangan Akreditasi di Transkrip/i.test(f.title || "")
-            ? {
-                severity: "MS",
-                title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)",
-                detail: `Terbaca keterangan terakreditasi eksplisit pada halaman Transkrip ("${inlineText}") (PDF ${pageCount} hal).`,
-                tms_id: "",
-              }
-            : f
-        );
+      const inlineText = String(checks.akred_inline_text || "").trim();
+      const snippetNote = inlineText ? ` ("${inlineText}")` : "";
+      if (Array.isArray(transkripData.findings)) {
+        transkripData.findings = transkripData.findings.map((f) => {
+          if (!f) return f;
+          const isLegacyInlineMs =
+            f.severity === "MS" && /Akreditasi Inline/i.test(String(f.title || ""));
+          const isLegacyInlineWarn =
+            f.severity === "WARN" &&
+            String(f.tms_id || "").trim().toLowerCase() === "4a" &&
+            /Keterangan Akreditasi di Transkrip/i.test(String(f.title || ""));
+          if (!isLegacyInlineMs && !isLegacyInlineWarn) return f;
+          if (pageCount <= 1) {
+            return {
+              severity: "TMS",
+              title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)",
+              detail: `Hanya 1 halaman Transkrip. Keterangan akreditasi di dalam Transkrip${snippetNote} TIDAK memenuhi syarat (TMS 4a) — wajib lampirkan SS/bukti Akreditasi resmi yang mencakup tanggal kelulusan.`,
+              tms_id: "4a",
+            };
+          }
+          return {
+            severity: "WARN",
+            title: "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis",
+            detail: `PDF berisi ${pageCount} halaman, tetapi bukti akreditasi resmi tidak terbaca OCR. Catatan: keterangan akreditasi inline${snippetNote} TIDAK berlaku (TMS 4a jika hal 2+ bukan SS Akreditasi).`,
+            tms_id: "4a",
+          };
+        });
       }
     }
 
@@ -2340,7 +2379,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     statusEl.textContent = "";
 
     try {
-      await readFromActiveTab(validPrefetch);
+      await readFromActiveTab(validPrefetch, { skipGuardSync: deferPageMutations });
       if (deferPageMutations && myEpoch !== s1RequestEpoch) {
         return { ok: false, aborted: true, error: "Dibatalkan." };
       }
@@ -2368,7 +2407,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       }
 
       $("inJenjang").value = "S-1";
-      runVerification();
+      runVerification({ skipGuardSync: deferPageMutations });
 
       const online = await checkOcrHealth();
       if (!online) {
@@ -2810,11 +2849,16 @@ async function runQuickSltaCheck(prefetchedData = null) {
       renderDocCard(ktpRes, "2. e-KTP (Patokan Utama)");
       renderDocCard(trRes, "3. Transkrip Nilai + Akreditasi", evalTrTms?.select ? evalTrTms.tmsId : "");
 
-      const commitAgeGuard = () => {
-        void pushAgeGuardContextToTab(tab.id, {
-          applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || "",
+      const commitTmsGuard = async () => {
+        await pushTmsGuardContextToTab(tab.id, {
+          applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || CURRENT_APPLICANT_META.no_register || "",
           jenjang: "S-1",
+          mode: "replace",
           usiaChecks,
+          prodiCheck,
+          ipkCheck,
+          transkripData,
+          lamaranData,
           ocrKtpDob: ktpRaw.tgl_lahir || "",
           ocrTranskripDob: ocrTrDobS1,
         });
@@ -2909,7 +2953,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       };
 
       if (!deferPageMutations) {
-        commitAgeGuard();
+        await commitTmsGuard();
         await commitTranskripPageActions();
       }
 
@@ -3121,7 +3165,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       const commitPageActions = async () => {
         if (pageActionsCommitted) return;
         pageActionsCommitted = true;
-        commitAgeGuard();
+        await commitTmsGuard();
         await commitTranskripPageActions();
         await commitLamaranPageActions();
         commitHighlights();
@@ -3551,7 +3595,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
   }
 
   async function runS1TmsHuntProbe(tabId, st) {
-    await readFromActiveTab(st.pageData || null);
+    await readFromActiveTab(st.pageData || null, { skipGuardSync: true });
     if (!autoSltaEnabled || !isAnyS1HuntActive()) {
       return { action: "aborted" };
     }
@@ -3782,7 +3826,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
           ? countRes.pageCount <= 1
             ? "🔍 Transkrip 1 hal: mengecek akreditasi inline / TMS 4a..."
             : `🔍 Transkrip ${countRes.pageCount} hal: cek Prodi, IPK, cap & Akreditasi sebelum buka KTP/Lamaran...`
-          : "🎯 Transkrip 1 hal: mengecek apakah ada keterangan Terakreditasi/BAN-PT..."
+          : "🎯 Transkrip 1 hal: cek bukan SS Akreditasi tempel & deteksi TMS 4a..."
       );
       const ocrRes = await analyzeTranskripForHunt(trBlobResp, s1TranskripRef);
       if (!autoSltaEnabled || !isAnyS1HuntActive()) {
@@ -3840,8 +3884,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
       return {
         action: "skip",
         pageCount: Number(ocrData.page_count) || countRes.pageCount,
-        skipReason: ocrData.checks?.akred_inline_detected
-          ? "Transkrip 1 hal ada ket. akreditasi inline"
+        skipReason: ocrData.checks?.akred_present
+          ? "Transkrip 1 hal ada SS Akreditasi"
           : "Transkrip 1 hal bukan mutlak TMS",
         nik,
         noRegister,
@@ -4455,7 +4499,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
     if (lblTr) {
       lblTr.innerHTML = isS1
         ? "Auto-centang <b>Valid</b> Transkrip+Akred S-1 (hanya jika Usia, Prodi, IPK cocok, cap/TTE & Akreditasi PT/Prodi berlaku/jeda bersih)"
-        : "Auto-centang <b>Valid</b> Transkrip SLTA (hanya jika judul/SKHUN/SKHU, cap stempel, identitas &amp; usia bersih)";
+        : "Auto-centang <b>Valid</b> Transkrip SLTA (hanya jika judul Transkrip/Daftar Nilai, cap stempel, identitas &amp; usia bersih)";
     }
 
     if (btn) {
@@ -5306,6 +5350,7 @@ async function runQuickSltaCheck(prefetchedData = null) {
       tgl_lahir_ijazah: "",
     };
     CURRENT_APPLICANT_META = {
+      no_register: "",
       tgl_lulus: "",
       tahun_lulus: "",
       ipk: "",

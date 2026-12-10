@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const contentCode = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
 const rulesEngineCode = fs.readFileSync(path.join(__dirname, "rules_engine.js"), "utf8");
+const sidepanelCode = fs.readFileSync(path.join(__dirname, "sidepanel.js"), "utf8");
+const RULES = JSON.parse(fs.readFileSync(path.join(__dirname, "rules_2026.json"), "utf8"));
 
 function loadRulesEngine() {
   const sandbox = { window: {} };
@@ -926,4 +928,535 @@ test("merge_source preserves other sources, akreditasi resolves standalone vs tr
   hNoAkred.trCb.click();
   assert.equal(hNoAkred.trCb.checked, false);
   assert.ok(hNoAkred.doc.getElementById("verdok-age-guard-modal"));
+});
+
+// --- 3. Sidepanel E2E Guard Sync Tests ---
+
+function buildSidepanelGuardHarness({
+  tabUrl = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+  initialStorage = {},
+  pageData = null,
+  onMessage = null,
+  onFetch = null,
+} = {}) {
+  const elements = new Map();
+  const makeSpEl = (id = "", tag = "div") => {
+    const el = makeEl(tag, { id });
+    el.listeners = {};
+    el.options = [];
+    el.addEventListener = (evt, fn) => {
+      el.listeners[evt] = el.listeners[evt] || [];
+      el.listeners[evt].push(fn);
+    };
+    el.click = () => {
+      for (const fn of el.listeners.click || []) fn({ target: el });
+    };
+    return el;
+  };
+  const getEl = (id) => {
+    if (!elements.has(id)) {
+      const el = makeSpEl(id);
+      if (id === "chkAutoValidTranskrip") el.checked = true;
+      if (id === "chkAutoValidLamaran") el.checked = true;
+      if (id === "chkAutoSelectTms") el.checked = true;
+      if (id === "chkAutoHighlightDocs") el.checked = false;
+      if (id === "chkSkipClosedApplicant") el.checked = true;
+      if (id === "chkAutoNotifSound") el.checked = false;
+      if (id === "chkS1TmsHunt") el.checked = false;
+      if (id === "chkS1TmsHunt1Page") el.checked = true;
+      if (id === "chkS1TmsHuntBiodata") el.checked = true;
+      if (id === "chkS1MsHunt") el.checked = false;
+      if (id === "chkS1MsHuntStrictProdiIpk") el.checked = true;
+      if (id === "chkS1MsHuntStrictLamaran") el.checked = false;
+      if (id === "inFormasi") el.value = "Umum";
+      if (id === "inJenjang") el.value = "SLTA";
+      elements.set(id, el);
+    }
+    return elements.get(id);
+  };
+
+  class MockFormData {
+    constructor() { this.map = new Map(); }
+    append(k, v) { this.map.set(k, v); }
+    get(k) { return this.map.get(k); }
+  }
+  class MockFile {
+    constructor(parts, name, opts = {}) { this.parts = parts; this.name = name; this.type = opts.type || ""; }
+  }
+
+  let intervalCb = null;
+  const sentMessages = [];
+  const analyzeCalls = [];
+  const storageState = { ...initialStorage };
+
+  const sandbox = {
+    FormData: MockFormData,
+    File: MockFile,
+    Uint8Array,
+    ArrayBuffer,
+    atob: (b64) => Buffer.from(b64, "base64").toString("binary"),
+    btoa: (str) => Buffer.from(str, "binary").toString("base64"),
+    window: { RULES_2026: RULES },
+    document: {
+      getElementById: (id) => getEl(id),
+      createElement: (tag) => makeSpEl("", tag),
+      querySelectorAll: () => [],
+    },
+    AbortController,
+    AbortSignal: { timeout: () => undefined },
+    chrome: {
+      runtime: { getURL: (p) => p, onMessage: { addListener: () => {} } },
+      storage: {
+        local: { get: (_k, cb) => cb?.({ ...storageState }), set: (o) => Object.assign(storageState, o), remove: (k) => delete storageState[k] },
+        onChanged: { addListener: () => {} },
+      },
+      tabs: {
+        query: async () => [{ id: 88, url: tabUrl }],
+        sendMessage: async (_tabId, msg) => {
+          sentMessages.push(msg);
+          if (onMessage) {
+            const custom = await onMessage(msg);
+            if (custom !== undefined) return custom;
+          }
+          if (msg.type === "GET_SSCASN_PAGE_STATE") {
+            return {
+              ok: true,
+              state: {
+                pageType: "detail",
+                detailReady: true,
+                applicantKey: pageData?.nik || pageData?.no_register || "",
+                isS1Detail: true,
+                isSltaDetail: true,
+                pageData,
+              },
+            };
+          }
+          if (msg.type === "EXTRACT_SSCASN_DATA") return { ok: true, data: pageData };
+          if (msg.type === "EXPAND_KTP_SECTION") return { ok: true, expanded: true, ktpImgUrl: "https://verifikasi-sscasn.bkn.go.id/ktp.jpg" };
+          if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "R1BL", contentType: "image/jpeg" };
+          if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+            const tag = encodeURIComponent(msg.buttonText || "doc");
+            return {
+              ok: true,
+              base64: "JVBERi0xLjQ=",
+              contentType: "application/pdf",
+              sourceUrl: `blob:https://verifikasi-sscasn.bkn.go.id/${tag}`,
+            };
+          }
+          if (msg.type === "SET_DOC_VALID") return { ok: true, toggled: true, alreadyValid: false };
+          if (msg.type === "SET_SURAT_LAMARAN_VALID") return { ok: true, toggled: true, alreadyValid: false };
+          if (msg.type === "SELECT_DOC_TMS_REASON") return { ok: true, selected: msg.optionText, alreadySelected: false };
+          if (msg.type === "EXIT_DETAIL_TO_LIST") return { ok: true, method: "button" };
+          return { ok: true };
+        },
+      },
+      scripting: { executeScript: async () => {} },
+      },
+    fetch: async (url, init) => {
+      const u = String(url);
+      if (u.startsWith("data:")) return { ok: true, blob: async () => ({ size: u.length }) };
+      if (u.includes("rules_2026.json")) return { ok: true, json: async () => RULES };
+      if (u.endsWith("/health")) return { ok: true, json: async () => ({ status: "ok", warmed: true, engine: "paddle" }) };
+      if (u.endsWith("/pelamar/status")) return { ok: true, json: async () => ({ loaded: false }) };
+      if (u.endsWith("/pelamar/lookup")) return { ok: true, json: async () => ({ loaded: false, results: {} }) };
+      if (onFetch) {
+        const custom = await onFetch(u, init);
+        if (custom !== undefined) return custom;
+      }
+      if (u.endsWith("/analyze")) {
+        const dt = init?.body?.get?.("doc_type");
+        analyzeCalls.push(dt);
+        return { ok: true, json: async () => ({ ok: true, doc_type: dt, page_count: 1, findings: [] }) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      if (ms > 0 && ms < 1000) intervalCb = fn;
+      return 1;
+    },
+    clearInterval: () => { intervalCb = null; },
+    performance: { now: () => 100 },
+  };
+
+  vm.runInNewContext(rulesEngineCode, sandbox);
+  vm.runInNewContext(sidepanelCode, sandbox);
+
+  return {
+    getEl,
+    sentMessages,
+    analyzeCalls,
+    waitInit: () => new Promise((r) => setTimeout(r, 30)),
+    tick: async () => {
+      if (intervalCb) await intervalCb();
+    },
+  };
+}
+
+test("sidepanel Mode Cepat SLTA pushes SET_PAGE_TMS_GUARD_CONTEXT (2g only, not 2f WARN) BEFORE SET_DOC_VALID", async () => {
+  const pageData = {
+    nik: "3214165102060003",
+    no_register: "3038112421939999",
+    nama: "WINDI SRI ASTUTI",
+    tgl_lahir_ktp: "2006-02-13",
+    tgl_lahir_ijazah: "2006-02-13",
+    jabatan: "PENGADMINISTRASI PERKANTORAN",
+    prodi: "SLTA SEDERAJAT",
+    formasi: "Umum",
+    docs: [
+      { docType: "transkrip", mode: "modal_button", buttonText: "Transkrip atau Daftar Nilai Asli", label: "Transkrip" },
+      { docType: "surat_lamaran", mode: "modal_button", buttonText: "Surat Lamaran dan Surat Pernyataan", label: "Surat Lamaran" },
+    ],
+  };
+
+  const h = buildSidepanelGuardHarness({
+    pageData,
+    onFetch: async (url, init) => {
+      if (!url.endsWith("/analyze")) return undefined;
+      const dt = init.body.get("doc_type");
+      if (dt === "ktp") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            page_count: 1,
+            identity: { nik: "3214165102060003", nama: "WINDI SRI ASTUTI", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            findings: [{ severity: "MS", title: "OCR e-KTP Terbaca", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "transkrip_slta") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip_slta",
+            page_count: 1,
+            identity: { nama: "WINDI SRI ASTUTI", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { title_ok: true, title_matched: "Transkrip Nilai", bottom_stamp: true, legalisir_detected: false },
+            findings: [{ severity: "MS", title: "Scan Berwarna Terdeteksi", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "surat_lamaran",
+            page_count: 2,
+            identity: { nik: "3214165102060003", nama: "WINDI SRI ASTUTI", tgl_lahir: "2006-02-13" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { tujuan_status: "tms" },
+            surat_lamaran_auth: { eligible_auto_valid: false, meterai: { confidence: "high", kind: "e_meterai" }, signature: { confidence: "high", kind: "wet", ink_color: "black" } },
+            findings: [
+              { severity: "TMS", title: 'Tujuan Surat Salah Instansi: "Mahkamah Agung" (Wajib Kementerian Hukum RI)', tms_id: "2g" },
+              { severity: "WARN", title: 'Beda Penempatan: "PTP - MAHKAMAH AGUNG RI"', tms_id: "2f" },
+            ],
+          }),
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await h.waitInit();
+  // init() must NOT have pushed any guard context when applicantKey was empty
+  assert.equal(
+    h.sentMessages.some((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" || m.type === "SET_PAGE_AGE_GUARD_CONTEXT"),
+    false,
+    "init() with empty applicantKey must not push guard context"
+  );
+
+  await h.getEl("btnQuickSlta").listeners.click[0]();
+
+  const tmsMsgIdx = h.sentMessages.findIndex((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" && m.mode === "replace");
+  const docValidIdx = h.sentMessages.findIndex((m) => m.type === "SET_DOC_VALID");
+  assert.ok(tmsMsgIdx >= 0, "Mode Cepat SLTA must send SET_PAGE_TMS_GUARD_CONTEXT with mode='replace'");
+  assert.ok(docValidIdx > tmsMsgIdx, "SET_PAGE_TMS_GUARD_CONTEXT must arrive BEFORE SET_DOC_VALID");
+
+  const tmsMsg = h.sentMessages[tmsMsgIdx];
+  assert.equal(tmsMsg.applicantKey, "3214165102060003");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(tmsMsg.tmsItems)).map((x) => ({ cardKind: x.cardKind, tmsId: x.tmsId })),
+    [{ cardKind: "surat_lamaran", tmsId: "2g" }]
+  );
+  assert.equal(h.sentMessages.some((m) => m.type === "SET_SURAT_LAMARAN_VALID"), false);
+});
+
+test("sidepanel Mode Cepat S-1 pushes Prodi/IPK/Transkrip/Lamaran TMS (ignoring prodiOcrCheck-only & WARNs) and respects deferPageMutations", async () => {
+  const baseS1Page = {
+    nik: "3273011910990001",
+    no_register: "3038112421930001",
+    nama: "BUDI SANTOSO",
+    tgl_lahir_ktp: "1999-10-19",
+    tgl_lahir_ijazah: "1999-10-19",
+    jabatan: "Analis Hukum Ahli Pertama",
+    prodi: "S-1 Hukum",
+    ipk: "3.50",
+    formasi: "Umum",
+    docs: [
+      { docType: "transkrip", mode: "modal_button", buttonText: "Transkrip atau Daftar Nilai Asli", label: "Transkrip" },
+      { docType: "surat_lamaran", mode: "modal_button", buttonText: "Surat Lamaran dan Surat Pernyataan", label: "Surat Lamaran" },
+    ],
+  };
+
+  // Part A: Normal Mode Cepat S-1 where SSCASN prodiCheck is MS ('S-1 Hukum'), OCR prodi_found is 'Hukum Ekonomi Syariah' (NOT pushed!),
+  // while Transkrip has 4a TMS and Lamaran has 2g TMS
+  const hNormal = buildSidepanelGuardHarness({
+    pageData: baseS1Page,
+    onFetch: async (url, init) => {
+      if (!url.endsWith("/analyze")) return undefined;
+      const dt = init.body.get("doc_type");
+      if (dt === "ktp") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            identity: { nik: "3273011910990001", nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            findings: [{ severity: "MS", title: "KTP OK", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "transkrip") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip",
+            page_count: 1,
+            ipk_found: 3.5,
+            identity: { nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: {
+              title_ok: true,
+              bottom_stamp: true,
+              transkrip_color: true,
+              prodi_found: "Hukum Ekonomi Syariah",
+              prodi_matches_ref: false,
+              ipk_found: 3.5,
+              ipk_matches_ref: true,
+              akred_present: false,
+            },
+            findings: [
+              { severity: "TMS", title: "Bukti Akreditasi PT & Prodi Tidak Terlampir", tms_id: "4a" },
+              { severity: "WARN", title: "Beda Prodi: Hukum Ekonomi Syariah", tms_id: "3k" },
+            ],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "surat_lamaran",
+            page_count: 2,
+            identity: { nik: "3273011910990001", nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { tujuan_status: "tms" },
+            surat_lamaran_auth: { eligible_auto_valid: false, meterai: { confidence: "high", kind: "e_meterai" }, signature: { confidence: "high", kind: "wet", ink_color: "black" } },
+            findings: [{ severity: "TMS", title: "Tujuan Surat Salah Instansi", tms_id: "2g" }],
+          }),
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await hNormal.waitInit();
+  hNormal.getEl("btnModeS1").listeners.click[0]();
+  await hNormal.getEl("btnQuickSlta").listeners.click[0]();
+
+  const replaceMsg = hNormal.sentMessages.find((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" && m.mode === "replace");
+  assert.ok(replaceMsg, "Mode Cepat S-1 must send SET_PAGE_TMS_GUARD_CONTEXT");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(replaceMsg.tmsItems)).map((x) => ({ cardKind: x.cardKind, tmsId: x.tmsId })),
+    [
+      { cardKind: "transkrip", tmsId: "4a" },
+      { cardKind: "surat_lamaran", tmsId: "2g" },
+    ]
+  );
+
+  // Part B: S-1 MS Hunt skip path (deferPageMutations: true, Lamaran 2g causes skip) must send ZERO guard messages!
+  const hHuntSkip = buildSidepanelGuardHarness({
+    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: false, s1MsHuntEnabled: true },
+    pageData: baseS1Page,
+    onFetch: async (url, init) => {
+      if (url.endsWith("/pdf-page-count")) return { ok: true, json: async () => ({ ok: true, page_count: 2, is_pdf: true }) };
+      if (!url.endsWith("/analyze")) return undefined;
+      const dt = init.body.get("doc_type");
+      if (dt === "transkrip") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "transkrip",
+            page_count: 2,
+            ipk_found: 3.5,
+            identity: { nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
+            cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: {
+              title_ok: true,
+              bottom_stamp: true,
+              transkrip_color: true,
+              prodi_found: "Ilmu Hukum",
+              prodi_matches_ref: true,
+              ipk_found: 3.5,
+              ipk_matches_ref: true,
+              grad_date_found: "2023-07-15",
+              akred_grad_exact: true,
+              akred_present: true,
+              akred_pt_ok: true,
+              akred_prodi_ok: true,
+              akred_pt_checked: true,
+              akred_pt_matches_ref: true,
+              akred_prodi_checked: true,
+              akred_prodi_matches_ref: true,
+              akred_source_ok: true,
+              akred_validity: "valid",
+              akred_ranges: [["2020-01-01", "2025-01-01"]],
+            },
+            findings: [{ severity: "MS", title: "Transkrip & Akred OK", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "ktp") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "ktp",
+            identity: { nik: "3273011910990001", nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            findings: [{ severity: "MS", title: "KTP OK", tms_id: "" }],
+          }),
+        };
+      }
+      if (dt === "surat_lamaran") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            doc_type: "surat_lamaran",
+            page_count: 2,
+            identity: { nik: "3273011910990001", nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
+            cross_check: { has_mismatch: false, fields: { nik: { status: "match" }, nama: { status: "match" }, tgl_lahir: { status: "match" } } },
+            checks: { tujuan_status: "tms" },
+            surat_lamaran_auth: { eligible_auto_valid: false, meterai: { confidence: "high", kind: "e_meterai" }, signature: { confidence: "high", kind: "wet", ink_color: "black" } },
+            findings: [{ severity: "TMS", title: "Tujuan Surat Salah Instansi", tms_id: "2g" }],
+          }),
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await hHuntSkip.waitInit();
+  hHuntSkip.getEl("btnToggleAutoSlta").listeners.click[0]();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(
+    hHuntSkip.sentMessages.some((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" || m.type === "SET_PAGE_AGE_GUARD_CONTEXT"),
+    false,
+    "S-1 Hunt skip with deferPageMutations must NOT push guard context on skipped applicant"
+  );
+  assert.ok(hHuntSkip.sentMessages.some((m) => m.type === "EXIT_DETAIL_TO_LIST"));
+});
+
+test("sidepanel Tab 1 runVerification merges biodata TMS and Tab 2 sendFileToOcr guards only fromSscasnDoc (never local drop)", async () => {
+  const pageData = {
+    nik: "3273011910990099",
+    no_register: "3038112421930099",
+    nama: "SARI INDAH",
+    tgl_lahir_ktp: "1999-10-19",
+    tgl_lahir_ijazah: "1999-10-19",
+    jabatan: "Analis Hukum Ahli Pertama",
+    prodi: "S-1 Teknik Sipil",
+    ipk: "2.40",
+    formasi: "Disabilitas",
+    docs: [
+      { kind: "pdf", docType: "disabilitas", mode: "modal_button", buttonText: "Surat Keterangan Disabilitas", label: "Suket Disabilitas" },
+      { kind: "pdf", docType: "surat_lamaran", mode: "modal_button", buttonText: "Surat Lamaran dan Surat Pernyataan", label: "Surat Lamaran" },
+    ],
+  };
+
+  let nextOcrResp = {
+    ok: true,
+    doc_type: "disabilitas",
+    page_count: 1,
+    findings: [{ severity: "TMS", title: "Terdeteksi Penerbit Bukan RS/Faskes Pemerintah", tms_id: "6b" }],
+  };
+
+  const h = buildSidepanelGuardHarness({
+    pageData,
+    onFetch: async (url) => {
+      if (url.endsWith("/analyze")) return { ok: true, json: async () => nextOcrResp };
+      return undefined;
+    },
+  });
+
+  await h.waitInit();
+
+  // 1) Read page -> runVerification pushes biodata TMS (3l Prodi + 3j IPK) with mode: 'merge_source', source: 'biodata'
+  await h.getEl("btnReadPage").listeners.click[0]();
+  await new Promise((r) => setTimeout(r, 10));
+  const bioMsg = h.sentMessages.find((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" && m.source === "biodata");
+  assert.ok(bioMsg, "runVerification must push biodata TMS items when applicant is loaded");
+  assert.equal(bioMsg.mode, "merge_source");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(bioMsg.tmsItems)).map((x) => ({ cardKind: x.cardKind, tmsId: x.tmsId })),
+    [
+      { cardKind: "transkrip", tmsId: "3l" },
+      { cardKind: "transkrip", tmsId: "3j" },
+    ]
+  );
+
+  // 2) Local drag-and-drop in Tab 2 -> ZERO guard messages pushed to SSCASN tab!
+  h.sentMessages.length = 0;
+  const dz = h.getEl("dropZone");
+  await dz.listeners.drop[0]({
+    preventDefault() {},
+    dataTransfer: { files: [{ name: "local_test.pdf", type: "application/pdf" }] },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(
+    h.sentMessages.some((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" || m.type === "SET_PAGE_AGE_GUARD_CONTEXT"),
+    false,
+    "Local file drop must NEVER lock active SSCASN tab"
+  );
+
+  // 3) Click Scan OCR on detected SSCASN Disabilitas doc -> sends merge_source doc:disabilitas
+  const docsList = h.getEl("pageDocsList");
+  assert.equal(docsList.children.length, 2);
+  const disabScanBtn = docsList.children[0].children.find((c) => c.tagName === "BUTTON" || c.textContent === "Scan OCR");
+  await disabScanBtn.listeners.click[0]();
+  const disabMsg = h.sentMessages.find((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" && m.source === "doc:disabilitas");
+  assert.ok(disabMsg, "Scanning SSCASN doc from Tab 2 must push merge_source for doc:disabilitas");
+  assert.equal(disabMsg.mode, "merge_source");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(disabMsg.tmsItems)).map((x) => ({ cardKind: x.cardKind, tmsId: x.tmsId })),
+    [{ cardKind: "disabilitas", tmsId: "6b" }]
+  );
+
+  // 4) Click Scan OCR on detected SSCASN Surat Lamaran (2g) -> pushes doc:surat_lamaran BEFORE SET_SURAT_LAMARAN_VALID (if attempted)
+  h.sentMessages.length = 0;
+  nextOcrResp = {
+    ok: true,
+    doc_type: "surat_lamaran",
+    page_count: 2,
+    checks: { tujuan_status: "tms" },
+    surat_lamaran_auth: { eligible_auto_valid: false, meterai: { confidence: "high", kind: "e_meterai" }, signature: { confidence: "high", kind: "wet", ink_color: "black" } },
+    findings: [{ severity: "TMS", title: "Tujuan Surat Salah Instansi", tms_id: "2g" }],
+  };
+  const slScanBtn = docsList.children[1].children.find((c) => c.tagName === "BUTTON" || c.textContent === "Scan OCR");
+  await slScanBtn.listeners.click[0]();
+  const slMsg = h.sentMessages.find((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" && m.source === "doc:surat_lamaran");
+  assert.ok(slMsg, "Scanning SSCASN Surat Lamaran from Tab 2 must push merge_source for doc:surat_lamaran");
+  assert.equal(slMsg.tmsItems[0].tmsId, "2g");
 });

@@ -76,6 +76,18 @@
   };
   let fastClaimClickGuardUntil = 0;
   let pendingAutoClaimResult = null;
+  let fastRoamConfig = {
+    enabled: false,
+    mode: "slta",
+    targetJabatan: "ALL_S1",
+    excludeNiks: [],
+    excludeRegs: [],
+    persistentExcludeNiks: [],
+    allowAutoRefresh: true,
+    lastClickedNik: "",
+  };
+  let fastRoamEventSeq = 0;
+  let pendingFastRoamEvents = [];
   const AGE_GUARD_BANNER_ID = "verdok-age-guard-banner";
   const AGE_GUARD_MODAL_ID = "verdok-age-guard-modal";
   const AGE_CUTOFF = { year: 2026, month: 11, day: 27 };
@@ -836,11 +848,15 @@
     checkDetailCloseNavigation();
     if (isListPageUrl()) {
       updateRefreshTrackState(hasAddedElement);
+      if (hasAddedElement && fastRoamConfig.enabled && fastRoamConfig.lastClickedNik) {
+        tryFastRoamOnListError();
+      }
       if (fastClaimConfig.enabled) {
         tryFastClaimOnList("observer");
       }
     } else if (isDetailPageUrl()) {
       disarmFastClaim();
+      disarmFastRoam();
       fastClaimClickGuardUntil = 0;
     }
   });
@@ -4862,6 +4878,7 @@
             previousNiks: msg.previousNiks || [],
             autoClaim: Boolean(msg.autoClaim),
             armFastClaim: msg.armFastClaim || null,
+            armFastRoam: msg.armFastRoam || null,
           }),
         });
       } catch (err) {
@@ -4886,6 +4903,7 @@
     if (msg?.type === "STOP_FAST_CLAIM") {
       try {
         disarmFastClaim();
+        disarmFastRoam();
         sendResponse({ ok: true });
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });
@@ -4896,6 +4914,7 @@
     if (msg?.type === "CLEAR_PENDING_DETAIL_CLOSE") {
       try {
         disarmFastClaim();
+        disarmFastRoam();
         clearPendingDetailClose({ notify: false });
         sendResponse({ ok: true });
       } catch (err) {
@@ -4936,6 +4955,10 @@
       try {
         const toast = findListErrorToast();
         if (toast) markListErrorHandled(toast, { fromAck: true });
+        fastClaimClickGuardUntil = 0;
+        if (fastRoamConfig.enabled) {
+          fastRoamConfig.lastClickedNik = "";
+        }
         sendResponse({ ok: true, acked: Boolean(toast) });
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });
@@ -5582,6 +5605,150 @@
     fastClaimConfig.enabled = false;
   }
 
+  function disarmFastRoam() {
+    fastRoamConfig.enabled = false;
+    fastRoamConfig.lastClickedNik = "";
+  }
+
+  function syncFastRoamConfig(cfg) {
+    if (!cfg || cfg.enabled === false) {
+      disarmFastRoam();
+      return;
+    }
+    fastRoamConfig = {
+      enabled: true,
+      mode: cfg.mode === "s1" ? "s1" : "slta",
+      targetJabatan: cfg.targetJabatan || "ALL_S1",
+      excludeNiks: Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [],
+      excludeRegs: Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [],
+      persistentExcludeNiks: Array.isArray(cfg.persistentExcludeNiks) ? cfg.persistentExcludeNiks.slice() : [],
+      allowAutoRefresh: cfg.allowAutoRefresh !== false,
+      lastClickedNik:
+        cfg.lastClickedNik !== undefined ? String(cfg.lastClickedNik || "") : fastRoamConfig.lastClickedNik,
+    };
+  }
+
+  function consumePendingFastRoamEvents() {
+    if (!pendingFastRoamEvents.length) return [];
+    const out = pendingFastRoamEvents;
+    pendingFastRoamEvents = [];
+    return out;
+  }
+
+  function emitFastRoamEvent(ev) {
+    fastRoamEventSeq += 1;
+    const payload = {
+      id: `${Date.now()}-${fastRoamEventSeq}`,
+      ...ev,
+    };
+    pendingFastRoamEvents.push(payload);
+    if (pendingFastRoamEvents.length > 20) {
+      pendingFastRoamEvents.splice(0, pendingFastRoamEvents.length - 20);
+    }
+    try {
+      Promise.resolve(
+        chrome?.runtime?.sendMessage?.({
+          type: "SSCASN_FAST_ROAMED",
+          ...payload,
+        })
+      ).catch(() => {});
+    } catch {
+      // ignore messaging issues in isolated harnesses
+    }
+    return payload;
+  }
+
+  function tryFastRoamOnListError() {
+    if (!fastRoamConfig.enabled || !fastRoamConfig.lastClickedNik) return null;
+    if (!isListPageUrl()) {
+      disarmFastRoam();
+      return null;
+    }
+    if (getActivePendingDetailClose()) return null;
+
+    const toast = findListErrorToast();
+    if (!toast) return null;
+
+    markListErrorHandled(toast, { fromAck: true });
+    fastClaimClickGuardUntil = 0;
+
+    const failedNik = fastRoamConfig.lastClickedNik;
+    fastRoamConfig.lastClickedNik = "";
+    if (failedNik && !fastRoamConfig.excludeNiks.includes(failedNik)) {
+      fastRoamConfig.excludeNiks.push(failedNik);
+    }
+
+    const mode = fastRoamConfig.mode === "s1" ? "s1" : "slta";
+    const targetJabatan = fastRoamConfig.targetJabatan || "ALL_S1";
+    const filterActive = mode === "s1" ? isS1UmumFilterActive(targetJabatan) : isSltaUmumFilterActive();
+    if (!filterActive) {
+      return emitFastRoamEvent({
+        action: "error_only",
+        failedNik,
+        errorText: toast.text,
+        clickedAt: Date.now(),
+      });
+    }
+
+    const allCards = mode === "s1" ? findVisibleS1UmumCards(targetJabatan) : findVisibleSltaUmumCards();
+    const cards = filterCardsByExclusions(allCards, {
+      excludeNiks: fastRoamConfig.excludeNiks,
+      excludeRegs: fastRoamConfig.excludeRegs,
+    });
+
+    if (cards.length > 0) {
+      const clickRes = clickTopApplicantCard(cards, "Tombol VERIFIKASI tidak ditemukan.");
+      if (clickRes?.ok) {
+        return emitFastRoamEvent({
+          action: "roamed",
+          failedNik,
+          nextNik: clickRes.nik || "",
+          noRegister: clickRes.noRegister || "",
+          errorText: toast.text,
+          totalCards: allCards.length,
+          availCards: cards.length,
+          clickedAt: Date.now(),
+        });
+      }
+    }
+
+    if (fastRoamConfig.allowAutoRefresh) {
+      const prevNiks = Array.from(
+        new Set([...allCards.map((c) => c.nik).filter(Boolean), ...fastRoamConfig.excludeNiks])
+      );
+      const persistentExcludes = fastRoamConfig.persistentExcludeNiks.slice();
+      const refreshRes = clickSscasnRefreshButton({
+        armFastClaim: {
+          enabled: true,
+          mode,
+          targetJabatan,
+          excludeNiks: persistentExcludes,
+          excludeRegs: fastRoamConfig.excludeRegs.slice(),
+          previousNiks: prevNiks,
+          emptyState: false,
+        },
+      });
+      if (refreshRes?.ok) {
+        return emitFastRoamEvent({
+          action: "refreshed",
+          failedNik,
+          errorText: toast.text,
+          previousNiks: prevNiks,
+          totalCards: allCards.length,
+          clickedAt: Date.now(),
+        });
+      }
+    }
+
+    return emitFastRoamEvent({
+      action: "exhausted",
+      failedNik,
+      errorText: toast.text,
+      totalCards: allCards.length,
+      clickedAt: Date.now(),
+    });
+  }
+
   function syncFastClaimConfig(cfg) {
     if (!cfg || cfg.enabled === false) {
       disarmFastClaim();
@@ -5703,6 +5870,11 @@
       settled: false,
       settledAt: 0,
     };
+    fastClaimClickGuardUntil = 0;
+    if (fastRoamConfig.enabled) {
+      fastRoamConfig.lastClickedNik = "";
+      fastRoamConfig.excludeNiks = fastRoamConfig.persistentExcludeNiks.slice();
+    }
 
     refreshBtn.click();
     if (isButtonDisabledOrLoading(refreshBtn) || hasVisibleListLoadingIndicator()) {
@@ -5759,12 +5931,28 @@
           bodyText
         );
       const refreshSnap = getRefreshTrackSnapshot();
+      const fastRoamEvents = consumePendingFastRoamEvents();
+      if (opts?.armFastRoam) {
+        if (activePendingClose || opts.armFastRoam.enabled === false) {
+          disarmFastRoam();
+        } else if (fastRoamEvents.length === 0) {
+          syncFastRoamConfig(opts.armFastRoam);
+        }
+      }
       let autoClaimed = consumePendingAutoClaim();
       if (mode === "s1") {
         const filterActive = isS1UmumFilterActive(targetJabatan);
         const allS1Cards = findVisibleS1UmumCards(targetJabatan);
         const s1Cards = filterCardsByExclusions(allS1Cards, opts);
-        if (!autoClaimed && opts?.autoClaim && !listError && !activePendingClose && filterActive && s1Cards.length > 0) {
+        if (
+          !autoClaimed &&
+          fastRoamEvents.length === 0 &&
+          opts?.autoClaim &&
+          !listError &&
+          !activePendingClose &&
+          filterActive &&
+          s1Cards.length > 0
+        ) {
           autoClaimed = tryFastClaimOnList("state_sync", {
             mode: "s1",
             targetJabatan,
@@ -5772,7 +5960,7 @@
             excludeRegs: opts.excludeRegs || [],
             previousNiks: opts.previousNiks || [],
           });
-        } else if (!autoClaimed && opts?.armFastClaim) {
+        } else if (!autoClaimed && fastRoamEvents.length === 0 && opts?.armFastClaim) {
           if (listError || activePendingClose || opts.armFastClaim.enabled === false) {
             disarmFastClaim();
           } else {
@@ -5794,6 +5982,7 @@
           listEmptyState: allS1Cards.length === 0 && hasEmptyBanner,
           pendingDetailClose: activePendingClose,
           autoClaimed,
+          fastRoamEvents,
           ...refreshSnap,
           detailReady: false,
           applicantKey: "",
@@ -5804,14 +5993,22 @@
       const filterActive = isSltaUmumFilterActive();
       const allSltaCards = findVisibleSltaUmumCards();
       const sltaCards = filterCardsByExclusions(allSltaCards, opts);
-      if (!autoClaimed && opts?.autoClaim && !listError && !activePendingClose && filterActive && sltaCards.length > 0) {
+      if (
+        !autoClaimed &&
+        fastRoamEvents.length === 0 &&
+        opts?.autoClaim &&
+        !listError &&
+        !activePendingClose &&
+        filterActive &&
+        sltaCards.length > 0
+      ) {
         autoClaimed = tryFastClaimOnList("state_sync", {
           mode: "slta",
           excludeNiks: opts.excludeNiks || [],
           excludeRegs: opts.excludeRegs || [],
           previousNiks: opts.previousNiks || [],
         });
-      } else if (!autoClaimed && opts?.armFastClaim) {
+      } else if (!autoClaimed && fastRoamEvents.length === 0 && opts?.armFastClaim) {
         if (listError || activePendingClose || opts.armFastClaim.enabled === false) {
           disarmFastClaim();
         } else {
@@ -5833,6 +6030,7 @@
         listEmptyState: allSltaCards.length === 0 && hasEmptyBanner,
         pendingDetailClose: activePendingClose,
         autoClaimed,
+        fastRoamEvents,
         ...refreshSnap,
         detailReady: false,
         applicantKey: "",
@@ -5843,7 +6041,9 @@
 
     if (isDetail) {
       disarmFastClaim();
+      disarmFastRoam();
       pendingAutoClaimResult = null;
+      pendingFastRoamEvents = [];
       fastClaimClickGuardUntil = 0;
       refreshTrack = null;
       // Fast-path when already idle on an already-handled applicant (skips full DOM scan!)
@@ -5914,6 +6114,9 @@
     resetHandledListErrorState();
     disarmFastClaim();
     fastClaimClickGuardUntil = Date.now() + FAST_CLAIM_CLICK_GUARD_MS;
+    if (fastRoamConfig.enabled) {
+      fastRoamConfig.lastClickedNik = topCard.nik || "";
+    }
     btn.click();
     return { ok: true, nik: topCard.nik, noRegister: topCard.noRegister };
   }

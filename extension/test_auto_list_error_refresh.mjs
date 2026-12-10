@@ -1570,3 +1570,170 @@ test("Audit M1 & M2: badge child <span> mutations do not prematurely settle refr
   assert.equal(rMdc.ok, false);
   assert.equal(rMdc.reason, "disabled", "M2: mat-mdc-button-disabled must be treated as disabled");
 });
+
+test("Fast Roaming (#1 & #2): MutationObserver roams Card 1 -> Card 2 -> Card 3 -> Refresh -> New Card 4 in-page with 0 poll ticks and no 1050ms stale guard block", async () => {
+  const nik1 = "3317106207030101";
+  const nik2 = "3317106207030102";
+  const nik3 = "3317106207030103";
+  const nik4 = "3317106207030104";
+  const body = new StubEl("body", {
+    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+  });
+  const c1 = makeSltaCard(nik1, "3038128475550101");
+  const c2 = makeSltaCard(nik2, "3038128475550102");
+  const c3 = makeSltaCard(nik3, "3038128475550103");
+  const refreshBtn = new StubEl("button", {
+    innerText: "Refresh",
+    onClick: (btn) => { btn.disabled = true; },
+  });
+  body.appendChild(refreshBtn);
+  body.appendChild(c1.card);
+  body.appendChild(c2.card);
+  body.appendChild(c3.card);
+
+  const roamEvents = [];
+  let ch;
+  const h = buildAutoOrchestratorHarness({
+    onMessage: async (msg) => ch.dispatch(msg),
+  });
+  ch = createContentHarness(
+    body,
+    "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026",
+    {
+      onRuntimeSendMessage: (msg) => {
+        if (msg?.type === "SSCASN_FAST_ROAMED") {
+          roamEvents.push(msg);
+          h.sendRuntimeEvent(msg);
+        } else if (msg?.type === "SSCASN_FAST_CLAIMED") {
+          h.sendRuntimeEvent(msg);
+        }
+        return {};
+      },
+    }
+  );
+
+  // Start Auto SLTA -> claims Card 1 at t=0
+  await h.startAuto();
+  assert.equal(c1.btn.clicks, 1);
+  assert.equal(c2.btn.clicks, 0);
+
+  // t=50ms (0 sidepanel poll ticks!): lock toast #1 arrives -> MutationObserver immediately clicks Card 2!
+  ch.advanceMs(50);
+  h.advanceMs(50);
+  const t1 = new StubEl("div", {
+    className: "ngx-toastr toast-error",
+    role: "alert",
+    innerText: "ERROR Pendaftar ini sedang diverifikasi oleh verifikator lain, ALIFIA ELSA SALSABILAH",
+  });
+  body.appendChild(t1);
+  ch.triggerMutations([{ type: "childList", addedNodes: [t1] }]);
+  assert.equal(c2.btn.clicks, 1, "Card 2 must be clicked immediately inside MutationObserver without waiting for poll");
+  assert.equal(c1.btn.clicks, 1);
+
+  // t=100ms (still 0 poll ticks!): identical-text lock toast #2 arrives as new element -> immediately clicks Card 3!
+  ch.advanceMs(50);
+  h.advanceMs(50);
+  const t2 = new StubEl("div", {
+    className: "ngx-toastr toast-error",
+    role: "alert",
+    innerText: "ERROR Pendaftar ini sedang diverifikasi oleh verifikator lain, ALIFIA ELSA SALSABILAH",
+  });
+  body.appendChild(t2);
+  ch.triggerMutations([{ type: "childList", addedNodes: [t2] }]);
+  assert.equal(c3.btn.clicks, 1, "Card 3 must be clicked immediately on identical-text stacked toast");
+
+  // t=150ms (still 0 poll ticks!): lock toast #3 arrives -> all cards exhausted -> immediately clicks Refresh in-page!
+  ch.advanceMs(50);
+  h.advanceMs(50);
+  const t3 = new StubEl("div", {
+    className: "ngx-toastr toast-error",
+    role: "alert",
+    innerText: "ERROR Pendaftar ini sudah selesai diverifikasi oleh verifikator lain, ALIFIA ELSA SALSABILAH",
+  });
+  body.appendChild(t3);
+  ch.triggerMutations([{ type: "childList", addedNodes: [t3] }]);
+  assert.equal(refreshBtn.clicks, 1, "Refresh button must be clicked immediately in-page when all cards exhausted");
+
+  // Mid-refresh mutation with stale cards still present must NOT re-click c1/c2/c3
+  ch.advanceMs(50);
+  h.advanceMs(50);
+  ch.triggerMutations([{ type: "childList", addedNodes: [new StubEl("div", { className: "spinner-border" })] }]);
+  assert.equal(c1.btn.clicks, 1);
+  assert.equal(c2.btn.clicks, 1);
+  assert.equal(c3.btn.clicks, 1);
+
+  // t=300ms (well under old 1050ms FAST_CLAIM_CLICK_GUARD_MS!): Refresh returns brand-new Card 4 -> claimed immediately!
+  ch.advanceMs(100);
+  h.advanceMs(100);
+  refreshBtn.disabled = false;
+  const c4 = makeSltaCard(nik4, "3038128475550104");
+  body.children = [refreshBtn, c4.card];
+  ch.triggerMutations([{ type: "childList", addedNodes: [c4.card] }]);
+  assert.equal(c4.btn.clicks, 1, "#2: New Card 4 must be claimed at t=300ms without being blocked by 1050ms click guard");
+
+  // Verify fast-roam events emitted cleanly (roamed -> roamed -> refreshed)
+  assert.deepEqual(
+    roamEvents.map((e) => e.action),
+    ["roamed", "roamed", "refreshed"]
+  );
+
+  // Next sidepanel poll tick syncs state cleanly without double-clicking c4
+  ch.advanceMs(250);
+  h.advanceMs(250);
+  await h.tick();
+  assert.equal(c4.btn.clicks, 1, "sidepanel poll must NOT double-click Card 4 already claimed via fast-claim");
+});
+
+test("Fast Claim Guard Reset (#2) & STOP_FAST_CLAIM disarms fast-roaming cleanly", async () => {
+  const nik1 = "3317106207030201";
+  const nik2 = "3317106207030202";
+  const nikNew = "3317106207030209";
+  const body = new StubEl("body", {
+    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+  });
+  const refreshBtn = new StubEl("button", { innerText: "Refresh" });
+  const c1 = makeSltaCard(nik1, "3038128475550201");
+  const c2 = makeSltaCard(nik2, "3038128475550202");
+  body.appendChild(refreshBtn);
+  body.appendChild(c1.card);
+  body.appendChild(c2.card);
+
+  const h = createContentHarness(
+    body,
+    "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026"
+  );
+
+  // Click c1 at t=0 (sets fastClaimClickGuardUntil = +1050ms)
+  await h.dispatch({
+    type: "GET_SSCASN_PAGE_STATE",
+    mode: "slta",
+    autoClaim: true,
+    armFastRoam: { enabled: true, mode: "slta", excludeNiks: [], persistentExcludeNiks: [], allowAutoRefresh: true },
+  });
+  assert.equal(c1.btn.clicks, 1);
+
+  // Refresh at t=150ms resets fastClaimClickGuardUntil so new card at t=250ms (<1050ms) claims instantly
+  h.advanceMs(150);
+  const refRes = await h.dispatch({
+    type: "CLICK_SSCASN_REFRESH_BUTTON",
+    armFastClaim: { enabled: true, mode: "slta", previousNiks: [nik1, nik2], emptyState: false },
+  });
+  assert.equal(refRes.ok, true);
+
+  h.advanceMs(100); // total 250ms < 1050ms
+  const cNew = makeSltaCard(nikNew, "3038128475550209");
+  body.children = [refreshBtn, cNew.card, c2.card];
+  h.triggerMutations([{ type: "childList", addedNodes: [cNew.card] }]);
+  assert.equal(cNew.btn.clicks, 1, "Refresh must reset fastClaimClickGuardUntil so cNew claims at t=250ms");
+
+  // STOP_FAST_CLAIM disarms fast-roaming -> subsequent lock toast must NOT auto-click c2
+  await h.dispatch({ type: "STOP_FAST_CLAIM" });
+  const toast = new StubEl("div", {
+    className: "ngx-toastr toast-error",
+    role: "alert",
+    innerText: "ERROR Pendaftar ini sedang diverifikasi oleh verifikator lain",
+  });
+  body.appendChild(toast);
+  h.triggerMutations([{ type: "childList", addedNodes: [toast] }]);
+  assert.equal(c2.btn.clicks, 0, "STOP_FAST_CLAIM must disarm in-page fast-roaming");
+});

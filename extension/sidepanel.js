@@ -3385,8 +3385,11 @@ async function runQuickSltaCheck(prefetchedData = null) {
     };
   }
 
+  const processedFastRoamIds = new Set();
+
   function resetAutoListErrorState() {
     autoSltaSkippedNiks.clear();
+    processedFastRoamIds.clear();
     autoSltaRefreshSweepCount = 0;
     autoSltaLastRefreshMethod = "";
     autoSltaSameNikAttemptCount = 0;
@@ -3408,6 +3411,26 @@ async function runQuickSltaCheck(prefetchedData = null) {
     return await checkOcrHealth();
   }
 
+  function getPersistentExcludeNiks() {
+    const persistent = new Set();
+    if (isSkipClosedEnabled()) {
+      for (const item of closedSkippedApplicants.values()) {
+        if (item?.nik) persistent.add(item.nik);
+      }
+    }
+    if (isS1TmsHuntActive()) {
+      for (const n of s1HuntSkippedNiks) {
+        if (n) persistent.add(n);
+      }
+    }
+    if (autoMode === "s1") {
+      for (const n of s1NonTargetSkippedNiks) {
+        if (n) persistent.add(n);
+      }
+    }
+    return Array.from(persistent);
+  }
+
   function buildFastClaimPayload({ previousNiks = [], emptyState = false } = {}) {
     const { excludeNiks, excludeRegs } = getCombinedExcludeLists();
     return {
@@ -3419,6 +3442,97 @@ async function runQuickSltaCheck(prefetchedData = null) {
       previousNiks: Array.isArray(previousNiks) ? previousNiks : [],
       emptyState: Boolean(emptyState),
     };
+  }
+
+  function buildFastRoamPayload() {
+    const { excludeNiks, excludeRegs } = getCombinedExcludeLists();
+    const canAutoRefresh =
+      autoSltaRefreshSweepCount + 1 <= AUTO_LIST_REFRESH_MAX_SWEEPS &&
+      !(autoMode === "s1" && (isS1TmsHuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0));
+    return {
+      enabled: Boolean(autoSltaEnabled),
+      mode: autoMode,
+      targetJabatan: autoS1Jabatan,
+      excludeNiks,
+      excludeRegs,
+      persistentExcludeNiks: getPersistentExcludeNiks(),
+      allowAutoRefresh: canAutoRefresh,
+    };
+  }
+
+  function applyFastRoamEvent(ev) {
+    if (!ev || !ev.action) return "";
+    if (ev.id) {
+      if (processedFastRoamIds.has(ev.id)) return "";
+      processedFastRoamIds.add(ev.id);
+      if (processedFastRoamIds.size > 60) {
+        const oldest = processedFastRoamIds.values().next().value;
+        if (oldest) processedFastRoamIds.delete(oldest);
+      }
+    }
+
+    const shortErr = formatListErrorSummary(ev.errorText);
+    if (ev.action === "roamed") {
+      if (ev.failedNik) autoSltaSkippedNiks.add(ev.failedNik);
+      autoSltaLastClickGuard = { nik: "", until: 0 };
+      autoSltaSameNikAttemptCount = 0;
+      autoSltaLastAttemptedNik = "";
+      emitAuditEvent("list_lock_error", {
+        meta: {
+          error_kind: shortErr,
+          skipped_cards: autoSltaSkippedNiks.size,
+          avail_cards: ev.availCards || 0,
+          total_cards: ev.totalCards || 0,
+          via: "fast_roam",
+        },
+      });
+      recordClickedApplicant(ev.nextNik || "");
+      setAutoSltaStatus(
+        `⚡ ${shortErr} (NIK ${ev.failedNik || "?"}) — langsung coba NIK ${ev.nextNik || "berikutnya"} (${autoSltaSkippedNiks.size}/${ev.totalCards || "?"})...`
+      );
+      return "roamed";
+    }
+
+    if (ev.action === "refreshed") {
+      autoSltaSkippedNiks.clear();
+      autoSltaLastClickGuard = { nik: "", until: 0 };
+      autoSltaSameNikAttemptCount = 0;
+      autoSltaLastAttemptedNik = "";
+      autoSltaListEmptyTicks = 0;
+      autoSltaListEmptySince = 0;
+      autoSltaButtonWaitStartedAt = 0;
+      autoSltaRefreshSweepCount += 1;
+      autoSltaLastRefreshMethod = "button";
+      if (Array.isArray(ev.previousNiks) && ev.previousNiks.length > 0) {
+        autoSltaLastKnownListNiks = ev.previousNiks.slice();
+      }
+      autoSltaCooldownUntil = Date.now() + AUTO_LIST_REFRESH_MIN_COOLDOWN_MS;
+      autoSltaAwaitingRefreshUntil = Date.now() + AUTO_LIST_REFRESH_MAX_WAIT_MS;
+      emitAuditEvent("list_refresh", {
+        meta: {
+          method: "button",
+          sweep: autoSltaRefreshSweepCount,
+          empty_state: false,
+          reason: shortErr,
+          via: "fast_roam",
+        },
+      });
+      setAutoSltaStatus(
+        `⚡ ${shortErr} — semua kartu sudah dicoba, menekan tombol Refresh (${autoSltaRefreshSweepCount}/${AUTO_LIST_REFRESH_MAX_SWEEPS})...`
+      );
+      return "refreshed";
+    }
+
+    if (ev.action === "exhausted" || ev.action === "error_only") {
+      if (ev.failedNik) autoSltaSkippedNiks.add(ev.failedNik);
+      autoSltaLastClickGuard = { nik: "", until: 0 };
+      autoSltaSameNikAttemptCount = 0;
+      autoSltaLastAttemptedNik = "";
+      autoSltaCooldownUntil = 0;
+      return ev.action === "exhausted" ? "needs_refresh" : "error_only";
+    }
+
+    return "";
   }
 
   const AUDIT_TELEMETRY_ENABLED = false;
@@ -3914,6 +4028,10 @@ async function runQuickSltaCheck(prefetchedData = null) {
                 emptyState: prevNiksForGuard.length === 0,
               })
             : { enabled: false },
+          armFastRoam:
+            autoSltaEnabled && !autoSltaFilterAppliedOnList && !pendingClosedApplicant && !autoSltaHandledDetailKey
+              ? buildFastRoamPayload()
+              : { enabled: false },
         });
       } catch {
         setAutoSltaStatus("Menunggu halaman SSCASN selesai dimuat...");
@@ -3982,6 +4100,25 @@ async function runQuickSltaCheck(prefetchedData = null) {
         if (!online) {
           stopAutoSlta(`${modeLabel} dijeda: Local OCR Server offline. Jalankan ./start.sh terlebih dulu.`);
           return;
+        }
+
+        if (Array.isArray(st.fastRoamEvents) && st.fastRoamEvents.length > 0) {
+          let needsRefreshReason = "";
+          let handledFastRoam = false;
+          for (const ev of st.fastRoamEvents) {
+            const outcome = applyFastRoamEvent(ev);
+            if (outcome) handledFastRoam = true;
+            if (outcome === "needs_refresh") {
+              needsRefreshReason = formatListErrorSummary(ev.errorText);
+            }
+          }
+          if (needsRefreshReason) {
+            await refreshListAfterRoamingExhausted(tab.id, needsRefreshReason, modeLabel);
+            return;
+          }
+          if (handledFastRoam && !st.autoClaimed?.ok && !st.listError) {
+            return;
+          }
         }
 
         if (st.autoClaimed?.ok) {
@@ -4496,6 +4633,8 @@ async function runQuickSltaCheck(prefetchedData = null) {
       autoSltaButtonWaitStartedAt = 0;
       const claimedNik = String(msg.nik || "").trim();
       setAutoSltaStatus(`⚡ Cepat: membuka detail pelamar${claimedNik ? " (NIK " + claimedNik + ")" : ""}...`);
+    } else if (msg?.type === "SSCASN_FAST_ROAMED" && autoSltaEnabled) {
+      applyFastRoamEvent(msg);
     }
   });
 

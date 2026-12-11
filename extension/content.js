@@ -646,6 +646,34 @@
     });
   }
 
+  function isPageLevelApplicantWrapper(node, txt) {
+    if (!node || node === document.body || node === document.documentElement) return true;
+    const tag = String(node.tagName || "").toUpperCase();
+    if (tag === "MAIN" || tag === "BODY" || tag === "HTML") return true;
+    if (
+      /Filter\s+Data\s*:|Klik\s+di\s+sini\s+untuk\s+memfilter|Daftar\s+Pelamar|Verifikasi\s+Saya|Kembali\s+ke\s+Portal|Data\s+Tidak\s+Ditemukan/i.test(
+        txt
+      )
+    ) {
+      return true;
+    }
+    if (/Nomor\s+Registrasi[\s\S]*Nomor\s+Registrasi/i.test(txt)) return true;
+    if (typeof node.querySelector === "function") {
+      if (node.querySelector('select, [role="combobox"], [aria-haspopup="listbox"], .MuiSelect-select')) {
+        return true;
+      }
+    }
+    if (typeof node.querySelectorAll === "function") {
+      const hasRefreshBtn = Array.from(node.querySelectorAll('button, a, [role="button"]')).some((b) =>
+        /^(?:(?:refresh|sync|autorenew|cached|loop)\s+)?(?:Refresh(?:\s+Data)?|Muat\s+Ulang)$/i.test(
+          (b.innerText || b.textContent || "").replace(/\s+/g, " ").trim()
+        )
+      );
+      if (hasRefreshBtn) return true;
+    }
+    return false;
+  }
+
   function findApplicantCards() {
     // Match cards on Daftar Pelamar: containers holding a VERIFIKASI button + NIK + Nomor Registrasi
     const buttons = Array.from(document.querySelectorAll("button, a")).filter((el) =>
@@ -659,6 +687,9 @@
       let best = null;
       for (let depth = 0; depth < 7 && node && node !== document.body; depth++) {
         const txt = node.innerText || "";
+        if (isPageLevelApplicantWrapper(node, txt)) {
+          break;
+        }
         const hasNik = /\b\d{16}\b/.test(txt);
         const hasReg = /Nomor\s+Registrasi/i.test(txt);
         if (hasNik && hasReg) {
@@ -667,7 +698,9 @@
             /^\s*VERIFIKASI\s*$/i.test(b.innerText || "")
           ).length;
           if (verifCount === 1) {
-            best = node;
+            if (!best || txt.trim() !== (best.innerText || "").trim()) {
+              best = node;
+            }
           } else {
             break;
           }
@@ -5480,18 +5513,7 @@
 
   async function applySltaUmumFilter() {
     // Step 1: Open Filter Pencarian panel if Jabatan/Jenis Formasi dropdowns are not visible yet
-    let triggers = findAllSelectTriggers();
-    const hasFilterFields = () =>
-      findAllSelectTriggers().some((el) => /Jabatan|Jenis\s+Formasi/i.test(getTriggerContextText(el)));
-    if (!hasFilterFields()) {
-      const filterBar = Array.from(document.querySelectorAll("div, button, input, span")).find((el) =>
-        /Klik\s+di\s+sini\s+untuk\s+memfilter\s+data\s+pelamar/i.test(el.textContent || el.placeholder || "")
-      );
-      if (filterBar) {
-        filterBar.click();
-        await waitForCondition(hasFilterFields, 1000, 40);
-      }
-    }
+    await ensureFilterPanelOpen();
 
     // Step 2: Select Jabatan = PENGADMINISTRASI PERKANTORAN
     const jabRes = await selectFilterDropdown(
@@ -5522,15 +5544,35 @@
       `Formasi: ${jfRes.ok ? jfRes.selected + " ✓" : jfRes.reason}`,
     ];
     return {
-      ok: jabRes.ok || jfRes.ok,
+      ok: Boolean(jabRes.ok && jfRes.ok),
+      partial: Boolean(jabRes.ok || jfRes.ok),
       message: parts.join(" | "),
       jabatan: jabRes,
       jenisFormasi: jfRes,
     };
   }
 
+  function getFilterStatusText() {
+    let txt = document.body ? document.body.innerText || "" : "";
+    if (!txt) return "";
+    // Exclude applicant card text so unfiltered cards containing "Jabatan:" / "Jenis Formasi:"
+    // never falsely satisfy filter-active checks.
+    const cards = findApplicantCards();
+    for (const c of cards) {
+      const cardTxt = c?.el?.innerText || "";
+      if (!cardTxt) continue;
+      if (/Filter\s+Data\s*:|Klik\s+di\s+sini\s+untuk\s+memfilter/i.test(cardTxt)) {
+        continue;
+      }
+      if (txt.includes(cardTxt)) {
+        txt = txt.replace(cardTxt, " ");
+      }
+    }
+    return txt;
+  }
+
   function isSltaUmumFilterActive() {
-    const txt = document.body ? document.body.innerText || "" : "";
+    const txt = getFilterStatusText();
     return (
       /Jabatan\s*:\s*PENGADMINISTRASI\s+PERKANTORAN/i.test(txt) &&
       /Jenis\s+Formasi\s*:\s*UMUM\b/i.test(txt)
@@ -5554,6 +5596,7 @@
       const txt = c.el.innerText || "";
       if (!/PENGADMINISTRASI\s+PERKANTORAN/i.test(txt)) return false;
       if (/⛔\s*KHUSUS/i.test(txt)) return false;
+      if (/Jenis\s+Formasi\s*[:\n\r]+\s*(?!UMUM\b)[A-Z]/i.test(txt)) return false;
       const btn = Array.from(c.el.querySelectorAll("button, a")).find(
         (b) => /^\s*VERIFIKASI\s*$/i.test(b.innerText || "") && b.offsetParent !== null && !b.disabled
       );
@@ -5584,9 +5627,17 @@
     const hasFilterFields = () =>
       findAllSelectTriggers().some((el) => /Jabatan|Jenis\s+Formasi/i.test(getTriggerContextText(el)));
     if (!hasFilterFields()) {
-      const filterBar = Array.from(document.querySelectorAll("div, button, input, span")).find((el) =>
-        /Klik\s+di\s+sini\s+untuk\s+memfilter\s+data\s+pelamar/i.test(el.textContent || el.placeholder || "")
-      );
+      const filterBarRe = /Klik\s+di\s+sini\s+untuk\s+memfilter\s+data\s+pelamar/i;
+      const candidates = Array.from(document.querySelectorAll("div, button, input, span")).filter((el) => {
+        if (el.offsetParent === null) return false;
+        const t = el.textContent || el.placeholder || "";
+        return filterBarRe.test(t);
+      });
+      // Pick the innermost matching element so we don't click an outer wrapper container
+      const filterBar =
+        candidates.find(
+          (el) => !Array.from(el.children || []).some((ch) => filterBarRe.test(ch.textContent || ch.placeholder || ""))
+        ) || candidates[0];
       if (filterBar) {
         filterBar.click();
         await waitForCondition(hasFilterFields, 1000, 40);
@@ -5607,7 +5658,7 @@
       );
     } else {
       // Clear any non-S1 Jabatan filter (e.g. leftover PENGADMINISTRASI PERKANTORAN) by selecting Semua Jabatan
-      const bodyTxt = document.body ? document.body.innerText || "" : "";
+      const bodyTxt = getFilterStatusText();
       if (/Jabatan\s*:/i.test(bodyTxt) && NON_S1_JABATAN_RE.test(bodyTxt)) {
         jabRes = await selectFilterDropdown(
           "Jabatan",
@@ -5681,7 +5732,7 @@
   }
 
   function isS1UmumFilterActive(targetJabatan = "ALL_S1") {
-    const txt = document.body ? document.body.innerText || "" : "";
+    const txt = getFilterStatusText();
     if (!/Jenis\s+Formasi\s*:\s*UMUM\b/i.test(txt)) return false;
 
     const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");

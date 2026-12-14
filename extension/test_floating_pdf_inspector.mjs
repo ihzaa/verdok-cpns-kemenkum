@@ -363,3 +363,57 @@ test("Template TMS tab filters contextually by active PDF doc, searches, and app
   slCards[0].click();
   assert.equal(h.textarea.value, `Alasan sebelumnya\n${expectedAlasan}`);
 });
+
+test("WARN finding Copy & Append buttons resolve template text (or title/detail fallback) and append to textarea", async () => {
+  const h = createHarness();
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101950004",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      surat_lamaran: {
+        docType: "surat_lamaran",
+        findings: [
+          {
+            severity: "WARN",
+            title: "Poin Pernyataan Tidak Lengkap (10/11 — Poin #5 tidak terbaca)",
+            detail: "Periksa visual apakah butir #5 terhapus/terpotong atau sekadar terlewat OCR (TMS 2e).",
+            tms_id: "2e",
+          },
+          {
+            severity: "WARN",
+            title: "Tanda tangan kurang jelas",
+            detail: "Periksa visual tanda tangan di bagian bawah.",
+          },
+        ],
+      },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  const tpl2e = RULES.tms_templates.find((t) => t.id === "2e").alasan;
+
+  const card = h.document.getElementById("verdok-pdf-inspector");
+  const warnGroup = card.querySelector('[data-verdok-fi-group="WARN"]');
+  assert.ok(warnGroup, "WARN group should be rendered");
+
+  const copyBtns = warnGroup.querySelectorAll('[data-verdok-fi-tms-action="copy"]');
+  const appendBtns = warnGroup.querySelectorAll('[data-verdok-fi-tms-action="append"]');
+  assert.equal(copyBtns.length, 2);
+  assert.equal(appendBtns.length, 2);
+
+  copyBtns[0].click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(h.getCopiedText(), tpl2e);
+
+  appendBtns[0].click();
+  assert.equal(h.textarea.value, tpl2e);
+
+  appendBtns[1].click();
+  assert.equal(
+    h.textarea.value,
+    `${tpl2e}\nTanda tangan kurang jelas — Periksa visual tanda tangan di bagian bawah.`
+  );
+});

@@ -1,0 +1,364 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const contentCode = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+const RULES = JSON.parse(fs.readFileSync(path.join(__dirname, "rules_2026.json"), "utf8"));
+
+class StubElement {
+  constructor(tagName, attrs = {}) {
+    this.tagName = tagName.toUpperCase();
+    this.nodeType = 1;
+    this.attrs = {};
+    for (const [k, v] of Object.entries(attrs)) {
+      if (["innerText", "textContent", "className", "value", "disabled"].includes(k)) continue;
+      this.attrs[k] = String(v);
+    }
+    this.children = [];
+    this.parentElement = null;
+    this.innerText = attrs.innerText || "";
+    this.textContent = attrs.textContent || attrs.innerText || "";
+    this.value = attrs.value || "";
+    this.disabled = Boolean(attrs.disabled);
+    this.offsetParent = {};
+    this.dataset = {};
+    this.style = {};
+    this.listeners = {};
+    this._rect = { left: 820, top: 78, width: 368, height: 420, right: 1188, bottom: 498 };
+    this.classList = {
+      _set: new Set((attrs.className || "").split(/\s+/).filter(Boolean)),
+      contains(c) {
+        return this._set.has(c);
+      },
+      add(...cs) {
+        cs.forEach((c) => c && this._set.add(c));
+      },
+      remove(...cs) {
+        cs.forEach((c) => c && this._set.delete(c));
+      },
+    };
+  }
+
+  get id() {
+    return this.attrs.id || "";
+  }
+  set id(v) {
+    this.attrs.id = String(v);
+  }
+  get className() {
+    return Array.from(this.classList._set).join(" ");
+  }
+  set className(v) {
+    this.classList._set = new Set(String(v || "").split(/\s+/).filter(Boolean));
+  }
+  get innerHTML() {
+    return "";
+  }
+  set innerHTML(v) {
+    if (v === "") this.children = [];
+  }
+
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+  getAttribute(k) {
+    return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+  }
+  appendChild(child) {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+  remove() {
+    if (!this.parentElement) return;
+    this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+    this.parentElement = null;
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }
+  dispatchEvent(ev) {
+    const fns = this.listeners[ev?.type] || [];
+    for (const fn of fns) fn(ev);
+    return true;
+  }
+  click() {
+    this.dispatchEvent({ type: "click", target: this, preventDefault() {}, stopPropagation() {} });
+  }
+  getBoundingClientRect() {
+    return { ...this._rect };
+  }
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (selector === "button" && cur.tagName === "BUTTON") return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const results = [];
+    const walk = (node) => {
+      for (const ch of node.children || []) {
+        if (matchesSimpleSelector(ch, selector)) results.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return results;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+
+function matchesSimpleSelector(el, selector) {
+  const parts = selector.split(",").map((s) => s.trim());
+  return parts.some((sel) => {
+    if (sel.startsWith("#")) return el.id === sel.slice(1);
+    if (sel.startsWith(".")) return el.classList.contains(sel.slice(1));
+    const attrMatch = sel.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+    if (attrMatch) {
+      const val = el.getAttribute(attrMatch[1]);
+      return attrMatch[2] === undefined ? val !== null : val === attrMatch[2];
+    }
+    return el.tagName === sel.toUpperCase();
+  });
+}
+
+function createHarness(url = "https://operator-sscasn.bkn.go.id/portal/verification/verifikator/abc/detail") {
+  const head = new StubElement("head");
+  const body = new StubElement("body");
+  const textarea = new StubElement("textarea", { value: "" });
+  body.appendChild(textarea);
+
+  let copiedText = "";
+  const localStorageMap = new Map();
+  const winListeners = {};
+  let messageHandler = null;
+
+  const document = {
+    head,
+    body,
+    createElement: (tag) => new StubElement(tag),
+    getElementById: (id) => body.querySelector(`#${id}`) || head.querySelector(`#${id}`),
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+  };
+
+  class FakeEvent {
+    constructor(type, opts = {}) {
+      this.type = type;
+      this.bubbles = Boolean(opts.bubbles);
+    }
+  }
+
+  const windowObj = {
+    location: { href: url },
+    innerWidth: 1366,
+    innerHeight: 768,
+    HTMLTextAreaElement: { prototype: {} },
+    localStorage: {
+      getItem: (k) => (localStorageMap.has(k) ? localStorageMap.get(k) : null),
+      setItem: (k, v) => localStorageMap.set(k, String(v)),
+    },
+    addEventListener: (type, fn) => {
+      if (!winListeners[type]) winListeners[type] = [];
+      winListeners[type].push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      if (!winListeners[type]) return;
+      winListeners[type] = winListeners[type].filter((f) => f !== fn);
+    },
+  };
+
+  const sandbox = {
+    window: windowObj,
+    document,
+    navigator: {
+      clipboard: {
+        writeText: async (txt) => {
+          copiedText = txt;
+        },
+      },
+    },
+    Event: FakeEvent,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL: () => {} },
+    chrome: {
+      runtime: {
+        onMessage: {
+          addListener: (fn) => {
+            messageHandler = fn;
+          },
+        },
+        sendMessage: () => {},
+      },
+      storage: { local: { get: () => {}, set: () => {}, remove: () => {} } },
+    },
+    console,
+  };
+
+  vm.runInNewContext(contentCode, sandbox);
+
+  const sendMessage = (msg) =>
+    new Promise((resolve) => {
+      messageHandler(msg, {}, (resp) => resolve(resp));
+    });
+
+  return {
+    document,
+    body,
+    textarea,
+    sendMessage,
+    getCopiedText: () => copiedText,
+    localStorageMap,
+    winListeners,
+  };
+}
+
+test("Floating inspector renders TMS -> WARN -> OK with OK collapsed by default and merges biodata into transkrip", async () => {
+  const h = createHarness();
+  const resp = await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101950001",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    biodataFindings: [
+      { severity: "TMS", title: "USIA TMS SLTA", detail: "Usia > 28 thn", tms_id: "3o" },
+    ],
+    docs: {
+      transkrip: {
+        docType: "transkrip_slta",
+        findings: [
+          { severity: "WARN", title: "Stempel samar", detail: "Periksa visual stempel" },
+          { severity: "MS", title: "Scan Berwarna Terdeteksi", detail: "Berwarna asli" },
+        ],
+      },
+      surat_lamaran: {
+        docType: "surat_lamaran",
+        findings: [
+          { severity: "MS", title: "11 Butir Lengkap", detail: "Sesuai format" },
+        ],
+      },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  assert.equal(resp.ok, true);
+  assert.equal(resp.activeDocKind, "transkrip");
+
+  const card = h.document.getElementById("verdok-pdf-inspector");
+  assert.ok(card, "Floating inspector card should be mounted");
+
+  const groups = card.querySelectorAll("[data-verdok-fi-group]");
+  assert.deepEqual(
+    groups.map((g) => g.getAttribute("data-verdok-fi-group")),
+    ["TMS", "WARN", "OK"]
+  );
+  assert.equal(groups[0].classList.contains("is-collapsed"), false, "TMS should be expanded by default");
+  assert.equal(groups[1].classList.contains("is-collapsed"), false, "WARN should be expanded by default");
+  assert.equal(groups[2].classList.contains("is-collapsed"), true, "OK/MS should be collapsed by default");
+
+  // Toggle OK group open
+  groups[2].querySelector(".verdok-fi-group-head").click();
+  const updatedGroups = h.document.getElementById("verdok-pdf-inspector").querySelectorAll("[data-verdok-fi-group]");
+  assert.equal(updatedGroups[2].classList.contains("is-collapsed"), false, "OK/MS should expand on click");
+});
+
+test("TMS finding Copy & Append buttons resolve template text and append with newline to textarea", async () => {
+  const h = createHarness();
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101950002",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    biodataFindings: [
+      { severity: "TMS", title: "USIA TMS SLTA", detail: "Usia > 28 thn", tms_id: "3o" },
+    ],
+    docs: {
+      transkrip: {
+        docType: "transkrip_slta",
+        findings: [
+          { severity: "TMS", title: "Mengunggah SKHU/SKHUN", detail: "Bukan Daftar Nilai", tms_id: "3m" },
+        ],
+      },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  const tpl3o = RULES.tms_templates.find((t) => t.id === "3o").alasan;
+  const tpl3m = RULES.tms_templates.find((t) => t.id === "3m").alasan;
+
+  const card = h.document.getElementById("verdok-pdf-inspector");
+  const copyBtns = card.querySelectorAll('[data-verdok-fi-tms-action="copy"]');
+  const appendBtns = card.querySelectorAll('[data-verdok-fi-tms-action="append"]');
+  assert.equal(copyBtns.length, 2);
+  assert.equal(appendBtns.length, 2);
+
+  copyBtns[0].click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(h.getCopiedText(), tpl3o);
+
+  appendBtns[0].click();
+  assert.equal(h.textarea.value, tpl3o);
+
+  appendBtns[1].click();
+  assert.equal(h.textarea.value, `${tpl3o}\n${tpl3m}`);
+});
+
+test("Template TMS tab filters contextually by active PDF doc, searches, and appends with newline", async () => {
+  const h = createHarness();
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101950003",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+      surat_lamaran: { docType: "surat_lamaran", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  // Switch to Template tab on Transkrip
+  const card = h.document.getElementById("verdok-pdf-inspector");
+  card.querySelector('[data-verdok-fi-tab="template"]').click();
+  const trCards = h.document.getElementById("verdok-pdf-inspector").querySelectorAll("[data-verdok-fi-tpl-id]");
+  assert.ok(trCards.length > 0);
+  assert.ok(
+    trCards.every((el) => el.getAttribute("data-verdok-fi-tpl-id").startsWith("3")),
+    "Transkrip SLTA should only show group 3 templates"
+  );
+
+  // Switch active doc to Surat Lamaran
+  h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-doc="surat_lamaran"]').click();
+  const slCards = h.document.getElementById("verdok-pdf-inspector").querySelectorAll("[data-verdok-fi-tpl-id]");
+  assert.ok(slCards.length > 0);
+  assert.ok(
+    slCards.every((el) => el.getAttribute("data-verdok-fi-tpl-id").startsWith("2")),
+    "Surat Lamaran should only show group 2 templates"
+  );
+
+  // Pre-fill textarea and click first Surat Lamaran template -> must prepend newline
+  h.textarea.value = "Alasan sebelumnya";
+  const firstId = slCards[0].getAttribute("data-verdok-fi-tpl-id");
+  const expectedAlasan = RULES.tms_templates.find((t) => t.id === firstId).alasan;
+  slCards[0].click();
+  assert.equal(h.textarea.value, `Alasan sebelumnya\n${expectedAlasan}`);
+});

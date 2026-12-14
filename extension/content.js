@@ -168,11 +168,23 @@
       magnifierInFlight.clear();
     });
     window.addEventListener("pagehide", markPendingDetailCloseExitIfActive);
-    window.addEventListener("popstate", checkDetailCloseNavigation);
-    window.addEventListener("hashchange", checkDetailCloseNavigation);
+    window.addEventListener("popstate", () => {
+      checkDetailCloseNavigation();
+      if (!isDetailPageUrl()) resetFloatingInspector();
+    });
+    window.addEventListener("hashchange", () => {
+      checkDetailCloseNavigation();
+      if (!isDetailPageUrl()) resetFloatingInspector();
+    });
+    window.addEventListener("resize", () => {
+      const card = document.getElementById?.(FLOATING_INSPECTOR_ID);
+      if (card && floatingInspectorState.pos) {
+        applyFloatingInspectorPosition(card);
+      }
+    });
   }
 
-  const STYLE_VERSION = "2026-12-09-mag-v3";
+  const STYLE_VERSION = "2026-12-14-floating-inspector-v1";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -593,6 +605,390 @@
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+      }
+      body.verdok-fi-dragging iframe,
+      body.verdok-fi-dragging embed,
+      body.verdok-fi-dragging object {
+        pointer-events: none !important;
+      }
+      #verdok-pdf-inspector {
+        position: fixed;
+        top: 78px;
+        right: 18px;
+        width: 368px;
+        max-width: calc(100vw - 24px);
+        max-height: calc(100vh - 36px);
+        z-index: 2147483640;
+        display: flex;
+        flex-direction: column;
+        background: #ffffff;
+        color: #0f172a;
+        border: 1px solid #cbd5e1;
+        border-radius: 12px;
+        box-shadow: 0 16px 40px rgba(15, 23, 42, 0.24), 0 2px 8px rgba(15, 23, 42, 0.12);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 12px;
+        line-height: 1.4;
+        overflow: hidden;
+      }
+      #verdok-pdf-inspector.is-minimized {
+        width: auto;
+        max-height: none;
+        border-radius: 999px;
+      }
+      #verdok-pdf-inspector .verdok-fi-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 10px;
+        background: linear-gradient(135deg, #0f2d59, #174382);
+        color: #ffffff;
+        cursor: grab;
+        user-select: none;
+      }
+      #verdok-pdf-inspector .verdok-fi-head:active {
+        cursor: grabbing;
+      }
+      #verdok-pdf-inspector .verdok-fi-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+      }
+      #verdok-pdf-inspector .verdok-fi-grip {
+        opacity: 0.72;
+        font-size: 13px;
+        letter-spacing: -1px;
+        flex-shrink: 0;
+      }
+      #verdok-pdf-inspector .verdok-fi-title {
+        font-weight: 700;
+        font-size: 12.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #verdok-pdf-inspector .verdok-fi-head-btns {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+      #verdok-pdf-inspector .verdok-fi-icon-btn {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(255, 255, 255, 0.12);
+        color: #ffffff;
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+      }
+      #verdok-pdf-inspector .verdok-fi-icon-btn:hover {
+        background: rgba(255, 255, 255, 0.24);
+      }
+      #verdok-pdf-inspector .verdok-fi-docs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 6px 8px;
+        background: #f1f5f9;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      #verdok-pdf-inspector .verdok-fi-doc-pill {
+        appearance: none;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #334155;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      #verdok-pdf-inspector .verdok-fi-doc-pill.is-active {
+        background: #0f3d7a;
+        color: #ffffff;
+        border-color: #0f3d7a;
+      }
+      #verdok-pdf-inspector .verdok-fi-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        display: inline-block;
+        flex-shrink: 0;
+      }
+      #verdok-pdf-inspector .verdok-fi-dot-tms { background: #dc2626; }
+      #verdok-pdf-inspector .verdok-fi-dot-warn { background: #f59e0b; }
+      #verdok-pdf-inspector .verdok-fi-dot-ok { background: #16a34a; }
+      #verdok-pdf-inspector .verdok-fi-tabs {
+        display: flex;
+        background: #f8fafc;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      #verdok-pdf-inspector .verdok-fi-tab {
+        appearance: none;
+        flex: 1;
+        border: none;
+        border-bottom: 2px solid transparent;
+        background: transparent;
+        color: #475569;
+        padding: 7px 8px;
+        font-size: 11.5px;
+        font-weight: 700;
+        cursor: pointer;
+        text-align: center;
+      }
+      #verdok-pdf-inspector .verdok-fi-tab.is-active {
+        color: #0f3d7a;
+        border-bottom-color: #0f3d7a;
+        background: #ffffff;
+      }
+      #verdok-pdf-inspector .verdok-fi-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        background: #f8fafc;
+        max-height: calc(100vh - 190px);
+      }
+      #verdok-pdf-inspector .verdok-fi-group {
+        border-radius: 8px;
+        border: 1px solid #e2e8f0;
+        background: #ffffff;
+        overflow: hidden;
+      }
+      #verdok-pdf-inspector .verdok-fi-group-tms { border-color: #fecaca; }
+      #verdok-pdf-inspector .verdok-fi-group-warn { border-color: #fde68a; }
+      #verdok-pdf-inspector .verdok-fi-group-ok { border-color: #bbf7d0; }
+      #verdok-pdf-inspector .verdok-fi-group-head {
+        appearance: none;
+        width: 100%;
+        border: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 7px 9px;
+        font-size: 11.5px;
+        font-weight: 800;
+        cursor: pointer;
+        text-align: left;
+      }
+      #verdok-pdf-inspector .verdok-fi-group-tms .verdok-fi-group-head {
+        background: #fef2f2;
+        color: #991b1b;
+      }
+      #verdok-pdf-inspector .verdok-fi-group-warn .verdok-fi-group-head {
+        background: #fffbeb;
+        color: #92400e;
+      }
+      #verdok-pdf-inspector .verdok-fi-group-ok .verdok-fi-group-head {
+        background: #f0fdf4;
+        color: #166534;
+      }
+      #verdok-pdf-inspector .verdok-fi-group-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 7px 8px;
+        border-top: 1px solid rgba(15, 23, 42, 0.06);
+      }
+      #verdok-pdf-inspector .verdok-fi-group.is-collapsed .verdok-fi-group-list {
+        display: none;
+      }
+      #verdok-pdf-inspector .verdok-fi-item {
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: #f8fafc;
+        border-left: 3px solid #94a3b8;
+      }
+      #verdok-pdf-inspector .verdok-fi-group-tms .verdok-fi-item {
+        background: #fff5f5;
+        border-left-color: #dc2626;
+      }
+      #verdok-pdf-inspector .verdok-fi-group-warn .verdok-fi-item {
+        background: #fffdf5;
+        border-left-color: #d97706;
+      }
+      #verdok-pdf-inspector .verdok-fi-group-ok .verdok-fi-item {
+        background: #f6fef9;
+        border-left-color: #16a34a;
+      }
+      #verdok-pdf-inspector .verdok-fi-item-title {
+        font-weight: 700;
+        font-size: 11.5px;
+        color: #0f172a;
+        margin-bottom: 2px;
+        word-break: break-word;
+      }
+      #verdok-pdf-inspector .verdok-fi-item-detail {
+        font-size: 11px;
+        color: #475569;
+        white-space: pre-line;
+        word-break: break-word;
+      }
+      #verdok-pdf-inspector .verdok-fi-tms-id {
+        display: inline-block;
+        margin-left: 4px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: #dc2626;
+        color: #ffffff;
+        font-size: 10px;
+        font-weight: 700;
+        vertical-align: middle;
+      }
+      #verdok-pdf-inspector .verdok-fi-item-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-top: 6px;
+      }
+      #verdok-pdf-inspector .verdok-fi-btn {
+        appearance: none;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #1e293b;
+        border-radius: 5px;
+        padding: 3px 7px;
+        font-size: 10.5px;
+        font-weight: 700;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      #verdok-pdf-inspector .verdok-fi-btn:hover {
+        background: #f1f5f9;
+      }
+      #verdok-pdf-inspector .verdok-fi-btn-primary {
+        border-color: #b91c1c;
+        background: #dc2626;
+        color: #ffffff;
+      }
+      #verdok-pdf-inspector .verdok-fi-btn-primary:hover {
+        background: #b91c1c;
+      }
+      #verdok-pdf-inspector .verdok-fi-search-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      #verdok-pdf-inspector .verdok-fi-search {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 6px 8px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 11.5px;
+        background: #ffffff;
+        color: #0f172a;
+        outline: none;
+      }
+      #verdok-pdf-inspector .verdok-fi-search:focus {
+        border-color: #0f3d7a;
+      }
+      #verdok-pdf-inspector .verdok-fi-scope-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 10.5px;
+        color: #475569;
+      }
+      #verdok-pdf-inspector .verdok-fi-scope-btn {
+        appearance: none;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #334155;
+        border-radius: 999px;
+        padding: 2px 8px;
+        font-size: 10.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      #verdok-pdf-inspector .verdok-fi-scope-btn.is-active {
+        background: #0f3d7a;
+        color: #ffffff;
+        border-color: #0f3d7a;
+      }
+      #verdok-pdf-inspector .verdok-fi-tpl-list {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      #verdok-pdf-inspector .verdok-fi-tpl-card {
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 7px;
+        border: 1px solid #e2e8f0;
+        background: #ffffff;
+        cursor: pointer;
+        text-align: left;
+      }
+      #verdok-pdf-inspector .verdok-fi-tpl-card:hover {
+        border-color: #dc2626;
+        background: #fff5f5;
+      }
+      #verdok-pdf-inspector .verdok-fi-tpl-main {
+        flex: 1;
+        min-width: 0;
+      }
+      #verdok-pdf-inspector .verdok-fi-tpl-meta {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        margin-bottom: 2px;
+      }
+      #verdok-pdf-inspector .verdok-fi-tpl-doc {
+        font-size: 10px;
+        color: #64748b;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #verdok-pdf-inspector .verdok-fi-tpl-text {
+        font-size: 11px;
+        color: #0f172a;
+        word-break: break-word;
+      }
+      #verdok-pdf-inspector .verdok-fi-empty {
+        text-align: center;
+        color: #64748b;
+        font-size: 11.5px;
+        padding: 14px 8px;
+      }
+      #verdok-pdf-inspector .verdok-fi-toast {
+        padding: 6px 10px;
+        font-size: 11px;
+        font-weight: 700;
+        background: #0f766e;
+        color: #ffffff;
+        text-align: center;
+        border-top: 1px solid rgba(255, 255, 255, 0.18);
+      }
+      #verdok-pdf-inspector .verdok-fi-toast.is-warn {
+        background: #b45309;
+      }
+      #verdok-pdf-inspector .verdok-fi-toast.is-hidden {
+        display: none;
       }
     `;
     if (isNew) {
@@ -1975,6 +2371,9 @@
         clearAllGuardState();
         removeAgeGuardBanner();
       }
+      if (floatingInspectorState.applicantKey || Object.keys(floatingInspectorState.docs).length > 0) {
+        resetFloatingInspector();
+      }
       return { blocked: false, ageBlocked: false, status: "NOT_DETAIL", items: [], affectedKinds: [] };
     }
     let d = prefetchedData;
@@ -1993,6 +2392,9 @@
       }
       if (tmsGuardContext?.applicantKey && tmsGuardContext.applicantKey !== applicantKey) {
         tmsGuardContext = null;
+      }
+      if (floatingInspectorState.applicantKey && floatingInspectorState.applicantKey !== applicantKey) {
+        resetFloatingInspector();
       }
       closeAgeGuardModal();
     }
@@ -3801,17 +4203,862 @@
     };
   }
 
-  function fillTmsTextarea(text) {
-    // Only fills the Keterangan Alasan TMS Umum textarea — NEVER clicks submit/simpan/toggle
-    const ta = document.querySelector("textarea");
+  function fillTmsTextarea(text, { append = false, scroll = true } = {}) {
+    // Only fills/appends the Keterangan Alasan TMS Umum textarea — NEVER clicks submit/simpan/toggle
+    const allTas = typeof document.querySelectorAll === "function" ? Array.from(document.querySelectorAll("textarea")) : [];
+    const ta = allTas.find((el) => el && el.offsetParent !== null && !el.disabled) || document.querySelector("textarea");
     if (!ta) return { ok: false, error: "Kotak textarea Keterangan Alasan TMS tidak ditemukan di halaman ini." };
+    const incoming = String(text || "").trim();
+    if (!incoming) return { ok: false, error: "Teks alasan TMS kosong." };
+    let nextValue = incoming;
+    if (append) {
+      const current = String(ta.value || "");
+      const trimmedCurrent = current.replace(/\s+$/, "");
+      nextValue = trimmedCurrent ? `${trimmedCurrent}\n${incoming}` : incoming;
+    }
     const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-    if (setter) setter.call(ta, text);
-    else ta.value = text;
+    if (setter) setter.call(ta, nextValue);
+    else ta.value = nextValue;
     ta.dispatchEvent(new Event("input", { bubbles: true }));
     ta.dispatchEvent(new Event("change", { bubbles: true }));
-    ta.scrollIntoView({ block: "center" });
-    return { ok: true };
+    if (scroll !== false && typeof ta.scrollIntoView === "function") {
+      ta.scrollIntoView({ block: "center" });
+    }
+    return { ok: true, appended: Boolean(append), value: nextValue };
+  }
+
+  // ---------- FLOATING PDF INSPECTOR OVERLAY (DRAGGABLE, COLLAPSIBLE, CONTEXTUAL TMS TEMPLATES) ----------
+
+  const FLOATING_INSPECTOR_ID = "verdok-pdf-inspector";
+  const FLOATING_INSPECTOR_POS_KEY = "verdok_floating_inspector_pos";
+
+  const floatingInspectorState = {
+    applicantKey: "",
+    jenjang: "",
+    formasi: "Umum",
+    biodataFindings: [],
+    docs: {}, // docKind -> { docKind, docType, findings: [...] }
+    tmsTemplates: [],
+    activeDocKind: "transkrip",
+    activeTab: "rincian", // "rincian" | "template"
+    searchQuery: "",
+    showAllTemplates: false,
+    collapsedGroups: { TMS: false, WARN: false, OK: true },
+    minimized: false,
+    dismissed: false,
+    pos: null, // { left, top }
+    toastText: "",
+    toastWarn: false,
+    toastTimer: null,
+  };
+
+  function loadFloatingInspectorPos() {
+    if (floatingInspectorState.pos) return floatingInspectorState.pos;
+    try {
+      const raw = window.localStorage?.getItem?.(FLOATING_INSPECTOR_POS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.left === "number" && typeof parsed?.top === "number") {
+          floatingInspectorState.pos = { left: parsed.left, top: parsed.top };
+          return floatingInspectorState.pos;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  }
+
+  function saveFloatingInspectorPos(pos) {
+    floatingInspectorState.pos = pos;
+    try {
+      window.localStorage?.setItem?.(FLOATING_INSPECTOR_POS_KEY, JSON.stringify(pos));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function normalizeInspectorDocKind(raw = "") {
+    const k = String(raw || "").trim().toLowerCase();
+    if (!k) return "";
+    if (k.includes("lamaran") || k.includes("pernyataan")) return "surat_lamaran";
+    if (k.includes("transkrip") || k.includes("daftar_nilai") || k.includes("daftar nilai") || k.includes("biodata")) {
+      return "transkrip";
+    }
+    if (k.includes("akreditasi")) return "akreditasi";
+    if (k.includes("disabilitas")) return "disabilitas";
+    if (k.includes("oap")) return "oap";
+    return "";
+  }
+
+  function getInspectorDocLabel(docKind, jenjang = "") {
+    if (docKind === "transkrip") {
+      return String(jenjang || "").toUpperCase() === "SLTA" ? "Daftar Nilai SLTA" : "Transkrip Nilai";
+    }
+    if (docKind === "surat_lamaran") return "Surat Lamaran";
+    if (docKind === "akreditasi") return "Akreditasi";
+    if (docKind === "disabilitas") return "Disabilitas";
+    if (docKind === "oap") return "OAP";
+    return "Dokumen";
+  }
+
+  async function copyTextToClipboardSafe(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return false;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(clean);
+        return true;
+      }
+    } catch {
+      // fallback below
+    }
+    try {
+      if (typeof document.createElement === "function" && document.body) {
+        const ta = document.createElement("textarea");
+        ta.value = clean;
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        ta.style.top = "-9999px";
+        document.body.appendChild(ta);
+        ta.select?.();
+        const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+        ta.remove?.();
+        return Boolean(ok);
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  function resolveFindingTmsText(finding, templates = []) {
+    const tmsId = String(finding?.tms_id || finding?.tmsId || "").trim();
+    if (tmsId && Array.isArray(templates)) {
+      const tpl = templates.find((t) => String(t?.id || "").trim().toLowerCase() === tmsId.toLowerCase());
+      if (tpl?.alasan) return String(tpl.alasan).trim();
+    }
+    const title = String(finding?.title || "").trim();
+    const detail = String(finding?.detail || "").trim();
+    if (title && detail && !detail.includes(title)) return `${title} — ${detail}`;
+    return title || detail;
+  }
+
+  function filterTemplatesForInspectorDoc(
+    templates,
+    docKind,
+    { jenjang = "", formasi = "Umum", showAll = false, query = "" } = {}
+  ) {
+    const list = Array.isArray(templates) ? templates : [];
+    const effKind = normalizeInspectorDocKind(docKind) || "transkrip";
+    const isSlta = String(jenjang || "").toUpperCase() === "SLTA";
+    const isCumLaude = /cum\s*laude/i.test(String(formasi || ""));
+    const q = String(query || "").trim().toLowerCase();
+
+    return list.filter((tpl) => {
+      if (!tpl || !tpl.alasan) return false;
+      if (!showAll) {
+        const g = String(tpl.group || "").trim();
+        if (effKind === "transkrip") {
+          const allowed = isSlta ? g === "3" : g === "3" || g === "4" || (isCumLaude && g === "5");
+          if (!allowed) return false;
+        } else if (effKind === "surat_lamaran") {
+          if (g !== "2") return false;
+        } else if (effKind === "akreditasi") {
+          if (g !== "4") return false;
+        } else if (effKind === "disabilitas") {
+          if (g !== "6" && g !== "7") return false;
+        } else if (effKind === "oap") {
+          if (g !== "8") return false;
+        }
+      }
+      if (q) {
+        const hay = `${tpl.id || ""} ${tpl.dokumen || ""} ${tpl.alasan || ""} ${tpl.catatan || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function getCombinedFindingsForDoc(docKind) {
+    const effKind = normalizeInspectorDocKind(docKind) || "transkrip";
+    const combined = [];
+    if (effKind === "transkrip" && Array.isArray(floatingInspectorState.biodataFindings)) {
+      combined.push(...floatingInspectorState.biodataFindings);
+    }
+    const docEntry = floatingInspectorState.docs[effKind];
+    if (docEntry && Array.isArray(docEntry.findings)) {
+      combined.push(...docEntry.findings);
+    }
+    const seen = new Set();
+    const deduped = [];
+    for (const f of combined) {
+      if (!f || typeof f !== "object") continue;
+      const sev = String(f.severity || "INFO").toUpperCase();
+      const title = String(f.title || "").trim();
+      const detail = String(f.detail || "").trim();
+      const tmsId = String(f.tms_id || f.tmsId || "").trim();
+      if (!title && !detail) continue;
+      const sig = `${sev}|${tmsId}|${title.toLowerCase()}|${detail.toLowerCase()}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      deduped.push({ severity: sev, title, detail, tms_id: tmsId });
+    }
+    return deduped;
+  }
+
+  function splitInspectorFindings(findings) {
+    const groups = { tms: [], warn: [], ok: [] };
+    for (const f of Array.isArray(findings) ? findings : []) {
+      const sev = String(f?.severity || "INFO").toUpperCase();
+      if (sev === "TMS") groups.tms.push(f);
+      else if (sev === "WARN") groups.warn.push(f);
+      else groups.ok.push(f);
+    }
+    return groups;
+  }
+
+  function getAvailableInspectorDocKinds() {
+    const order = ["transkrip", "surat_lamaran", "akreditasi", "disabilitas", "oap"];
+    const out = [];
+    for (const k of order) {
+      const hasDoc = Boolean(floatingInspectorState.docs[k]);
+      const hasBio = k === "transkrip" && floatingInspectorState.biodataFindings.length > 0;
+      if (hasDoc || hasBio) out.push(k);
+    }
+    return out;
+  }
+
+  function showFloatingInspectorToast(message, isWarn = false) {
+    floatingInspectorState.toastText = String(message || "");
+    floatingInspectorState.toastWarn = Boolean(isWarn);
+    if (floatingInspectorState.toastTimer) {
+      clearTimeout(floatingInspectorState.toastTimer);
+      floatingInspectorState.toastTimer = null;
+    }
+    const toastEl = document.getElementById?.(FLOATING_INSPECTOR_ID)?.querySelector?.(".verdok-fi-toast");
+    if (toastEl) {
+      toastEl.textContent = floatingInspectorState.toastText;
+      if (floatingInspectorState.toastWarn) toastEl.classList?.add?.("is-warn");
+      else toastEl.classList?.remove?.("is-warn");
+      toastEl.classList?.remove?.("is-hidden");
+    }
+    if (floatingInspectorState.toastText) {
+      floatingInspectorState.toastTimer = setTimeout(() => {
+        floatingInspectorState.toastText = "";
+        floatingInspectorState.toastTimer = null;
+        const el = document.getElementById?.(FLOATING_INSPECTOR_ID)?.querySelector?.(".verdok-fi-toast");
+        if (el) el.classList?.add?.("is-hidden");
+      }, 2400);
+    }
+  }
+
+  function removeFloatingInspector() {
+    const existing = document.getElementById?.(FLOATING_INSPECTOR_ID);
+    if (existing) existing.remove?.();
+  }
+
+  function resetFloatingInspector() {
+    floatingInspectorState.applicantKey = "";
+    floatingInspectorState.jenjang = "";
+    floatingInspectorState.formasi = "Umum";
+    floatingInspectorState.biodataFindings = [];
+    floatingInspectorState.docs = {};
+    floatingInspectorState.activeDocKind = "transkrip";
+    floatingInspectorState.activeTab = "rincian";
+    floatingInspectorState.searchQuery = "";
+    floatingInspectorState.showAllTemplates = false;
+    floatingInspectorState.collapsedGroups = { TMS: false, WARN: false, OK: true };
+    floatingInspectorState.dismissed = false;
+    if (floatingInspectorState.toastTimer) {
+      clearTimeout(floatingInspectorState.toastTimer);
+      floatingInspectorState.toastTimer = null;
+    }
+    floatingInspectorState.toastText = "";
+    removeFloatingInspector();
+  }
+
+  function clampFloatingInspectorPosition(el, left, top) {
+    const vw = typeof window !== "undefined" && window.innerWidth ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : 800;
+    const rect = typeof el?.getBoundingClientRect === "function" ? el.getBoundingClientRect() : { width: 368, height: 420 };
+    const w = rect.width > 40 ? rect.width : 368;
+    const maxLeft = Math.max(8, vw - w - 8);
+    const maxTop = Math.max(8, vh - 48);
+    return {
+      left: Math.max(8, Math.min(maxLeft, Math.round(left))),
+      top: Math.max(8, Math.min(maxTop, Math.round(top))),
+    };
+  }
+
+  function applyFloatingInspectorPosition(el) {
+    if (!el || !el.style) return;
+    const saved = loadFloatingInspectorPos();
+    if (saved) {
+      const clamped = clampFloatingInspectorPosition(el, saved.left, saved.top);
+      el.style.left = `${clamped.left}px`;
+      el.style.top = `${clamped.top}px`;
+      el.style.right = "auto";
+    } else {
+      el.style.top = "78px";
+      el.style.right = "18px";
+      el.style.left = "auto";
+    }
+  }
+
+  function attachFloatingInspectorDrag(cardEl, headEl) {
+    if (!cardEl || !headEl || typeof headEl.addEventListener !== "function") return;
+    headEl.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target?.closest?.("button")) return;
+      ev.preventDefault?.();
+      const rect = typeof cardEl.getBoundingClientRect === "function"
+        ? cardEl.getBoundingClientRect()
+        : { left: 800, top: 78 };
+      const offsetX = ev.clientX - rect.left;
+      const offsetY = ev.clientY - rect.top;
+      document.body?.classList?.add?.("verdok-fi-dragging");
+
+      const onMove = (moveEv) => {
+        const clamped = clampFloatingInspectorPosition(cardEl, moveEv.clientX - offsetX, moveEv.clientY - offsetY);
+        cardEl.style.left = `${clamped.left}px`;
+        cardEl.style.top = `${clamped.top}px`;
+        cardEl.style.right = "auto";
+        floatingInspectorState.pos = clamped;
+      };
+      const onUp = () => {
+        document.body?.classList?.remove?.("verdok-fi-dragging");
+        window.removeEventListener?.("mousemove", onMove);
+        window.removeEventListener?.("mouseup", onUp);
+        if (floatingInspectorState.pos) {
+          saveFloatingInspectorPos(floatingInspectorState.pos);
+        }
+      };
+      window.addEventListener?.("mousemove", onMove);
+      window.addEventListener?.("mouseup", onUp);
+    });
+  }
+
+  async function handleFloatingAppendKeterangan(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return { ok: false, error: "Teks kosong." };
+    const res = fillTmsTextarea(clean, { append: true, scroll: false });
+    if (res.ok) {
+      showFloatingInspectorToast("✓ Ditambahkan ke Keterangan (belum disubmit)");
+      return res;
+    }
+    const copied = await copyTextToClipboardSafe(clean);
+    showFloatingInspectorToast(
+      copied ? "⚠ Kotak Keterangan belum ada — teks disalin" : "⚠ Kotak Keterangan tidak ditemukan",
+      true
+    );
+    return { ...res, copied };
+  }
+
+  async function handleFloatingCopyText(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return false;
+    const ok = await copyTextToClipboardSafe(clean);
+    showFloatingInspectorToast(ok ? "✓ Tersalin ke clipboard!" : "⚠ Gagal menyalin teks", !ok);
+    return ok;
+  }
+
+  function renderFloatingInspector() {
+    if (!document.body || typeof document.createElement !== "function") return;
+    if (!isDetailPageUrl()) {
+      removeFloatingInspector();
+      return;
+    }
+    const availableKinds = getAvailableInspectorDocKinds();
+    const hasAnyContent = availableKinds.length > 0 || floatingInspectorState.tmsTemplates.length > 0;
+    if (floatingInspectorState.dismissed || !hasAnyContent) {
+      removeFloatingInspector();
+      return;
+    }
+    if (availableKinds.length > 0 && !availableKinds.includes(floatingInspectorState.activeDocKind)) {
+      floatingInspectorState.activeDocKind = availableKinds[0];
+    }
+
+    injectStyles();
+    let card = document.getElementById?.(FLOATING_INSPECTOR_ID);
+    const isNew = !card;
+    if (!card) {
+      card = document.createElement("div");
+      card.id = FLOATING_INSPECTOR_ID;
+      document.body.appendChild(card);
+    }
+
+    card.className = floatingInspectorState.minimized ? "is-minimized" : "";
+    card.innerHTML = "";
+
+    const activeKind = floatingInspectorState.activeDocKind;
+    const activeLabel = getInspectorDocLabel(activeKind, floatingInspectorState.jenjang);
+    const findings = getCombinedFindingsForDoc(activeKind);
+    const grouped = splitInspectorFindings(findings);
+
+    // Header (always draggable)
+    const head = document.createElement("div");
+    head.className = "verdok-fi-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "verdok-fi-title-wrap";
+    const grip = document.createElement("span");
+    grip.className = "verdok-fi-grip";
+    grip.textContent = "⋮⋮";
+    const title = document.createElement("span");
+    title.className = "verdok-fi-title";
+    if (floatingInspectorState.minimized) {
+      const badgeParts = [];
+      if (grouped.tms.length > 0) badgeParts.push(`TMS: ${grouped.tms.length}`);
+      if (grouped.warn.length > 0) badgeParts.push(`Warn: ${grouped.warn.length}`);
+      title.textContent = `📋 ${activeLabel}${badgeParts.length ? ` (${badgeParts.join(" · ")})` : ""}`;
+    } else {
+      title.textContent = `📋 Rincian: ${activeLabel}`;
+    }
+    titleWrap.appendChild(grip);
+    titleWrap.appendChild(title);
+
+    const headBtns = document.createElement("div");
+    headBtns.className = "verdok-fi-head-btns";
+
+    const minBtn = document.createElement("button");
+    minBtn.type = "button";
+    minBtn.className = "verdok-fi-icon-btn";
+    minBtn.setAttribute("data-verdok-fi-action", "toggle-minimize");
+    minBtn.title = floatingInspectorState.minimized ? "Perbesar panel" : "Perkecil panel";
+    minBtn.textContent = floatingInspectorState.minimized ? "+" : "—";
+    minBtn.addEventListener("click", (ev) => {
+      ev?.stopPropagation?.();
+      floatingInspectorState.minimized = !floatingInspectorState.minimized;
+      renderFloatingInspector();
+    });
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "verdok-fi-icon-btn";
+    closeBtn.setAttribute("data-verdok-fi-action", "close");
+    closeBtn.title = "Tutup sementara (buka lagi dari tombol Rincian di atas PDF)";
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", (ev) => {
+      ev?.stopPropagation?.();
+      floatingInspectorState.dismissed = true;
+      removeFloatingInspector();
+    });
+
+    headBtns.appendChild(minBtn);
+    headBtns.appendChild(closeBtn);
+    head.appendChild(titleWrap);
+    head.appendChild(headBtns);
+    card.appendChild(head);
+    attachFloatingInspectorDrag(card, head);
+
+    if (floatingInspectorState.minimized) {
+      applyFloatingInspectorPosition(card);
+      return;
+    }
+
+    // Document switcher pills (when >= 1 doc)
+    if (availableKinds.length > 1) {
+      const docsBar = document.createElement("div");
+      docsBar.className = "verdok-fi-docs";
+      for (const kind of availableKinds) {
+        const kFindings = getCombinedFindingsForDoc(kind);
+        const kGrouped = splitInspectorFindings(kFindings);
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = `verdok-fi-doc-pill${kind === activeKind ? " is-active" : ""}`;
+        pill.setAttribute("data-verdok-fi-doc", kind);
+
+        const dot = document.createElement("span");
+        dot.className = `verdok-fi-dot ${
+          kGrouped.tms.length > 0
+            ? "verdok-fi-dot-tms"
+            : kGrouped.warn.length > 0
+              ? "verdok-fi-dot-warn"
+              : "verdok-fi-dot-ok"
+        }`;
+        const lbl = document.createElement("span");
+        lbl.textContent =
+          getInspectorDocLabel(kind, floatingInspectorState.jenjang) +
+          (kGrouped.tms.length > 0 ? ` (${kGrouped.tms.length})` : "");
+        pill.appendChild(dot);
+        pill.appendChild(lbl);
+        pill.addEventListener("click", () => {
+          floatingInspectorState.activeDocKind = kind;
+          renderFloatingInspector();
+        });
+        docsBar.appendChild(pill);
+      }
+      card.appendChild(docsBar);
+    }
+
+    // 2 Tabs: Rincian | Template TMS
+    const docTemplatesCount = filterTemplatesForInspectorDoc(floatingInspectorState.tmsTemplates, activeKind, {
+      jenjang: floatingInspectorState.jenjang,
+      formasi: floatingInspectorState.formasi,
+      showAll: false,
+      query: "",
+    }).length;
+
+    const tabsBar = document.createElement("div");
+    tabsBar.className = "verdok-fi-tabs";
+
+    const tabRincian = document.createElement("button");
+    tabRincian.type = "button";
+    tabRincian.className = `verdok-fi-tab${floatingInspectorState.activeTab === "rincian" ? " is-active" : ""}`;
+    tabRincian.setAttribute("data-verdok-fi-tab", "rincian");
+    tabRincian.textContent = `Rincian (${grouped.tms.length + grouped.warn.length + grouped.ok.length})`;
+    tabRincian.addEventListener("click", () => {
+      floatingInspectorState.activeTab = "rincian";
+      renderFloatingInspector();
+    });
+
+    const tabTemplate = document.createElement("button");
+    tabTemplate.type = "button";
+    tabTemplate.className = `verdok-fi-tab${floatingInspectorState.activeTab === "template" ? " is-active" : ""}`;
+    tabTemplate.setAttribute("data-verdok-fi-tab", "template");
+    tabTemplate.textContent = `Template TMS (${docTemplatesCount})`;
+    tabTemplate.addEventListener("click", () => {
+      floatingInspectorState.activeTab = "template";
+      renderFloatingInspector();
+    });
+
+    tabsBar.appendChild(tabRincian);
+    tabsBar.appendChild(tabTemplate);
+    card.appendChild(tabsBar);
+
+    // Body
+    const body = document.createElement("div");
+    body.className = "verdok-fi-body";
+
+    if (floatingInspectorState.activeTab === "rincian") {
+      const sections = [
+        { key: "TMS", label: "TMS", icon: "⛔", cls: "verdok-fi-group-tms", items: grouped.tms },
+        { key: "WARN", label: "Perlu Cek / Warn", icon: "⚠️", cls: "verdok-fi-group-warn", items: grouped.warn },
+        { key: "OK", label: "OK / MS", icon: "✅", cls: "verdok-fi-group-ok", items: grouped.ok },
+      ];
+
+      let renderedAny = false;
+      for (const sec of sections) {
+        if (!sec.items.length) continue;
+        renderedAny = true;
+        const isCollapsed = Boolean(floatingInspectorState.collapsedGroups[sec.key]);
+        const groupEl = document.createElement("section");
+        groupEl.className = `verdok-fi-group ${sec.cls}${isCollapsed ? " is-collapsed" : ""}`;
+        groupEl.setAttribute("data-verdok-fi-group", sec.key);
+
+        const gHead = document.createElement("button");
+        gHead.type = "button";
+        gHead.className = "verdok-fi-group-head";
+        gHead.setAttribute("aria-expanded", String(!isCollapsed));
+        const gLabel = document.createElement("span");
+        gLabel.textContent = `${isCollapsed ? "▶" : "▼"} ${sec.icon} ${sec.label} (${sec.items.length})`;
+        gHead.appendChild(gLabel);
+        gHead.addEventListener("click", () => {
+          floatingInspectorState.collapsedGroups[sec.key] = !floatingInspectorState.collapsedGroups[sec.key];
+          renderFloatingInspector();
+        });
+
+        const listEl = document.createElement("div");
+        listEl.className = "verdok-fi-group-list";
+
+        for (const item of sec.items) {
+          const itemEl = document.createElement("div");
+          itemEl.className = "verdok-fi-item";
+
+          const itemTitle = document.createElement("div");
+          itemTitle.className = "verdok-fi-item-title";
+          itemTitle.textContent = item.title || "(Tanpa judul)";
+          if (item.tms_id) {
+            const idBadge = document.createElement("span");
+            idBadge.className = "verdok-fi-tms-id";
+            idBadge.textContent = item.tms_id;
+            itemTitle.appendChild(idBadge);
+          }
+          itemEl.appendChild(itemTitle);
+
+          if (item.detail) {
+            const itemDetail = document.createElement("div");
+            itemDetail.className = "verdok-fi-item-detail";
+            itemDetail.textContent = item.detail;
+            itemEl.appendChild(itemDetail);
+          }
+
+          if (sec.key === "TMS") {
+            const tmsText = resolveFindingTmsText(item, floatingInspectorState.tmsTemplates);
+            const actions = document.createElement("div");
+            actions.className = "verdok-fi-item-actions";
+
+            const copyBtn = document.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "verdok-fi-btn";
+            copyBtn.setAttribute("data-verdok-fi-tms-action", "copy");
+            copyBtn.textContent = "📋 Salin";
+            copyBtn.addEventListener("click", () => {
+              void handleFloatingCopyText(tmsText);
+            });
+
+            const appendBtn = document.createElement("button");
+            appendBtn.type = "button";
+            appendBtn.className = "verdok-fi-btn verdok-fi-btn-primary";
+            appendBtn.setAttribute("data-verdok-fi-tms-action", "append");
+            appendBtn.textContent = "➕ Tulis ke Keterangan";
+            appendBtn.addEventListener("click", () => {
+              void handleFloatingAppendKeterangan(tmsText);
+            });
+
+            actions.appendChild(copyBtn);
+            actions.appendChild(appendBtn);
+            itemEl.appendChild(actions);
+          }
+
+          listEl.appendChild(itemEl);
+        }
+
+        groupEl.appendChild(gHead);
+        groupEl.appendChild(listEl);
+        body.appendChild(groupEl);
+      }
+
+      if (!renderedAny) {
+        const empty = document.createElement("div");
+        empty.className = "verdok-fi-empty";
+        empty.textContent = "Belum ada rincian untuk dokumen ini.";
+        body.appendChild(empty);
+      }
+    } else {
+      // Tab 2: Template Penolakan (Kontekstual + Search + Append)
+      const searchWrap = document.createElement("div");
+      searchWrap.className = "verdok-fi-search-wrap";
+
+      const tplList = document.createElement("div");
+      tplList.className = "verdok-fi-tpl-list";
+
+      const populateTemplateList = () => {
+        tplList.innerHTML = "";
+        const currentTemplates = filterTemplatesForInspectorDoc(floatingInspectorState.tmsTemplates, activeKind, {
+          jenjang: floatingInspectorState.jenjang,
+          formasi: floatingInspectorState.formasi,
+          showAll: floatingInspectorState.showAllTemplates,
+          query: floatingInspectorState.searchQuery,
+        });
+
+        if (!currentTemplates.length) {
+          const empty = document.createElement("div");
+          empty.className = "verdok-fi-empty";
+          empty.textContent = floatingInspectorState.tmsTemplates.length
+            ? "Tidak ada template yang cocok dengan pencarian."
+            : "Template TMS belum dimuat dari Side Panel.";
+          tplList.appendChild(empty);
+          return;
+        }
+
+        for (const tpl of currentTemplates) {
+          const row = document.createElement("div");
+          row.className = "verdok-fi-tpl-card";
+          row.setAttribute("data-verdok-fi-tpl-id", String(tpl.id || ""));
+
+          const main = document.createElement("div");
+          main.className = "verdok-fi-tpl-main";
+          const meta = document.createElement("div");
+          meta.className = "verdok-fi-tpl-meta";
+          const idBadge = document.createElement("span");
+          idBadge.className = "verdok-fi-tms-id";
+          idBadge.style.marginLeft = "0";
+          idBadge.textContent = String(tpl.id || "");
+          const docSpan = document.createElement("span");
+          docSpan.className = "verdok-fi-tpl-doc";
+          docSpan.textContent = String(tpl.dokumen || "");
+          meta.appendChild(idBadge);
+          meta.appendChild(docSpan);
+
+          const textDiv = document.createElement("div");
+          textDiv.className = "verdok-fi-tpl-text";
+          textDiv.textContent = String(tpl.alasan || "");
+
+          main.appendChild(meta);
+          main.appendChild(textDiv);
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "verdok-fi-btn";
+          copyBtn.setAttribute("data-verdok-fi-tpl-copy", String(tpl.id || ""));
+          copyBtn.title = "Salin ke clipboard saja";
+          copyBtn.textContent = "📋";
+          copyBtn.addEventListener("click", (ev) => {
+            ev?.stopPropagation?.();
+            void handleFloatingCopyText(tpl.alasan);
+          });
+
+          row.addEventListener("click", () => {
+            void handleFloatingAppendKeterangan(tpl.alasan);
+          });
+
+          row.appendChild(main);
+          row.appendChild(copyBtn);
+          tplList.appendChild(row);
+        }
+      };
+
+      const searchInput = document.createElement("input");
+      searchInput.type = "text";
+      searchInput.className = "verdok-fi-search";
+      searchInput.placeholder = `Cari alasan ${activeLabel.toLowerCase()} (kode / kata kunci)...`;
+      searchInput.value = floatingInspectorState.searchQuery;
+      searchInput.addEventListener("input", (ev) => {
+        floatingInspectorState.searchQuery = ev?.target?.value ?? "";
+        populateTemplateList();
+      });
+
+      const scopeRow = document.createElement("div");
+      scopeRow.className = "verdok-fi-scope-row";
+      const scopeHint = document.createElement("span");
+      scopeHint.textContent = "Klik template → tambah ke Keterangan";
+      const scopeBtns = document.createElement("div");
+      scopeBtns.style.display = "flex";
+      scopeBtns.style.gap = "4px";
+
+      const btnDocOnly = document.createElement("button");
+      btnDocOnly.type = "button";
+      btnDocOnly.className = `verdok-fi-scope-btn${!floatingInspectorState.showAllTemplates ? " is-active" : ""}`;
+      btnDocOnly.textContent = "Dokumen Ini";
+      btnDocOnly.addEventListener("click", () => {
+        floatingInspectorState.showAllTemplates = false;
+        btnDocOnly.classList?.add?.("is-active");
+        btnAll.classList?.remove?.("is-active");
+        populateTemplateList();
+      });
+
+      const btnAll = document.createElement("button");
+      btnAll.type = "button";
+      btnAll.className = `verdok-fi-scope-btn${floatingInspectorState.showAllTemplates ? " is-active" : ""}`;
+      btnAll.textContent = "Semua";
+      btnAll.addEventListener("click", () => {
+        floatingInspectorState.showAllTemplates = true;
+        btnAll.classList?.add?.("is-active");
+        btnDocOnly.classList?.remove?.("is-active");
+        populateTemplateList();
+      });
+
+      scopeBtns.appendChild(btnDocOnly);
+      scopeBtns.appendChild(btnAll);
+      scopeRow.appendChild(scopeHint);
+      scopeRow.appendChild(scopeBtns);
+      searchWrap.appendChild(searchInput);
+      searchWrap.appendChild(scopeRow);
+      body.appendChild(searchWrap);
+
+      populateTemplateList();
+      body.appendChild(tplList);
+    }
+
+    card.appendChild(body);
+
+    const toast = document.createElement("div");
+    toast.className = `verdok-fi-toast${floatingInspectorState.toastWarn ? " is-warn" : ""}${
+      floatingInspectorState.toastText ? "" : " is-hidden"
+    }`;
+    toast.textContent = floatingInspectorState.toastText;
+    card.appendChild(toast);
+
+    if (isNew || floatingInspectorState.pos) {
+      applyFloatingInspectorPosition(card);
+    }
+  }
+
+  function updateFloatingInspector(msg = {}) {
+    if (!isDetailPageUrl()) {
+      resetFloatingInspector();
+      return { ok: false, reason: "NOT_DETAIL" };
+    }
+    const incomingKey = String(msg.applicantKey || "").trim();
+    const isReplace = msg.mode === "replace";
+    const isNewApplicant = Boolean(
+      incomingKey && floatingInspectorState.applicantKey && floatingInspectorState.applicantKey !== incomingKey
+    );
+
+    if (isReplace || isNewApplicant) {
+      floatingInspectorState.biodataFindings = [];
+      floatingInspectorState.docs = {};
+      floatingInspectorState.collapsedGroups = { TMS: false, WARN: false, OK: true };
+      floatingInspectorState.searchQuery = "";
+      floatingInspectorState.showAllTemplates = false;
+      floatingInspectorState.dismissed = false;
+    }
+
+    if (incomingKey) floatingInspectorState.applicantKey = incomingKey;
+    if (msg.jenjang) floatingInspectorState.jenjang = String(msg.jenjang);
+    if (msg.formasi) floatingInspectorState.formasi = String(msg.formasi);
+    if (Array.isArray(msg.tmsTemplates) && msg.tmsTemplates.length > 0) {
+      floatingInspectorState.tmsTemplates = msg.tmsTemplates;
+    }
+
+    if (Array.isArray(msg.biodataFindings)) {
+      floatingInspectorState.biodataFindings = msg.biodataFindings;
+    }
+
+    let lastUpdatedDocKind = "";
+    if (msg.docs && typeof msg.docs === "object") {
+      for (const [rawKey, entry] of Object.entries(msg.docs)) {
+        const kind = normalizeInspectorDocKind(rawKey || entry?.docType);
+        if (!kind || !entry) continue;
+        floatingInspectorState.docs[kind] = {
+          docKind: kind,
+          docType: String(entry.docType || kind),
+          findings: Array.isArray(entry.findings) ? entry.findings : [],
+        };
+        lastUpdatedDocKind = kind;
+      }
+    }
+
+    if (msg.activeDocKind) {
+      const requested = normalizeInspectorDocKind(msg.activeDocKind);
+      if (requested) floatingInspectorState.activeDocKind = requested;
+    } else if (isReplace) {
+      // Default to transkrip if available, otherwise first available doc
+      const avail = getAvailableInspectorDocKinds();
+      floatingInspectorState.activeDocKind = avail.includes("transkrip") ? "transkrip" : avail[0] || "transkrip";
+    } else if (lastUpdatedDocKind && !floatingInspectorState.docs[floatingInspectorState.activeDocKind]) {
+      floatingInspectorState.activeDocKind = lastUpdatedDocKind;
+    }
+
+    renderFloatingInspector();
+    return {
+      ok: true,
+      activeDocKind: floatingInspectorState.activeDocKind,
+      availableDocs: getAvailableInspectorDocKinds(),
+    };
+  }
+
+  function openFloatingInspector({ docKind = "", tab = "" } = {}) {
+    if (!isDetailPageUrl()) return { ok: false, reason: "NOT_DETAIL" };
+    const normKind = normalizeInspectorDocKind(docKind);
+    if (normKind) floatingInspectorState.activeDocKind = normKind;
+    if (tab === "rincian" || tab === "template") floatingInspectorState.activeTab = tab;
+    floatingInspectorState.dismissed = false;
+    floatingInspectorState.minimized = false;
+    renderFloatingInspector();
+    return { ok: true, activeDocKind: floatingInspectorState.activeDocKind };
+  }
+
+  function attachFloatingInspectorButtonToBar(bar, viewerEl, docType = "") {
+    if (!bar || typeof document.createElement !== "function") return;
+    const effKind = normalizeInspectorDocKind(docType || viewerEl?.dataset?.verdokDocType || inferViewerDocType(viewerEl));
+    const btn = document.createElement("button");
+    btn.setAttribute("type", "button");
+    btn.className = "verdok-hl-btn";
+    btn.setAttribute("data-verdok-fi-open", effKind || "transkrip");
+    btn.title = "Buka / Fokuskan Card Rincian & Template TMS mengambang untuk PDF ini";
+    btn.textContent = "📋 Rincian";
+    btn.addEventListener("click", (ev) => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      openFloatingInspector({ docKind: effKind || "transkrip" });
+    });
+    const grp = document.createElement("div");
+    grp.className = "verdok-hl-group";
+    grp.appendChild(btn);
+    bar.appendChild(grp);
   }
 
   function revokeHighlightBlobUrl(url) {
@@ -4911,6 +6158,7 @@
       }
 
       attachMagnifierControlsToBar(bar, viewerEl);
+      attachFloatingInspectorButtonToBar(bar, viewerEl, effDocType);
 
       if (typeof parent.insertBefore === "function") {
         parent.insertBefore(bar, viewerEl);
@@ -5196,7 +6444,45 @@
     }
 
     if (msg?.type === "FILL_TMS_TEXTAREA") {
-      sendResponse(fillTmsTextarea(msg.text || ""));
+      sendResponse(
+        fillTmsTextarea(msg.text || "", {
+          append: Boolean(msg.append),
+          scroll: msg.scroll !== false,
+        })
+      );
+      return true;
+    }
+
+    if (msg?.type === "UPDATE_FLOATING_INSPECTOR") {
+      try {
+        sendResponse(updateFloatingInspector(msg));
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "OPEN_FLOATING_INSPECTOR") {
+      try {
+        sendResponse(openFloatingInspector({ docKind: msg.docKind || "", tab: msg.tab || "" }));
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "GET_FLOATING_INSPECTOR_STATE") {
+      sendResponse({
+        ok: true,
+        applicantKey: floatingInspectorState.applicantKey,
+        activeDocKind: floatingInspectorState.activeDocKind,
+        activeTab: floatingInspectorState.activeTab,
+        collapsedGroups: { ...floatingInspectorState.collapsedGroups },
+        minimized: floatingInspectorState.minimized,
+        dismissed: floatingInspectorState.dismissed,
+        availableDocs: getAvailableInspectorDocKinds(),
+        findings: getCombinedFindingsForDoc(floatingInspectorState.activeDocKind),
+      });
       return true;
     }
 

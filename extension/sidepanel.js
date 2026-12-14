@@ -625,11 +625,13 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
     const {
       applicantKey = "",
       jenjang = "",
+      formasi = "",
       mode = "replace",
       source = "",
       usiaChecks,
       prodiCheck = null,
       ipkCheck = null,
+      cumCheck = null,
       transkripData = null,
       lamaranData = null,
       docData = null,
@@ -688,6 +690,52 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
     }
 
     await chrome.tabs.sendMessage(targetTabId, payload).catch(() => {});
+
+    // Sync floating PDF inspector overlay on /detail with detailed per-doc findings & TMS templates
+    const effFormasi = formasi || (typeof $ === "function" ? $("inFormasi")?.value || "Umum" : "Umum");
+    const inspectorDocs = {};
+    if (transkripData && Array.isArray(transkripData.findings)) {
+      inspectorDocs.transkrip = {
+        docType: transkripData.doc_type || (jenjang === "SLTA" ? "transkrip_slta" : "transkrip"),
+        findings: transkripData.findings,
+      };
+    }
+    if (lamaranData && Array.isArray(lamaranData.findings)) {
+      inspectorDocs.surat_lamaran = {
+        docType: lamaranData.doc_type || "surat_lamaran",
+        findings: lamaranData.findings,
+      };
+    }
+    if (docData && Array.isArray(docData.findings)) {
+      const docKindKey = resolveTmsGuardDocCardKind(docType, docData) || String(docType || "").trim().toLowerCase();
+      if (docKindKey) {
+        inspectorDocs[docKindKey] = {
+          docType: docData.doc_type || docType || docKindKey,
+          findings: docData.findings,
+        };
+      }
+    }
+    const includeBiodata =
+      mode === "replace" || source === "biodata" || "usiaChecks" in (opts || {}) || Boolean(prodiCheck || ipkCheck || cumCheck);
+    const biodataFindings = includeBiodata
+      ? [...(Array.isArray(usiaChecks) ? usiaChecks : []), prodiCheck, ipkCheck, cumCheck].filter(Boolean)
+      : undefined;
+
+    if (includeBiodata || Object.keys(inspectorDocs).length > 0) {
+      const inspectorPayload = {
+        type: "UPDATE_FLOATING_INSPECTOR",
+        applicantKey: cleanKey,
+        jenjang,
+        formasi: effFormasi,
+        mode: mode === "merge_source" ? "merge_source" : "replace",
+        ...(biodataFindings ? { biodataFindings } : {}),
+        ...(Object.keys(inspectorDocs).length > 0 ? { docs: inspectorDocs } : {}),
+        ...(Array.isArray(RULES?.tms_templates) && RULES.tms_templates.length > 0
+          ? { tmsTemplates: RULES.tms_templates }
+          : {}),
+      };
+      await chrome.tabs.sendMessage(targetTabId, inspectorPayload).catch(() => {});
+    }
   } catch {
     // ignore if tab unavailable
   }
@@ -870,6 +918,9 @@ function runVerification(opts = {}) {
   findings.push(prodiCheck);
   findings.push(ipkCheck);
 
+  const cumCheck = window.VerdokRulesEngine.checkCumLaudeDate(tglLulus, formasi);
+  if (cumCheck) findings.push(cumCheck);
+
   if (!opts?.skipGuardSync) {
     const applicantKey = targetCtx
       ? targetCtx.identity?.nik || targetCtx.meta?.no_register || ""
@@ -877,16 +928,15 @@ function runVerification(opts = {}) {
     void pushTmsGuardContextToTab(opts?.tabId || null, {
       applicantKey,
       jenjang,
+      formasi,
       mode: "merge_source",
       source: "biodata",
       usiaChecks,
       prodiCheck,
       ipkCheck,
+      cumCheck,
     });
   }
-
-  const cumCheck = window.VerdokRulesEngine.checkCumLaudeDate(tglLulus, formasi);
-  if (cumCheck) findings.push(cumCheck);
 
   const verifNodes = findings.map((f) => renderFindingCard(f));
 

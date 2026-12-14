@@ -884,6 +884,14 @@
       #verdok-pdf-inspector .verdok-fi-btn-primary:hover {
         background: #b91c1c;
       }
+      #verdok-pdf-inspector .verdok-fi-btn-warn {
+        border-color: #b45309;
+        background: #d97706;
+        color: #ffffff;
+      }
+      #verdok-pdf-inspector .verdok-fi-btn-warn:hover {
+        background: #b45309;
+      }
       #verdok-pdf-inspector .verdok-fi-search-wrap {
         display: flex;
         flex-direction: column;
@@ -1348,7 +1356,17 @@
     const tmpHeaderMatch = bodyText.match(/([^\n\r,]{2,45}),\s*Tgl\s*Lahir\s*Ijazah/i);
     const tmpKtpMatch = bodyText.match(/Tempat\s*Lahir\s*KTP\s*[:\-]?\s*([^\n\r]+)/i);
     const tmpIjazahMatch = bodyText.match(/Tempat\s*Lahir\s*Ijazah\s*[:\-]?\s*([^\n\r]+)/i);
-    const namaKtpMatch = bodyText.match(/Nama\s*(?:Sesuai\s*)?KTP\s*[:\-]?\s*([^\n\r]+)/i);
+    const namaKtpMatch = bodyText.match(/Nama\s*(?:Lengkap\s*)?\(?\s*(?:Sesuai\s*)?KTP\s*\)?\s*[:\-]?\s*([^\n\r]+)/i);
+    const namaIjazahMatch = bodyText.match(/Nama\s*(?:Lengkap\s*)?\(?\s*(?:Sesuai\s*)?Ijazah\s*\)?\s*[:\-]?\s*([^\n\r]+)/i);
+    const cleanScrapedNama = (raw) => {
+      const s = String(raw || "").replace(/^[\s:;=\-–—]+/, "").trim();
+      if (!s || s.length < 2 || s.length > 80) return "";
+      if (/^[-—–:]+$/.test(s) || /\d{4,}/.test(s)) return "";
+      if (/^(?:verifikasi|pelamar|daftar|nik|detail|data|status|formasi|jabatan|instansi|no\.?\s*reg|nomor\s+registrasi|tempat|tgl|tanggal)\b/i.test(s)) {
+        return "";
+      }
+      return s;
+    };
     const regMatch = bodyText.match(/#(\d{12,20})/) || bodyText.match(/Nomor\s+Registrasi\s*[:\-]?\s*(\d{12,20})/i);
     const noRegister = regMatch ? regMatch[1] : "";
 
@@ -1362,15 +1380,22 @@
       all16.find((n) => n !== noRegister) ||
       "";
 
-    // Extract applicant Name from line directly above NIK in SSCASN profile header if table field is absent
+    // Extract applicant Name from lines above NIK in SSCASN profile header if table field is absent
     let headerNama = "";
     if (nikVal) {
       const lines = bodyText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      const nikIdx = lines.findIndex((l) => l.includes(nikVal));
+      // Prefer the NIK occurrence near "Tgl Lahir" if NIK appears multiple times on the page
+      let nikIdx = lines.findIndex(
+        (l, idx) => l.includes(nikVal) && lines.slice(idx + 1, idx + 4).some((nxt) => /Tgl\s*Lahir/i.test(nxt))
+      );
+      if (nikIdx < 0) nikIdx = lines.findIndex((l) => l.includes(nikVal));
       if (nikIdx > 0) {
-        const prev = lines[nikIdx - 1];
-        if (/^[A-Za-z][A-Za-z\s.'`,-]{2,60}$/.test(prev) && !/verifikasi|pelamar|daftar|nik/i.test(prev)) {
-          headerNama = prev;
+        for (let back = 1; back <= Math.min(3, nikIdx); back++) {
+          const cand = cleanScrapedNama(lines[nikIdx - back]);
+          if (cand && /^[A-Za-z][A-Za-z\s.'`,-]{2,60}$/.test(cand)) {
+            headerNama = cand;
+            break;
+          }
         }
       }
     }
@@ -1402,8 +1427,17 @@
           parseIpkVal(((document.body?.textContent || "").match(ipkTextRe) || [])[1])
         : "");
     const namaField =
-      readTableFieldFromCells(leafCells, /^Nama(?:\s+(?:Sesuai\s+)?KTP|\s+Pelamar|\s+Lengkap)?$/i) ||
-      (namaKtpMatch ? namaKtpMatch[1].trim() : "") ||
+      cleanScrapedNama(
+        readTableFieldFromCells(
+          leafCells,
+          /^Nama(?:\s+(?:Lengkap\s+)?(?:\(?\s*(?:Sesuai\s+)?KTP\s*\)?|Pelamar|Lengkap))?(?:\s*[:\-])?$/i
+        )
+      ) ||
+      cleanScrapedNama(namaKtpMatch ? namaKtpMatch[1] : "") ||
+      cleanScrapedNama(
+        readTableFieldFromCells(leafCells, /^Nama(?:\s+(?:Lengkap\s+)?\(?\s*(?:Sesuai\s+)?Ijazah\s*\)?)(?:\s*[:\-])?$/i)
+      ) ||
+      cleanScrapedNama(namaIjazahMatch ? namaIjazahMatch[1] : "") ||
       headerNama;
     const tmpKtpField =
       readTableFieldFromCells(leafCells, /^Tempat\s+Lahir(?:\s+KTP)?$/i) ||
@@ -4784,7 +4818,7 @@
             itemEl.appendChild(itemDetail);
           }
 
-          if (sec.key === "TMS") {
+          if (sec.key === "TMS" || sec.key === "WARN") {
             const tmsText = resolveFindingTmsText(item, floatingInspectorState.tmsTemplates);
             const actions = document.createElement("div");
             actions.className = "verdok-fi-item-actions";
@@ -4800,7 +4834,10 @@
 
             const appendBtn = document.createElement("button");
             appendBtn.type = "button";
-            appendBtn.className = "verdok-fi-btn verdok-fi-btn-primary";
+            appendBtn.className =
+              sec.key === "WARN"
+                ? "verdok-fi-btn verdok-fi-btn-warn"
+                : "verdok-fi-btn verdok-fi-btn-primary";
             appendBtn.setAttribute("data-verdok-fi-tms-action", "append");
             appendBtn.textContent = "➕ Tulis ke Keterangan";
             appendBtn.addEventListener("click", () => {

@@ -1475,7 +1475,8 @@ _NON_NAME_HEADER_RE = re.compile(
     r"\b(?:daftar\s+nilai|sekolah\s+menengah|madrasah\s+aliyah|peminatan|tahun\s+(?:ajaran|pelajaran)|"
     r"transkrip|ijazah|kementerian|republik\s+indonesia|provinsi|kabupaten|kota|"
     r"perguruan\s+tinggi|universitas|institusi|fakultas|program\s+studi|prodi|orang\s+tua|"
-    r"mata\s+pelajaran|kelompok|kepala\s+sekolah|ujian\s+(?:sekolah|nasional)|kurikulum)\b",
+    r"mata\s+pelajaran|kelompok|kepala\s+sekolah|ujian\s+(?:sekolah|nasional)|kurikulum|"
+    r"bertanda\s+tangan|di\s+bawah\s+ini|dengan\s+(?:ini|hormat)|surat\s+(?:lamaran|pernyataan))\b",
     re.IGNORECASE,
 )
 
@@ -1500,6 +1501,8 @@ def _clean_ocr_val(val: str) -> str:
 def _looks_like_non_name(val: str) -> bool:
     """Return True if value looks like a date/TTL, ID number, or document header rather than a person's name."""
     if not val:
+        return True
+    if val.rstrip().endswith(":"):
         return True
     if len(re.findall(r"[A-Za-z]", val)) < 3:
         return True
@@ -3918,7 +3921,32 @@ def analyze_bytes(
         _maybe_run_lazy_qr(detected_type, full_text, pages_info, quality_summary)
     timings_ms["lazy_qr"] = (time.perf_counter() - t_qr_start) * 1000
 
-    def _extract_doc_identity(d_type: str, p_texts: list[str], f_text: str) -> dict[str, str]:
+    def _extract_doc_identity(
+        d_type: str,
+        p_texts: list[str],
+        f_text: str,
+        p_info: list[dict[str, Any]] | None = None,
+    ) -> dict[str, str]:
+        def _fill_missing_from_visual_rows(ident: dict[str, str], target_idxs: list[int] | None = None) -> dict[str, str]:
+            if not p_info or all(ident.get(k) for k in ("nama", "tgl_lahir", "tempat_lahir")):
+                return ident
+            idxs = target_idxs if target_idxs is not None else list(range(len(p_info)))
+            vis_parts = []
+            for i in idxs:
+                if 0 <= i < len(p_info):
+                    entries = p_info[i].get("ocr_entries")
+                    if entries:
+                        vis = reconstruct_ocr_lines(entries)
+                        if vis:
+                            vis_parts.append(vis)
+            if not vis_parts:
+                return ident
+            vis_ident = extract_identity(d_type, "\n\n".join(vis_parts))
+            return {
+                k: (ident.get(k) or vis_ident.get(k) or "")
+                for k in ("nik", "nama", "tempat_lahir", "tgl_lahir")
+            }
+
         if d_type == "transkrip" and p_texts:
             cls_id = classify_transkrip_pages(p_texts)
             tr_idxs = cls_id.get("transkrip_pages") or []
@@ -3929,12 +3957,13 @@ def analyze_bytes(
             if tr_only:
                 ident_tr = extract_identity(d_type, tr_only)
                 if all(ident_tr.get(k) for k in ("nama", "tgl_lahir")):
-                    return ident_tr
+                    return _fill_missing_from_visual_rows(ident_tr, tr_idxs)
                 ident_full = extract_identity(d_type, f_text)
-                return {k: (ident_tr.get(k) or ident_full.get(k) or "") for k in ("nik", "nama", "tempat_lahir", "tgl_lahir")}
-        return extract_identity(d_type, f_text)
+                merged = {k: (ident_tr.get(k) or ident_full.get(k) or "") for k in ("nik", "nama", "tempat_lahir", "tgl_lahir")}
+                return _fill_missing_from_visual_rows(merged, tr_idxs)
+        return _fill_missing_from_visual_rows(extract_identity(d_type, f_text))
 
-    identity = _extract_doc_identity(detected_type, page_texts, full_text)
+    identity = _extract_doc_identity(detected_type, page_texts, full_text, pages_info)
     pdf_sig_info = (pages_info[0].get("pdf_sig_info") or {}) if pages_info else {}
     auth_raw: dict[str, Any] | None = None
     t_auth_start = time.perf_counter()
@@ -4059,7 +4088,7 @@ def analyze_bytes(
             detected_type = _detect_doc_type(doc_type, full_text)
             if detected_type != "surat_lamaran":
                 _maybe_run_lazy_qr(detected_type, full_text, pages_info, quality_summary)
-            identity = _extract_doc_identity(detected_type, page_texts, full_text)
+            identity = _extract_doc_identity(detected_type, page_texts, full_text, prec_pages)
             if detected_type == "surat_lamaran":
                 prec_sig_info = (prec_pages[0].get("pdf_sig_info") or pdf_sig_info) if prec_pages else pdf_sig_info
                 auth_raw = verify_surat_lamaran_auth(

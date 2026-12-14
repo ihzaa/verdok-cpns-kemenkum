@@ -531,13 +531,13 @@ def build_document_highlights(
                 r_ttl = _find_first_row(rows, _TTL_ROW_RE)
                 if r_ttl:
                     sev_d, tag_d = _id_sev("tgl_lahir")
-                    sev_p, _ = _id_sev("tempat_lahir")
+                    sev_p, tag_p = _id_sev("tempat_lahir")
                     # Prioritize tgl_lahir mismatch (WARN) over tempat_lahir INFO
                     if sev_d == "WARN":
                         sev, lbl = "WARN", "BEDA Tgl Lahir"
                     elif sev_d == "MS":
                         sev, lbl = "MS", "OK Tgl Lahir"
-                    elif sev_p == "INFO":
+                    elif tag_p == "INFO":
                         sev, lbl = "INFO", "INFO Tmp Lahir"
                     else:
                         sev, lbl = "INFO", "CEK TTL"

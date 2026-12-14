@@ -830,6 +830,84 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         hls = res.get("highlights") or []
         self.assertFalse(any(h["category"] == "akred_inline" for h in hls), hls)
 
+    def test_two_column_surat_lamaran_extracts_nama_from_visual_rows_and_highlights_ok_nama(self):
+        import pymupdf
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((55, 65), "Yth. Menteri Hukum Republik Indonesia", fontsize=11)
+        page.insert_text((55, 82), "di Jakarta", fontsize=11)
+        page.insert_text((55, 115), "Saya yang bertanda tangan di bawah ini:", fontsize=11)
+        # Write left column first, then right column so PyMuPDF raw text splits labels from values
+        page.insert_text((55, 140), "Nama", fontsize=11)
+        page.insert_text((55, 160), "NIK", fontsize=11)
+        page.insert_text((55, 180), "Tempat, tanggal lahir", fontsize=11)
+        page.insert_text((230, 140), ": REZA PUTRA PERDANA", fontsize=11)
+        page.insert_text((230, 160), ": 5205011910040001", fontsize=11)
+        page.insert_text((230, 180), ": DOMPU, 19 Oktober 2004", fontsize=11)
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        ref = {
+            "nik": "5205011910040001",
+            "nama": "REZA PUTRA PERDANA",
+            "tempat_lahir": "DOMPU",
+            "tgl_lahir": "2004-10-19",
+        }
+        res = inspector.analyze_bytes(pdf_bytes, "lamaran_2col.pdf", "surat_lamaran", "Umum", 8, ref)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["identity"]["nama"], "REZA PUTRA PERDANA")
+        self.assertEqual(res["cross_check"]["fields"]["nama"]["status"], "match")
+        nama_hl = next((h for h in (res.get("highlights") or []) if h["category"] == "nama"), None)
+        self.assertIsNotNone(nama_hl, res.get("highlights"))
+        self.assertEqual(nama_hl["severity"], "MS")
+        self.assertEqual(nama_hl["label"], "OK Nama")
+
+    def test_ttl_highlight_uses_cek_ttl_when_unreadable_and_info_tmp_lahir_only_on_place_info(self):
+        import doc_highlighter
+        import numpy as np
+
+        dummy_bgr = np.full((1000, 800, 3), 255, dtype=np.uint8)
+        pages_info = [{
+            "bgr": dummy_bgr,
+            "ocr_entries": [
+                ([[50, 200], [700, 200], [700, 230], [50, 230]], "Tempat dan Tanggal Lahir : Dompu, 19 Oktober 2004", 0.9),
+            ],
+        }]
+        # Case 1: both tgl_lahir and tempat_lahir unreadable -> CEK TTL (not INFO Tmp Lahir)
+        hls_unreadable, _, _ = doc_highlighter.build_document_highlights(
+            doc_type="transkrip_slta",
+            pages_info=pages_info,
+            page_texts=["Tempat dan Tanggal Lahir : Dompu, 19 Oktober 2004"],
+            findings=[],
+            identity={"nik": "", "nama": "", "tempat_lahir": "", "tgl_lahir": ""},
+            cross_check={"fields": {
+                "tgl_lahir": {"status": "unreadable", "doc": "", "ref": "2004-10-19"},
+                "tempat_lahir": {"status": "unreadable", "doc": "", "ref": "DOMPU"},
+            }},
+            checks={"title_ok": True, "title_label": "Daftar Nilai"},
+        )
+        ttl_hl1 = next((h for h in hls_unreadable if h["category"] == "ttl"), None)
+        self.assertIsNotNone(ttl_hl1)
+        self.assertEqual(ttl_hl1["label"], "CEK TTL")
+
+        # Case 2: tgl_lahir unreadable, tempat_lahir explicitly status == "info" -> INFO Tmp Lahir
+        hls_info, _, _ = doc_highlighter.build_document_highlights(
+            doc_type="transkrip_slta",
+            pages_info=pages_info,
+            page_texts=["Tempat dan Tanggal Lahir : Dompu, 19 Oktober 2004"],
+            findings=[],
+            identity={"nik": "", "nama": "", "tempat_lahir": "Dompu", "tgl_lahir": ""},
+            cross_check={"fields": {
+                "tgl_lahir": {"status": "unreadable", "doc": "", "ref": "2004-10-19"},
+                "tempat_lahir": {"status": "info", "doc": "Dompu", "ref": "BIMA"},
+            }},
+            checks={"title_ok": True, "title_label": "Daftar Nilai"},
+        )
+        ttl_hl2 = next((h for h in hls_info if h["category"] == "ttl"), None)
+        self.assertIsNotNone(ttl_hl2)
+        self.assertEqual(ttl_hl2["label"], "INFO Tmp Lahir")
+
 
 if __name__ == "__main__":
     unittest.main()

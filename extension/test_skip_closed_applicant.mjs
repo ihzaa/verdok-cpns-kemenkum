@@ -627,7 +627,7 @@ test("sidepanel.js skips closed applicant permanently across detail visits & ref
   ]);
   assert.equal(detailNik, "3317106207030003");
 
-  // 5. If Card 3 is also closed -> all 3 cards closed -> pauses cleanly without infinite refresh
+  // 5. If Card 3 is also closed -> all 3 cards closed -> keeps running and refreshes instead of pausing
   pendingClose = {
     nik: "3317106207030003",
     noRegister: "3038000000000003",
@@ -638,13 +638,15 @@ test("sidepanel.js skips closed applicant permanently across detail visits & ref
   h.advanceMs(400);
   await h.tick(); // commits NIK3
   h.advanceMs(200);
-  await h.tick(); // cardCount === 0, totalCardCount === 3 -> pauses cleanly!
+  await h.tick(); // cardCount === 0, totalCardCount === 3 -> clicks Refresh and stays running!
   assert.match(h.getEl("autoSltaStatus").textContent, /sudah pernah di-Close/i);
-  assert.match(h.getEl("btnToggleAutoSlta").textContent, /Mulai Auto SLTA/i);
+  assert.doesNotMatch(h.getEl("btnToggleAutoSlta").textContent, /Mulai Auto SLTA/i);
+  assert.equal(h.sentMessages.filter((m) => m.type === "CLICK_SSCASN_REFRESH_BUTTON").length, 2);
 
-  // 6. Unchecking chkSkipClosedApplicant lets Card 1 be opened again
+  // 6. Unchecking chkSkipClosedApplicant lets Card 1 be opened again while still running
   h.toggleCheckbox("chkSkipClosedApplicant", false);
-  await h.startAuto();
+  h.advanceMs(1500);
+  await h.tick();
   assert.equal(clickedNiks.at(-1), "3317106207030001");
 
   // 7. Re-checking & clicking Reset clears closedSkippedApplicants -> Card 1 can still be opened

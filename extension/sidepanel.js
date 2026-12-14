@@ -6094,8 +6094,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             closedSkippedApplicants.size > 0 &&
             allVisibleReallyClosed
           ) {
-            stopAutoSlta(
-              `${modeLabel} dijeda: semua ${totalCardCount} kartu di halaman ini sudah pernah di-Close. Pindah halaman SSCASN, Refresh manual, atau klik Reset.`
+            await refreshListAfterRoamingExhausted(
+              targetTabId,
+              `Semua ${totalCardCount} kartu di halaman ini sudah pernah di-Close`,
+              modeLabel
             );
             return;
           }

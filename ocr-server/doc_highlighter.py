@@ -179,6 +179,7 @@ _NON_SLTA_ROW_RE = re.compile(
 )
 _SKL_RAPOR_RE = re.compile(
     r"transkrip\s+(?:nilai\s+|akademik\s+)?sementara|daftar\s+nilai\s+sementara|surat\s+keterangan\s+lulus|\bskl\b|"
+    r"(?:transkrip\s+)?standar\s+kompetensi\s+utama|"
     r"ijazah\s+sementara|\brapor[t]?\b|\brapot\b|buku\s+laporan\s+pendidikan",
     re.IGNORECASE,
 )
@@ -786,8 +787,8 @@ def build_document_highlights(
     # 3. Transkrip / Daftar Nilai SLTA
     elif doc_type == "transkrip_slta":
         all_p = sorted(page_rows.keys())
-        f_non_slta = next((f for f in f_list if f.get("tms_id") == "3n" and f.get("severity") == "TMS"), None)
-        f_skl = next((f for f in f_list if f.get("tms_id") in ("3f", "3m", "3t") and f.get("severity") in ("TMS", "WARN")), None)
+        f_non_slta = next((f for f in f_list if f.get("tms_id") == "3p" and f.get("severity") == "TMS"), None)
+        f_skl = next((f for f in f_list if f.get("tms_id") in ("3f", "3o", "3v") and f.get("severity") in ("TMS", "WARN")), None)
         f_leg = next((f for f in f_list if f.get("tms_id") == "3d" and "Legalisir" in (f.get("title") or "")), None)
         f_bw = next((f for f in f_list if f.get("tms_id") == "3d" and "Hitam-Putih" in (f.get("title") or "")), None)
 
@@ -801,13 +802,13 @@ def build_document_highlights(
                 banner_box,
                 "TMS",
                 "page_banner",
-                f"BUKAN SLTA: {non_slta_lvl} (TMS 3n)",
+                f"BUKAN SLTA: {non_slta_lvl} (TMS 3p)",
                 f_non_slta["title"],
                 exempt_cap=True,
             )
-        f_3s = next((f for f in f_list if f.get("tms_id") == "3s" and f.get("severity") in ("TMS", "WARN")), None)
-        if f_3s:
-            _add(0, [0.05, 0.93, 0.95, 0.98], f_3s["severity"], "page_banner", "CEK PENYETARAAN SLN (3s)", f_3s["title"])
+        f_3u = next((f for f in f_list if f.get("tms_id") == "3u" and f.get("severity") in ("TMS", "WARN")), None)
+        if f_3u:
+            _add(0, [0.05, 0.93, 0.95, 0.98], f_3u["severity"], "page_banner", "CEK PENYETARAAN SLN (3u)", f_3u["title"])
 
         found_title = bool(f_non_slta)
         found_non_slta_row = False
@@ -825,16 +826,16 @@ def build_document_highlights(
                         r_lvl["bbox_norm"],
                         "TMS",
                         "jenjang",
-                        f"BUKAN SLTA: {non_slta_lvl} (3n)",
+                        f"BUKAN SLTA: {non_slta_lvl} (3p)",
                         r_lvl["text"],
                         exempt_cap=True,
                     )
                     found_non_slta_row = True
             if f_skl:
-                is_skhu_3m = f_skl.get("tms_id") == "3m"
-                r_bad = _find_first_row(rows, _SLTA_SKHU_ROW_RE) if is_skhu_3m else None
+                is_skhu_3o = f_skl.get("tms_id") == "3o"
+                r_bad = _find_first_row(rows, _SLTA_SKHU_ROW_RE) if is_skhu_3o else None
                 if r_bad:
-                    bad_lbl = "BUKAN TRANSKRIP/DN (3m)"
+                    bad_lbl = "BUKAN TRANSKRIP/DN (3o)"
                 else:
                     r_bad = _find_first_row(rows, _SKL_RAPOR_RE)
                     bad_lbl = f"TMS {f_skl['tms_id'].upper()}"
@@ -862,9 +863,9 @@ def build_document_highlights(
                 stamp_added = True
                 break
         if not stamp_added and not chk.get("bottom_stamp"):
-            f_3g = next((f for f in f_list if f.get("tms_id") == "3g"), None)
-            if f_3g:
-                _add(0, [0.45, 0.84, 0.95, 0.94], "WARN", "cap_stempel", "CEK Stempel (3g)", f_3g["title"])
+            f_3i = next((f for f in f_list if f.get("tms_id") == "3i"), None)
+            if f_3i:
+                _add(0, [0.45, 0.84, 0.95, 0.94], "WARN", "cap_stempel", "CEK Stempel (3i)", f_3i["title"])
 
     # 4. Transkrip Nilai PT + Akreditasi (S-1 / D-IV / D-III / S-2)
     elif doc_type == "transkrip":
@@ -876,10 +877,11 @@ def build_document_highlights(
             tr_pages = [p for p in (raw_tr_pages if raw_tr_pages else [0]) if p in page_rows] or [0]
         ak_pages = [p for p in (chk.get("akreditasi_pages") or []) if p in page_rows]
 
-        f_2m = next((f for f in f_list if f.get("tms_id") == "2m" and f.get("severity") == "TMS"), None)
-        if f_2m:
+        f_2o = next((f for f in f_list if f.get("tms_id") in ("2o", "2m") and f.get("severity") == "TMS"), None)
+        if f_2o:
             banner_page = ak_pages[0] if ak_pages else 0
-            _add(banner_page, [0.05, 0.015, 0.95, 0.06], "TMS", "page_banner", "NO TRANSKRIP (2m)", f_2m["title"])
+            tid_2o = f_2o.get("tms_id") or "2o"
+            _add(banner_page, [0.05, 0.015, 0.95, 0.06], "TMS", "page_banner", f"NO TRANSKRIP ({tid_2o})", f_2o["title"])
 
         if tr_pages:
             f_bw = next((f for f in f_list if f.get("tms_id") == "3d" and "Hitam-Putih" in (f.get("title") or "")), None)
@@ -919,7 +921,7 @@ def build_document_highlights(
                         chk.get("akred_inline_text") or "Keterangan akreditasi pada transkrip",
                     )
 
-        f_skl = next((f for f in f_list if f.get("tms_id") == "3f"), None)
+        f_skl = next((f for f in f_list if f.get("tms_id") in ("3f", "3g")), None)
         f_leg = next((f for f in f_list if f.get("tms_id") == "3d" and "Legalisir" in (f.get("title") or "")), None)
 
         done_title = done_prodi = done_ipk = done_grad = done_cum = False
@@ -928,7 +930,8 @@ def build_document_highlights(
             if f_skl:
                 r_skl = _find_first_row(rows, _SKL_RAPOR_RE)
                 if r_skl:
-                    _add(p_idx, r_skl["bbox_norm"], f_skl["severity"], "skl_rapor", "SKL/SEMENTARA (3f)", r_skl["text"])
+                    skl_lbl = "STANDAR KOMPETENSI (3g)" if f_skl.get("tms_id") == "3g" else "SKL/SEMENTARA (3f)"
+                    _add(p_idx, r_skl["bbox_norm"], f_skl["severity"], "skl_rapor", skl_lbl, r_skl["text"])
                     done_title = True
             if not done_title:
                 r_tit = _find_first_row(rows, _JUDUL_TRANSKRIP_RE)
@@ -945,7 +948,7 @@ def build_document_highlights(
                 if r_pr:
                     pm = chk.get("prodi_matches_ref")
                     if pm is False:
-                        _add(p_idx, r_pr["bbox_norm"], "WARN", "prodi", "BEDA Prodi (3l)", r_pr["text"])
+                        _add(p_idx, r_pr["bbox_norm"], "WARN", "prodi", "BEDA Prodi (3m)", r_pr["text"])
                     elif pm is True:
                         _add(p_idx, r_pr["bbox_norm"], "MS", "prodi", "OK Prodi", r_pr["text"])
                     else:
@@ -998,9 +1001,9 @@ def build_document_highlights(
                         auth_marked = True
                         break
             if not auth_marked and not chk.get("bottom_stamp") and not chk.get("transkrip_tte") and not chk.get("cap_basah_exempt_pt"):
-                f_3g = next((f for f in f_list if f.get("tms_id") == "3g"), None)
-                if f_3g:
-                    _add(tr_pages[-1], [0.45, 0.84, 0.95, 0.94], "WARN", "cap_stempel", "CEK Stempel/TTE (3g)", f_3g["title"])
+                f_3i = next((f for f in f_list if f.get("tms_id") == "3i"), None)
+                if f_3i:
+                    _add(tr_pages[-1], [0.45, 0.84, 0.95, 0.94], "WARN", "cap_stempel", "CEK Stempel/TTE (3i)", f_3i["title"])
 
         # Accreditation pages highlights
         v_status = chk.get("akred_validity") or ""
@@ -1122,9 +1125,9 @@ def build_document_highlights(
 
     # 7. OAP
     elif doc_type == "oap":
-        f_8d = next((f for f in f_list if f.get("tms_id") == "8d"), None)
+        f_8f = next((f for f in f_list if f.get("tms_id") == "8f"), None)
         f_8b = next((f for f in f_list if f.get("tms_id") == "8b"), None)
-        f_8e = next((f for f in f_list if f.get("tms_id") == "8e"), None)
+        f_8g = next((f for f in f_list if f.get("tms_id") == "8g"), None)
         for p_idx, rows in page_rows.items():
             r_pej = _find_first_row(rows, _OAP_PEJABAT_ROW_RE)
             if r_pej:
@@ -1134,10 +1137,10 @@ def build_document_highlights(
                 _add(p_idx, r_lin["bbox_norm"], "WARN" if f_8b else "MS", "oap_lineage", "OK Keturunan Papua" if not f_8b else "CEK Keturunan (8b)", r_lin["text"])
             r_akt = _find_first_row(rows, _OAP_AKTA_ROW_RE)
             if r_akt:
-                _add(p_idx, r_akt["bbox_norm"], f_8d["severity"] if f_8d else "MS", "oap_akta", "CEK Akta (8d)" if f_8d else "OK Disdukcapil", r_akt["text"])
+                _add(p_idx, r_akt["bbox_norm"], f_8f["severity"] if f_8f else "MS", "oap_akta", "CEK Akta (8f)" if f_8f else "OK Disdukcapil", r_akt["text"])
             r_par = _find_first_row(rows, _OAP_PARENT_ROW_RE)
             if r_par:
-                _add(p_idx, r_par["bbox_norm"], "WARN" if f_8e else "MS", "oap_parent", "BEDA Ortu (8e)" if f_8e else "OK Nama Ortu", r_par["text"])
+                _add(p_idx, r_par["bbox_norm"], "WARN" if f_8g else "MS", "oap_parent", "BEDA Ortu (8g)" if f_8g else "OK Nama Ortu", r_par["text"])
         _highlight_identity_on_pages(sorted(page_rows.keys()), include_nik=False)
 
     alert_pages = sorted({h["page"] + 1 for h in highlights if h["severity"] in ("TMS", "WARN")})

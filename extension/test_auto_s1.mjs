@@ -584,7 +584,7 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
       ...cleanTranskrip,
       ipk_found: 2.5,
       checks: { ...cleanTranskrip.checks, ipk_found: 2.5 },
-      findings: [{ severity: "TMS", title: "IPK Transkrip TMS: 2.50 (< 2,75)", tms_id: "3j" }],
+      findings: [{ severity: "TMS", title: "IPK Transkrip TMS: 2.50 (< 2,75)", tms_id: "3k" }],
     },
     ocrLamaranResp: cleanLamaran,
   });
@@ -618,7 +618,7 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
       },
       findings: [
         { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-        { severity: "WARN", title: 'Beda Prodi: Transkrip "Ilmu Hukum" vs SSCASN "S-1 HUKUM"', tms_id: "3l" },
+        { severity: "WARN", title: 'Beda Prodi: Transkrip "Ilmu Hukum" vs SSCASN "S-1 HUKUM"', tms_id: "3m" },
       ],
     },
     ocrLamaranResp: cleanLamaran,
@@ -687,7 +687,7 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
       identity: { nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" },
       cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
       checks: { title_ok: false, skhu_detected: true, skhu_label: "SKHUN", bottom_stamp: true, legalisir_detected: false },
-      findings: [{ severity: "TMS", title: "Terdeteksi 'SKHUN' — Bukan Transkrip / Daftar Nilai (TMS 3m)", tms_id: "3m" }],
+      findings: [{ severity: "TMS", title: "Terdeteksi 'SKHUN' — Bukan Transkrip / Daftar Nilai (TMS 3o)", tms_id: "3o" }],
     },
     ocrLamaranResp: cleanLamaran,
   });
@@ -695,7 +695,7 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
   await c5Skhu.getEl("btnQuickSlta").listeners.click[0]();
   assert.equal(c5Skhu.sentMessages.some((m) => m.type === "SET_DOC_VALID"), false, "SKHUN must NEVER auto-toggle Valid");
   const skhuTmsMsg = c5Skhu.sentMessages.find((m) => m.type === "SELECT_DOC_TMS_REASON" && m.docKind === "transkrip");
-  assert.ok(skhuTmsMsg, "SKHUN must auto-select TMS reason 3m");
+  assert.ok(skhuTmsMsg, "SKHUN must auto-select TMS reason 3o");
   assert.equal(skhuTmsMsg.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
   // Case 6: Pemeriksa Paten where SSCASN says 'S-1 TEKNOLOGI PERTANIAN' and Transkrip + Akred Prodi say 'Teknologi Hasil Pertanian'
@@ -723,7 +723,7 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
       },
       findings: [
         { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-        { severity: "WARN", title: 'Beda Prodi: Transkrip "Teknologi Hasil Pertanian" vs SSCASN "S-1 TEKNOLOGI PERTANIAN"', tms_id: "3l" },
+        { severity: "WARN", title: 'Beda Prodi: Transkrip "Teknologi Hasil Pertanian" vs SSCASN "S-1 TEKNOLOGI PERTANIAN"', tms_id: "3m" },
         { severity: "WARN", title: 'Prodi pada Akreditasi Berbeda: "Teknologi Hasil Pertanian" vs SSCASN "S-1 TEKNOLOGI PERTANIAN"', tms_id: "4a" },
       ],
     },
@@ -737,17 +737,17 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
     "Pemeriksa Paten Col C (S-1 Teknologi Pertanian) <-> Col D (Teknologi Hasil Pertanian) must reconcile & allow Auto-Valid"
   );
 
-  // Case 7: Analis Hukum where SSCASN says 'S-1 HUKUM' and Transkrip OCR says 'Hukum Ekonomi Syariah' (Col F DISEPAKATI TMS)
+  // Case 7: Analis KI where SSCASN says 'S-1 HUKUM' and Transkrip OCR says 'Hukum Ekonomi Syariah' (Col F DISEPAKATI TMS 3n PermenPANRB 19/2026)
   // -> blocks Auto-Valid, does NOT falsely auto-select TMS dropdown from OCR alone (guards against Konsentrasi/Peminatan)
   const c7 = buildSidepanelE2E({
     pageData: {
       ...basePageData,
-      jabatan: "Analis Hukum Ahli Pertama",
+      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
       prodi: "S-1 Hukum",
     },
     excelRec: {
       ...baseExcelRec,
-      jabatan: "Analis Hukum Ahli Pertama",
+      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
       pendidikan: "S-1 HUKUM",
     },
     ocrTranskripResp: {
@@ -759,7 +759,7 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
       },
       findings: [
         { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-        { severity: "WARN", title: 'Beda Prodi: Transkrip "Hukum Ekonomi Syariah" vs SSCASN "S-1 HUKUM"', tms_id: "3l" },
+        { severity: "WARN", title: 'Beda Prodi: Transkrip "Hukum Ekonomi Syariah" vs SSCASN "S-1 HUKUM"', tms_id: "3m" },
       ],
     },
     ocrLamaranResp: cleanLamaran,

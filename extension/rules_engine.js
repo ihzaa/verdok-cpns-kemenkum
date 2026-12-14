@@ -166,17 +166,15 @@ window.VerdokRulesEngine = (function () {
     });
     const noParen = body.replace(/\s*\([^()]*\)/g, "").trim();
     addUnique(rawForms, noParen);
-    if (mode === "tms" || mode === "dibahas") {
-      for (const pc of parenContents) {
-        const pcClean = pc.trim().replace(/^[ ,;.]+|[ ,;.]+$/g, "");
-        if (
-          pcClean.length >= 5 &&
-          !pcClean.includes(".") &&
-          !NON_ALT_PAREN_RE.test(pcClean) &&
-          !/\b(?:cek|gelar|kembali)\b/i.test(pcClean)
-        ) {
-          addUnique(rawForms, pcClean);
-        }
+    for (const pc of parenContents) {
+      const pcClean = pc.trim().replace(/^[ ,;.]+|[ ,;.]+$/g, "");
+      if (
+        pcClean.length >= 5 &&
+        !pcClean.includes(".") &&
+        !NON_ALT_PAREN_RE.test(pcClean) &&
+        !/\b(?:cek|gelar|kembali)\b/i.test(pcClean)
+      ) {
+        addUnique(rawForms, pcClean);
       }
     }
 
@@ -216,9 +214,16 @@ window.VerdokRulesEngine = (function () {
       }
     }
 
-    // 5. TMS-specific Excel quirks (comma-appended school name, missing slash before Siyasah in R34/R41,
-    //    campus note "- di ...", and known typos Bussiness->Business / Konversi->Konvensi)
+    // 5. Excel quirks: missing slash before Siyasah in HTN entries (both MS & TMS),
+    //    plus TMS-specific comma-appended school names, campus notes "- di ...", and typos Bussiness/Konversi.
     const expanded4 = [...expanded3];
+    for (const f of expanded3) {
+      const mHtn = f.match(/^(Hukum Tata Negara)\s+(Siyasah\b.*)$/i);
+      if (mHtn) {
+        addUnique(expanded4, mHtn[1]);
+        addUnique(expanded4, mHtn[2]);
+      }
+    }
     if (mode === "tms") {
       for (const f of expanded3) {
         if (f.includes(",")) {
@@ -226,11 +231,6 @@ window.VerdokRulesEngine = (function () {
           if (head.split(/\s+/).filter(Boolean).length >= 2) {
             addUnique(expanded4, head);
           }
-        }
-        const mHtn = f.match(/^(Hukum Tata Negara)\s+(Siyasah\b.*)$/i);
-        if (mHtn) {
-          addUnique(expanded4, mHtn[1]);
-          addUnique(expanded4, mHtn[2]);
         }
         if (/\s+-\s+di\b/i.test(f)) {
           addUnique(expanded4, f.replace(/\s+-\s+di\b.*$/i, "").trim());
@@ -371,6 +371,18 @@ window.VerdokRulesEngine = (function () {
     return { ok: true, reason: "Memenuhi kriteria pelamar S-1 Formasi Umum." };
   }
 
+  function isPermenpan19HukumTms(jabatanName, prodiLabel) {
+    const jNorm = normalizeJabatanName(jabatanName);
+    const isKiOrMerek =
+      jNorm.includes("analis kekayaan intelektual") ||
+      jNorm.includes("pemeriksa merek");
+    if (!isKiOrMerek) return false;
+    const pNorm = stripJenjangPrefix(normalizeProdi(prodiLabel));
+    return /\b(?:hukum|ahwal\s+syakhshiyah|jinayah|muamalah|siyasah|ilmu\s+falak|perbandingan\s+mah?zab|perbandingan\s+mazhab)\b/i.test(
+      pNorm
+    );
+  }
+
   function checkProdi(jabatanName, prodiInput, jenjang, rules) {
     if (!jabatanName) {
       return {
@@ -463,18 +475,23 @@ window.VerdokRulesEngine = (function () {
       );
     });
     if (tmsHit) {
+      const usePermenpan19 =
+        isPermenpan19HukumTms(jab.jabatan, tmsHit) ||
+        isPermenpan19HukumTms(jab.jabatan, prodiInput);
       return {
         severity: "TMS",
         title: `Prodi Disepakati TMS (Kompulir Kualdik: "${tmsHit}")`,
-        detail: `"${prodiInput}" tercatat sebagai Kualifikasi Pendidikan Disepakati TMS pada sheet KOMPULIR KUALDIK untuk ${jab.jabatan}.`,
-        tms_id: "3l",
+        detail: usePermenpan19
+          ? `"${prodiInput}" tercatat sebagai Kualifikasi Pendidikan Disepakati TMS pada ${jab.jabatan} — tidak sesuai PermenPANRB Nomor 19 Tahun 2026 tentang Jabatan Fungsional di Bidang Hukum (TMS 3n).`
+          : `"${prodiInput}" tercatat sebagai Kualifikasi Pendidikan Disepakati TMS pada sheet KOMPULIR KUALDIK untuk ${jab.jabatan}.`,
+        tms_id: usePermenpan19 ? "3n" : "3m",
         kompulir_status: "tms",
       };
     }
 
     // 3. Match in KOMPULIR KUALDIK ("Kualifikasi Pendidikan yang Akan Dibahas")
-    //    Checked BEFORE bare-name jenjang mismatch (3n) so explicit Col E entries like
-    //    Pemeriksa Paten 'D-IV Teknik Tekstil' stay WARN PERLU KOMPULIR instead of premature TMS 3n.
+    //    Checked BEFORE bare-name jenjang mismatch (3p) so explicit Col E entries like
+    //    Pemeriksa Paten 'D-IV Teknik Tekstil' stay WARN PERLU KOMPULIR instead of premature TMS 3p.
     const GENERIC_PRODI_TOKENS = new Set(["ilmu", "teknik", "pendidikan", "studi"]);
     const dibahasPool = [
       ...(Array.isArray(jab.prodi_dibahas) ? jab.prodi_dibahas : []),
@@ -506,12 +523,12 @@ window.VerdokRulesEngine = (function () {
         severity: "WARN",
         title: `PERLU KOMPULIR — Masuk Daftar Dibahas ("${dibahasHit}")`,
         detail: "Prodi ini tercatat di sheet KOMPULIR KUALDIK (akan dibahas tim). Cek kesepakatan terbaru di spreadsheet https://bit.ly/3VYmJm6 sebelum menetapkan MS/TMS!",
-        tms_id: "3l",
+        tms_id: "3m",
         kompulir_status: "dibahas",
       };
     }
 
-    // 4. Bare-name match in prodi_ms with wrong jenjang (e.g. D-IV Hukum on S-1-only Analis Hukum -> TMS 3n)
+    // 4. Bare-name match in prodi_ms with wrong jenjang (e.g. D-IV Hukum on S-1-only Analis Hukum -> TMS 3p)
     const msHit = jab.prodi_ms.find((p) => {
       const npBare = stripJenjangPrefix(normalizeProdi(p));
       if (npBare === normBare) return true;
@@ -524,7 +541,7 @@ window.VerdokRulesEngine = (function () {
           severity: "TMS",
           title: `Jenjang Tidak Sesuai (${effJenjang} vs syarat ${reqJenjang})`,
           detail: `Prodi cocok (${msHit}), tetapi jenjang pendidikan berbeda.`,
-          tms_id: "3n",
+          tms_id: "3p",
         };
       }
       return {
@@ -535,11 +552,14 @@ window.VerdokRulesEngine = (function () {
       };
     }
 
+    const usePermenpan19Fallback = isPermenpan19HukumTms(jab.jabatan, prodiInput);
     return {
       severity: "TMS",
       title: `Prodi Tidak Cocok dengan Persyaratan Jabatan`,
-      detail: `"${prodiInput}" tidak ada dalam daftar prodi MS untuk ${jab.jabatan}. Jika serumpun/ragu, kompulir dulu ke sheet Kompulir Kualdik!`,
-      tms_id: "3l",
+      detail: usePermenpan19Fallback
+        ? `"${prodiInput}" tidak sesuai kualifikasi pendidikan ${jab.jabatan} berdasarkan PermenPANRB Nomor 19 Tahun 2026 tentang Jabatan Fungsional di Bidang Hukum (TMS 3n).`
+        : `"${prodiInput}" tidak ada dalam daftar prodi MS untuk ${jab.jabatan}. Jika serumpun/ragu, kompulir dulu ke sheet Kompulir Kualdik!`,
+      tms_id: usePermenpan19Fallback ? "3n" : "3m",
     };
   }
 
@@ -569,7 +589,7 @@ window.VerdokRulesEngine = (function () {
         severity: "TMS",
         title: `IPK TMS (${val.toFixed(2)} < 2,75)`,
         detail: "IPK pelamar kurang dari batas minimal 2,75 (skala 4,00).",
-        tms_id: "3j",
+        tms_id: "3k",
       };
     }
     return {
@@ -640,7 +660,7 @@ window.VerdokRulesEngine = (function () {
     if (checks.non_slta_level) {
       return {
         allow: false,
-        reason: `Dokumen bukan jenjang SLTA — terdeteksi ${checks.non_slta_level} (TMS 3n).`,
+        reason: `Dokumen bukan jenjang SLTA — terdeteksi ${checks.non_slta_level} (TMS 3p).`,
       };
     }
     if (checks.legalisir_detected) {
@@ -655,7 +675,7 @@ window.VerdokRulesEngine = (function () {
     if (checks.skhu_detected) {
       return {
         allow: false,
-        reason: `Dokumen ${checks.skhu_label || "SKHU/SKHUN"} tidak memenuhi syarat SLTA (wajib Transkrip / Daftar Nilai — TMS 3m).`,
+        reason: `Dokumen ${checks.skhu_label || "SKHU/SKHUN"} tidak memenuhi syarat SLTA (wajib Transkrip / Daftar Nilai — TMS 3o).`,
       };
     }
     if (!checks.title_ok) {
@@ -776,7 +796,10 @@ window.VerdokRulesEngine = (function () {
 
     const checks = transkripData.checks || {};
     if (checks.transkrip_missing) {
-      return { allow: false, reason: "Transkrip Nilai tidak terlampir — hanya bukti Akreditasi (TMS 2m)." };
+      return { allow: false, reason: "Transkrip Nilai tidak terlampir — hanya bukti Akreditasi (TMS 2o)." };
+    }
+    if (checks.standar_kompetensi_utama) {
+      return { allow: false, reason: "Dokumen merupakan Transkrip Standar Kompetensi Utama (TMS 3g)." };
     }
     if (checks.transkrip_color === false) {
       return { allow: false, reason: "Halaman Transkrip terdeteksi hitam-putih/fotokopi (TMS 3d)." };
@@ -796,7 +819,7 @@ window.VerdokRulesEngine = (function () {
     if (checks.non_s1_jenjang_found) {
       return {
         allow: false,
-        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3n).`,
+        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3p).`,
       };
     }
     if (!checks.title_ok) {
@@ -811,7 +834,7 @@ window.VerdokRulesEngine = (function () {
       return { allow: false, reason: "IPK pada Transkrip belum terbaca atau kurang dari 2,75." };
     }
     if (checks.ipk_matches_ref === false) {
-      return { allow: false, reason: "Angka IPK di Transkrip berbeda dengan inputan SSCASN (cek 3k)." };
+      return { allow: false, reason: "Angka IPK di Transkrip berbeda dengan inputan SSCASN (cek 3l)." };
     }
     if (checks.prodi_matches_ref === false) {
       return { allow: false, reason: "Program Studi di Transkrip berbeda dengan inputan SSCASN (cek visual)." };
@@ -1029,45 +1052,51 @@ window.VerdokRulesEngine = (function () {
   }
 
   const TRANSKRIP_TMS_OPTION_MAP = {
+    "2o": "Transkrip Nilai tidak terlampir/terunggah",
+    "2m": "Transkrip Nilai tidak terlampir/terunggah",
     "3f": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3m": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3t": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3u": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3d": "Dokumen tidak asli atau fotocopian",
-    "3j": "IPK/Nilai tidak memenuhi syarat minimum instansi",
-    "3l": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
-    "3n": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
-    "5a": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3o": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3p": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3q": "Transkrip Nilai tidak memenuhi persyaratan",
-    "3e": "Transkrip tidak dibubuhi TTD/TTE pejabat yang berwenang",
     "3g": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3o": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3v": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3w": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3d": "Dokumen tidak asli atau fotocopian",
+    "3k": "IPK/Nilai tidak memenuhi syarat minimum instansi",
+    "3m": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
+    "3n": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
+    "3p": "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan",
+    "5a": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3q": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3r": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3s": "Transkrip Nilai tidak memenuhi persyaratan",
+    "3e": "Transkrip tidak dibubuhi TTD/TTE pejabat yang berwenang",
+    "3i": "Transkrip Nilai tidak memenuhi persyaratan",
     "4a": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak terlampir",
     "4b": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
     "4c": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
     "4d": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
     "4f": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
     "5c": "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak sesuai persyaratan",
-    "2m": "Transkrip Nilai tidak terlampir/terunggah",
   };
 
   const TRANSKRIP_TMS_PRIORITY = [
+    "2o",
     "2m",
     "3f",
-    "3m",
-    "3t",
-    "3u",
-    "3n",
-    "3d",
-    "3j",
-    "3l",
-    "5a",
-    "3o",
-    "3p",
-    "3q",
-    "3e",
     "3g",
+    "3o",
+    "3v",
+    "3w",
+    "3p",
+    "3d",
+    "3k",
+    "3m",
+    "3n",
+    "5a",
+    "3q",
+    "3r",
+    "3s",
+    "3e",
+    "3i",
     "4a",
     "4b",
     "4c",
@@ -1078,23 +1107,26 @@ window.VerdokRulesEngine = (function () {
 
   // Priority used on B&W/white-paper documents confirmed to have NO grayscale stamp & NO legalisir
   // (e.g. unstamped SMA Daftar Nilai where missing the only colored stamp makes color_ratio=0%):
-  // promotes 3g ("Transkrip Nilai tidak memenuhi persyaratan") ahead of 3d ("Dokumen tidak asli atau fotocopian")
-  // while keeping structural/eligibility TMS (2m/3f/3m/3t/3u/3j/3l/3n/5a/3o/3p/3q/3e) above 3g.
+  // promotes 3i ("Transkrip Nilai tidak memenuhi persyaratan") ahead of 3d ("Dokumen tidak asli atau fotocopian")
+  // while keeping structural/eligibility TMS (2o/2m/3f/3g/3o/3v/3w/3k/3m/3n/3p/5a/3q/3r/3s/3e) above 3i.
   const TRANSKRIP_TMS_PRIORITY_UNSTAMPED = [
+    "2o",
     "2m",
     "3f",
-    "3m",
-    "3t",
-    "3u",
-    "3j",
-    "3l",
-    "3n",
-    "5a",
-    "3o",
-    "3p",
-    "3q",
-    "3e",
     "3g",
+    "3o",
+    "3v",
+    "3w",
+    "3k",
+    "3m",
+    "3n",
+    "3p",
+    "5a",
+    "3q",
+    "3r",
+    "3s",
+    "3e",
+    "3i",
     "3d",
     "4a",
     "4b",
@@ -1162,7 +1194,7 @@ window.VerdokRulesEngine = (function () {
             String(f?.tms_id || "").trim().toLowerCase() === "3d" &&
             /legalisir/i.test(String(f?.title || ""))
         );
-      const allowMissingStamp3g =
+      const allowMissingStamp3i =
         !checks.bottom_stamp &&
         !checks.transkrip_tte &&
         !checks.cap_basah_exempt_pt &&
@@ -1174,14 +1206,14 @@ window.VerdokRulesEngine = (function () {
         if (!f) continue;
         const id = String(f.tms_id || "").trim().toLowerCase();
         const sev = String(f.severity || "").toUpperCase();
-        if (allowMissingStamp3g && id === "3g" && sev === "WARN") {
+        if (allowMissingStamp3i && id === "3i" && sev === "WARN") {
           candidates.push({ ...f, severity: "TMS" });
         } else {
           candidates.push(f);
         }
       }
 
-      if (allowMissingStamp3g && checks.grayscale_bottom_stamp === false) {
+      if (allowMissingStamp3i && checks.grayscale_bottom_stamp === false) {
         preferMissingStampOverBw = true;
       }
     }
@@ -1230,7 +1262,7 @@ window.VerdokRulesEngine = (function () {
       const sev = String(u.severity || "").toUpperCase();
       if (sev === "TMS") {
         hits.push({
-          tmsId: String(u.tms_id || "3q").trim().toLowerCase(),
+          tmsId: String(u.tms_id || "3s").trim().toLowerCase(),
           reason: u.title || "Usia S-1 TMS",
         });
       } else if (
@@ -1238,20 +1270,20 @@ window.VerdokRulesEngine = (function () {
         /melampaui\s+batas\s+usia/i.test(`${u.title || ""} ${u.detail || ""}`)
       ) {
         hits.push({
-          tmsId: "3q",
+          tmsId: "3s",
           reason: u.title || "Konflik Tgl Lahir melampaui batas usia S-1 (TMS)",
         });
       }
     }
     if (ipkCheck && String(ipkCheck.severity || "").toUpperCase() === "TMS") {
       hits.push({
-        tmsId: String(ipkCheck.tms_id || "3j").trim().toLowerCase(),
+        tmsId: String(ipkCheck.tms_id || "3k").trim().toLowerCase(),
         reason: ipkCheck.title || "IPK S-1 TMS (< 2,75)",
       });
     }
     if (prodiCheck && String(prodiCheck.severity || "").toUpperCase() === "TMS") {
       hits.push({
-        tmsId: String(prodiCheck.tms_id || "3l").trim().toLowerCase(),
+        tmsId: String(prodiCheck.tms_id || "3m").trim().toLowerCase(),
         reason: prodiCheck.title || "Prodi tidak sesuai jabatan",
       });
     }
@@ -1387,7 +1419,7 @@ window.VerdokRulesEngine = (function () {
     if (checks.non_s1_jenjang_found) {
       return {
         ok: false,
-        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3n).`,
+        reason: `Terdeteksi penanda jenjang non-S-1 (${checks.non_s1_jenjang_found}) pada Transkrip (TMS 3p).`,
       };
     }
 

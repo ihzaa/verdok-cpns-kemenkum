@@ -238,7 +238,7 @@ test("Floating inspector renders TMS -> WARN -> OK with OK collapsed by default 
     formasi: "Umum",
     mode: "replace",
     biodataFindings: [
-      { severity: "TMS", title: "USIA TMS SLTA", detail: "Usia > 28 thn", tms_id: "3o" },
+      { severity: "TMS", title: "USIA TMS SLTA", detail: "Usia > 28 thn", tms_id: "3q" },
     ],
     docs: {
       transkrip: {
@@ -288,21 +288,21 @@ test("TMS finding Copy & Append buttons resolve template text and append with ne
     formasi: "Umum",
     mode: "replace",
     biodataFindings: [
-      { severity: "TMS", title: "USIA TMS SLTA", detail: "Usia > 28 thn", tms_id: "3o" },
+      { severity: "TMS", title: "USIA TMS SLTA", detail: "Usia > 28 thn", tms_id: "3q" },
     ],
     docs: {
       transkrip: {
         docType: "transkrip_slta",
         findings: [
-          { severity: "TMS", title: "Mengunggah SKHU/SKHUN", detail: "Bukan Daftar Nilai", tms_id: "3m" },
+          { severity: "TMS", title: "Mengunggah SKHU/SKHUN", detail: "Bukan Daftar Nilai", tms_id: "3o" },
         ],
       },
     },
     tmsTemplates: RULES.tms_templates,
   });
 
+  const tpl3q = RULES.tms_templates.find((t) => t.id === "3q").alasan;
   const tpl3o = RULES.tms_templates.find((t) => t.id === "3o").alasan;
-  const tpl3m = RULES.tms_templates.find((t) => t.id === "3m").alasan;
 
   const card = h.document.getElementById("verdok-pdf-inspector");
   const copyBtns = card.querySelectorAll('[data-verdok-fi-tms-action="copy"]');
@@ -312,13 +312,13 @@ test("TMS finding Copy & Append buttons resolve template text and append with ne
 
   copyBtns[0].click();
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(h.getCopiedText(), tpl3o);
+  assert.equal(h.getCopiedText(), tpl3q);
 
   appendBtns[0].click();
-  assert.equal(h.textarea.value, tpl3o);
+  assert.equal(h.textarea.value, tpl3q);
 
   appendBtns[1].click();
-  assert.equal(h.textarea.value, `${tpl3o}\n${tpl3m}`);
+  assert.equal(h.textarea.value, `${tpl3q}\n${tpl3o}`);
 });
 
 test("Template TMS tab filters contextually by active PDF doc, searches, and appends with newline", async () => {
@@ -341,8 +341,9 @@ test("Template TMS tab filters contextually by active PDF doc, searches, and app
   card.querySelector('[data-verdok-fi-tab="template"]').click();
   const trCards = h.document.getElementById("verdok-pdf-inspector").querySelectorAll("[data-verdok-fi-tpl-id]");
   assert.ok(trCards.length > 0);
+  const groupById = new Map(RULES.tms_templates.map((t) => [t.id, String(t.group)]));
   assert.ok(
-    trCards.every((el) => el.getAttribute("data-verdok-fi-tpl-id").startsWith("3")),
+    trCards.every((el) => groupById.get(el.getAttribute("data-verdok-fi-tpl-id")) === "3"),
     "Transkrip SLTA should only show group 3 templates"
   );
 

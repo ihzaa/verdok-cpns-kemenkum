@@ -20,7 +20,7 @@ const engine = loadRulesEngine();
 
 // --- 1. Rules Engine: Transkrip Auto-TMS Reason ---
 
-test("evaluateTranskripAutoTmsReason maps SKL (3f), SKHUN (3m), Rapor (3t), and non-Indonesian SLTA (3u) to 'Transkrip Nilai tidak memenuhi persyaratan'", () => {
+test("evaluateTranskripAutoTmsReason maps SKL (3f), Standar Kompetensi Utama (3g), SKHUN (3o), Rapor (3v), and non-Indonesian SLTA (3w) to 'Transkrip Nilai tidak memenuhi persyaratan'", () => {
   const skl = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
@@ -35,26 +35,37 @@ test("evaluateTranskripAutoTmsReason maps SKL (3f), SKHUN (3m), Rapor (3t), and 
   assert.equal(skl.tmsId, "3f");
   assert.equal(skl.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
+  const sku = engine.evaluateTranskripAutoTmsReason({
+    transkripData: {
+      ok: true,
+      corrupt: false,
+      findings: [{ severity: "TMS", title: "Terdeteksi 'Transkrip Standar Kompetensi Utama' (TMS 3g)", tms_id: "3g" }],
+    },
+  });
+  assert.equal(sku.select, true);
+  assert.equal(sku.tmsId, "3g");
+  assert.equal(sku.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
+
   const rapor = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
       corrupt: false,
-      findings: [{ severity: "TMS", title: "Terdeteksi Rapor", tms_id: "3t" }],
+      findings: [{ severity: "TMS", title: "Terdeteksi Rapor", tms_id: "3v" }],
     },
   });
   assert.equal(rapor.select, true);
-  assert.equal(rapor.tmsId, "3t");
+  assert.equal(rapor.tmsId, "3v");
   assert.equal(rapor.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
   const foreignLang = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
       corrupt: false,
-      findings: [{ severity: "TMS", title: "Daftar Nilai SLTA bukan Bahasa Indonesia", tms_id: "3u" }],
+      findings: [{ severity: "TMS", title: "Daftar Nilai SLTA bukan Bahasa Indonesia", tms_id: "3w" }],
     },
   });
   assert.equal(foreignLang.select, true);
-  assert.equal(foreignLang.tmsId, "3u");
+  assert.equal(foreignLang.tmsId, "3w");
   assert.equal(foreignLang.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
   const skhu = engine.evaluateTranskripAutoTmsReason({
@@ -64,13 +75,13 @@ test("evaluateTranskripAutoTmsReason maps SKL (3f), SKHUN (3m), Rapor (3t), and 
       checks: { title_ok: false, skhu_detected: true, skhu_label: "SKHUN", bottom_stamp: false, grayscale_bottom_stamp: true },
       findings: [
         { severity: "TMS", title: "Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
-        { severity: "TMS", title: "Terdeteksi 'SKHUN' — Bukan Transkrip / Daftar Nilai (TMS 3m)", tms_id: "3m" },
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "TMS", title: "Terdeteksi 'SKHUN' — Bukan Transkrip / Daftar Nilai (TMS 3o)", tms_id: "3o" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
       ],
     },
   });
   assert.equal(skhu.select, true);
-  assert.equal(skhu.tmsId, "3m");
+  assert.equal(skhu.tmsId, "3o");
   assert.equal(skhu.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 });
 
@@ -87,12 +98,12 @@ test("evaluateTranskripAutoTmsReason maps B&W/fotokopi (3d) to 'Dokumen tidak as
   assert.equal(res.optionText, "Dokumen tidak asli atau fotocopian");
 });
 
-test("evaluateTranskripAutoTmsReason maps IPK < 2.75 (3j) and Prodi/Jenjang mismatch (3l/3m)", () => {
+test("evaluateTranskripAutoTmsReason maps IPK < 2.75 (3k) and Prodi/Jenjang mismatch (3m/3n/3p)", () => {
   const ipkRes = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
       corrupt: false,
-      findings: [{ severity: "TMS", title: "IPK Terbaca: 2.50 (< 2,75)", tms_id: "3j" }],
+      findings: [{ severity: "TMS", title: "IPK Terbaca: 2.50 (< 2,75)", tms_id: "3k" }],
     },
   });
   assert.equal(ipkRes.select, true);
@@ -100,34 +111,42 @@ test("evaluateTranskripAutoTmsReason maps IPK < 2.75 (3j) and Prodi/Jenjang mism
 
   const prodiRes = engine.evaluateTranskripAutoTmsReason({
     transkripData: { ok: true, corrupt: false, findings: [] },
-    prodiCheck: { severity: "TMS", title: "Prodi Tidak Cocok", tms_id: "3l" },
+    prodiCheck: { severity: "TMS", title: "Prodi Tidak Cocok", tms_id: "3m" },
   });
   assert.equal(prodiRes.select, true);
   assert.equal(prodiRes.optionText, "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan");
+
+  const prodi3n = engine.evaluateTranskripAutoTmsReason({
+    transkripData: { ok: true, corrupt: false, findings: [] },
+    prodiCheck: { severity: "TMS", title: "Prodi Tidak Sesuai PermenPANRB 19/2026", tms_id: "3n" },
+  });
+  assert.equal(prodi3n.select, true);
+  assert.equal(prodi3n.tmsId, "3n");
+  assert.equal(prodi3n.optionText, "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan");
 });
 
-test("evaluateTranskripAutoTmsReason maps clear Usia TMS (3o/3p/3q) when no DOB-mismatch WARN exists", () => {
+test("evaluateTranskripAutoTmsReason maps clear Usia TMS (3q/3r/3s) when no DOB-mismatch WARN exists", () => {
   const clearUsia = engine.evaluateTranskripAutoTmsReason({
-    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3o" }],
+    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3q" }],
     transkripData: { ok: true, corrupt: false, findings: [] },
   });
   assert.equal(clearUsia.select, true);
-  assert.equal(clearUsia.tmsId, "3o");
+  assert.equal(clearUsia.tmsId, "3q");
   assert.equal(clearUsia.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
   // When KTP DOB vs Ijazah DOB conflict exists, do NOT auto-select usia TMS
   const conflictUsia = engine.evaluateTranskripAutoTmsReason({
     usiaChecks: [
       { severity: "WARN", title: "PERBEDAAN Tgl Lahir KTP vs Ijazah!", tms_id: "" },
-      { severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3o" },
+      { severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3q" },
     ],
     transkripData: { ok: true, corrupt: false, findings: [] },
   });
   assert.equal(conflictUsia.select, false);
 });
 
-test("evaluateTranskripAutoTmsReason auto-selects 'Transkrip Nilai tidak memenuhi persyaratan' for missing stamp (3g) and distinguishes B&W photocopies (3d)", () => {
-  // 1. Colored scan without bottom stamp (WARN 3g) -> auto-select 3g
+test("evaluateTranskripAutoTmsReason auto-selects 'Transkrip Nilai tidak memenuhi persyaratan' for missing stamp (3i) and distinguishes B&W photocopies (3d)", () => {
+  // 1. Colored scan without bottom stamp (WARN 3i) -> auto-select 3i
   const coloredNoStamp = engine.evaluateTranskripAutoTmsReason({
     usiaChecks: [{ severity: "MS", title: "USIA MS", tms_id: "" }],
     transkripData: {
@@ -136,15 +155,15 @@ test("evaluateTranskripAutoTmsReason auto-selects 'Transkrip Nilai tidak memenuh
       checks: { bottom_stamp: false, grayscale_bottom_stamp: false, legalisir_detected: false, lost_doc_exception: false },
       findings: [
         { severity: "MS", title: "Scan Berwarna Terdeteksi", tms_id: "" },
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
       ],
     },
   });
   assert.equal(coloredNoStamp.select, true);
-  assert.equal(coloredNoStamp.tmsId, "3g");
+  assert.equal(coloredNoStamp.tmsId, "3i");
   assert.equal(coloredNoStamp.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
-  // 2. White-paper/B&W unstamped Daftar Nilai (TMS 3d + WARN 3g, grayscale_bottom_stamp=false) -> prioritizes 3g over 3d!
+  // 2. White-paper/B&W unstamped Daftar Nilai (TMS 3d + WARN 3i, grayscale_bottom_stamp=false) -> prioritizes 3i over 3d!
   const bwUnstamped = engine.evaluateTranskripAutoTmsReason({
     usiaChecks: [{ severity: "MS", title: "USIA MS", tms_id: "" }],
     transkripData: {
@@ -153,15 +172,15 @@ test("evaluateTranskripAutoTmsReason auto-selects 'Transkrip Nilai tidak memenuh
       checks: { bottom_stamp: false, grayscale_bottom_stamp: false, legalisir_detected: false, lost_doc_exception: false },
       findings: [
         { severity: "TMS", title: "Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
       ],
     },
   });
   assert.equal(bwUnstamped.select, true);
-  assert.equal(bwUnstamped.tmsId, "3g");
+  assert.equal(bwUnstamped.tmsId, "3i");
   assert.equal(bwUnstamped.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
-  // 3. Genuine B&W photocopy WITH grayscale stamp (TMS 3d + WARN 3g, grayscale_bottom_stamp=true) -> keeps 3d!
+  // 3. Genuine B&W photocopy WITH grayscale stamp (TMS 3d + WARN 3i, grayscale_bottom_stamp=true) -> keeps 3d!
   const bwStamped = engine.evaluateTranskripAutoTmsReason({
     usiaChecks: [{ severity: "MS", title: "USIA MS", tms_id: "" }],
     transkripData: {
@@ -170,7 +189,7 @@ test("evaluateTranskripAutoTmsReason auto-selects 'Transkrip Nilai tidak memenuh
       checks: { bottom_stamp: false, grayscale_bottom_stamp: true, legalisir_detected: false, lost_doc_exception: false },
       findings: [
         { severity: "TMS", title: "Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
       ],
     },
   });
@@ -187,20 +206,20 @@ test("evaluateTranskripAutoTmsReason auto-selects 'Transkrip Nilai tidak memenuh
       findings: [
         { severity: "TMS", title: "Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
         { severity: "WARN", title: "Terdeteksi Indikasi Legalisir / Fotokopi", tms_id: "3d" },
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
       ],
     },
   });
   assert.equal(bwLegalisir.select, true);
   assert.equal(bwLegalisir.tmsId, "3d");
 
-  // 5. Lost/damaged doc exception blocks 3g auto-select (must be visual manual check)
+  // 5. Lost/damaged doc exception blocks 3i auto-select (must be visual manual check)
   const lostDoc = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
       corrupt: false,
       checks: { bottom_stamp: false, grayscale_bottom_stamp: false, legalisir_detected: true, lost_doc_exception: true },
-      findings: [{ severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" }],
+      findings: [{ severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" }],
     },
   });
   assert.equal(lostDoc.select, false);
@@ -217,7 +236,7 @@ test("evaluateTranskripAutoTmsReason auto-selects 'Transkrip Nilai tidak memenuh
   assert.equal(missingTtd.tmsId, "3e");
   assert.equal(missingTtd.optionText, "Transkrip tidak dibubuhi TTD/TTE pejabat yang berwenang");
 
-  // 7. 6 PT exempt from cap basah (Juknis Bab V Poin 8) must NEVER auto-select 3g
+  // 7. 6 PT exempt from cap basah (Juknis Bab V Poin 8) must NEVER auto-select 3i
   const exemptPt = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
@@ -228,13 +247,13 @@ test("evaluateTranskripAutoTmsReason auto-selects 'Transkrip Nilai tidak memenuh
         transkrip_tte: false,
         cap_basah_exempt_pt: "Universitas Telkom",
       },
-      findings: [{ severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" }],
+      findings: [{ severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" }],
     },
   });
   assert.equal(exemptPt.select, false);
 });
 
-test("evaluateTranskripAutoTmsReason does NOT select on non-3g WARN-only, legalisir WARN, MS-only, or corrupt PDF (3b)", () => {
+test("evaluateTranskripAutoTmsReason does NOT select on non-3i WARN-only, legalisir WARN, MS-only, or corrupt PDF (3b)", () => {
   const warnOnly = engine.evaluateTranskripAutoTmsReason({
     usiaChecks: [{ severity: "MS", title: "USIA MS", tms_id: "" }],
     transkripData: {
@@ -242,7 +261,7 @@ test("evaluateTranskripAutoTmsReason does NOT select on non-3g WARN-only, legali
       corrupt: false,
       findings: [
         { severity: "WARN", title: "Terdeteksi Indikasi Legalisir / Fotokopi", tms_id: "3d" },
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
         { severity: "WARN", title: "Potensi Dokumen Buram", tms_id: "3a" },
       ],
     },
@@ -265,7 +284,7 @@ test("evaluateTranskripAutoTmsReason does NOT select on non-3g WARN-only, legali
       corrupt: true,
       findings: [
         { severity: "TMS", title: "File PDF Corrupt", tms_id: "3b" },
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
       ],
     },
   });

@@ -180,35 +180,35 @@ test("renderDocCard uses structured findings instead of inline bullet-joined sum
   assert.doesNotMatch(sidepanelCode, /findings\.map\(\(f\)\s*=>\s*`\[\$\{f\.severity\}\] \$\{f\.title\}`\)\.join\(" • "\)/);
 });
 
-test("collectCardTmsIds prioritizes preferredTmsId (e.g. 3g over 3d) and deduplicates TMS/WARN ids", () => {
+test("collectCardTmsIds prioritizes preferredTmsId (e.g. 3i over 3d) and deduplicates TMS/WARN ids", () => {
   assert.equal(typeof sp.collectCardTmsIds, "function");
   const findings = [
     { severity: "TMS", title: "Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
     { severity: "MS", title: "Judul Dokumen Sesuai (Daftar Nilai)", tms_id: "" },
-    { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+    { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
     { severity: "WARN", title: "Duplicate 3d", tms_id: "3d" },
   ];
-  assert.deepEqual(Array.from(sp.collectCardTmsIds(findings, "3g")), ["3g", "3d"]);
-  assert.deepEqual(Array.from(sp.collectCardTmsIds(findings, "")), ["3d", "3g"]);
+  assert.deepEqual(Array.from(sp.collectCardTmsIds(findings, "3i")), ["3i", "3d"]);
+  assert.deepEqual(Array.from(sp.collectCardTmsIds(findings, "")), ["3d", "3i"]);
   assert.deepEqual(Array.from(sp.collectCardTmsIds([], "")), []);
 });
 
-test("renderFindingCard renders primary [3g] message button first and secondary [3d] button row when tms_ids has multiple codes", () => {
+test("renderFindingCard renders primary [3i] message button first and secondary [3d] button row when tms_ids has multiple codes", () => {
   sp.__setRules(rulesJson);
   const card = sp.renderFindingCard({
     severity: "TMS",
     title: "3. Daftar Nilai SLTA (1 hal) — TMS",
     findings: [
       { severity: "TMS", title: "Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
-      { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+      { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
     ],
-    tms_id: "3g",
-    tms_ids: ["3g", "3d"],
+    tms_id: "3i",
+    tms_ids: ["3i", "3d"],
   });
 
   const btns = card.querySelectorAll(".btn-copy");
   assert.equal(btns.length, 4);
-  assert.equal(btns[0].textContent, "Salin TMS [3g]");
+  assert.equal(btns[0].textContent, "Salin TMS [3i]");
   assert.equal(btns[0].title, "TRANSKRIP / DAFTAR NILAI: TIDAK ADA PENGESAHAN / TIDAK ADA CAP BASAH");
   assert.equal(btns[1].textContent, "Isi ke Kotak TMS");
   assert.equal(btns[2].textContent, "Salin TMS [3d]");
@@ -221,7 +221,7 @@ test("buildHighlightOverrides and applyClientOverridesToHighlights match backend
 
   const ktpOverrides = sp.buildHighlightOverrides({
     docType: "ktp",
-    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3o" }],
+    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3q" }],
   });
   assert.ok(ktpOverrides.some((o) => o.category === "ttl" && o.severity === "TMS"), "must emit canonical category field");
 

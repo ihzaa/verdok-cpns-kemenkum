@@ -103,22 +103,25 @@ test("findJabatanRule and checkProdi match SSCASN short SPBE name and case-insen
   const prakomS1 = engine.checkProdi("Pranata Komputer Ahli Pertama", "S-1 Sistem Informasi", "S-1", RULES);
   assert.equal(prakomS1.severity, "MS");
 
-  // Pure S-1 position (Analis Hukum): D-IV Hukum must still trigger TMS 3n (jenjang mismatch per 10 Dec XLSX)
+  // Pure S-1 position (Analis Hukum): D-IV Hukum must still trigger TMS 3p (jenjang mismatch per 14 Dec XLSX)
   const wrongJenjang = engine.checkProdi("Analis Hukum Ahli Pertama", "D-IV Hukum", "D-IV", RULES);
   assert.equal(wrongJenjang.severity, "TMS");
-  assert.equal(wrongJenjang.tms_id, "3n");
+  assert.equal(wrongJenjang.tms_id, "3p");
 
-  // Analis Hukum + S-1 Hukum Ekonomi Syariah is now officially decided TMS (Col F) in KOMPULIR KUALDIK
-  const decidedTmsRes = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1", RULES);
-  assert.equal(decidedTmsRes.severity, "TMS");
-  assert.equal(decidedTmsRes.tms_id, "3l");
-  assert.equal(decidedTmsRes.kompulir_status, "tms");
-  assert.match(decidedTmsRes.title, /Disepakati TMS.*Kompulir/i);
+  // Analis Hukum + S-1 Hukum Ekonomi Syariah is now officially MS (Col D) per PermenPANRB 19/2026 & 14 Dec KOMPULIR KUALDIK
+  const syariahMsRes = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1", RULES);
+  assert.equal(syariahMsRes.severity, "MS");
 
-  // Penelaah Teknis Kebijakan + S-1 Manajemen Bisnis was moved Col E -> Col F (TMS) in 9 Dec 2026 KOMPULIR KUALDIK
+  // Analis KI + S-1 Hukum Ekonomi Syariah is officially decided TMS 3n (PermenPANRB 19/2026)
+  const kiSyariahTms = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1", RULES);
+  assert.equal(kiSyariahTms.severity, "TMS");
+  assert.equal(kiSyariahTms.tms_id, "3n");
+  assert.equal(kiSyariahTms.kompulir_status, "tms");
+
+  // Penelaah Teknis Kebijakan + S-1 Manajemen Bisnis is Col F (TMS 3m)
   const decidedTms2 = engine.checkProdi("Penelaah Teknis Kebijakan", "S-1 Manajemen Bisnis", "S-1", RULES);
   assert.equal(decidedTms2.severity, "TMS");
-  assert.equal(decidedTms2.tms_id, "3l");
+  assert.equal(decidedTms2.tms_id, "3m");
   assert.equal(decidedTms2.kompulir_status, "tms");
 
   // Pranata Komputer + D-IV Teknologi Rekayasa Perangkat Lunak (Col E DIBAHAS as of 9 Dec 2026) stays WARN PERLU KOMPULIR
@@ -227,7 +230,7 @@ test("evaluateS1TranskripAutoValid blocks fail-closed when BOTH PT & Prodi missi
 
   // Kompulir Kualdik (WARN) blocks auto-valid
   const kompulir = makeCleanS1Inputs();
-  kompulir.prodiCheck = { severity: "WARN", title: "PERLU KOMPULIR", tms_id: "3l" };
+  kompulir.prodiCheck = { severity: "WARN", title: "PERLU KOMPULIR", tms_id: "3m" };
   assert.equal(engine.evaluateS1TranskripAutoValid(kompulir).allow, false);
 
   // IPK mismatch (3k) blocks auto-valid
@@ -305,7 +308,7 @@ test("checkProdi handles prodi_tms (Col F), jenjang guard on Kompulir, and stric
   };
   const tmsColF = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Ilmu Falak", "S-1", mockRules);
   assert.equal(tmsColF.severity, "TMS");
-  assert.equal(tmsColF.tms_id, "3l");
+  assert.equal(tmsColF.tms_id, "3m");
 
   // 4. checkUsia: when KTP is MS (1998-12-01) but Ijazah is TMS (1998-11-20), WARN detail explicitly flags Ijazah age violation
   const usiaConflict = engine.checkUsia("1998-12-01", "1998-11-20", "SLTA", RULES);
@@ -314,7 +317,7 @@ test("checkProdi handles prodi_tms (Col F), jenjang guard on Kompulir, and stric
   assert.match(conflictWarn.detail, /Ijazah.*(?:melewati|melampaui|TMS)/i);
 });
 
-test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3n, 3q, 3d) and skips Kompulir/3k/4b WARN", () => {
+test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3k, 3m, 3n, 3p, 3s, 3d) and skips Kompulir/3l/4b WARN", () => {
   // Missing accreditation 1-page TMS 4a
   const noAkred = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
@@ -326,30 +329,30 @@ test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3n, 
   assert.equal(noAkred.select, true);
   assert.equal(noAkred.optionText, "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak terlampir");
 
-  // S-1 Usia > 35 TMS 3q
-  const usia3q = engine.evaluateTranskripAutoTmsReason({
-    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3q" }],
+  // S-1 Usia > 35 TMS 3s
+  const usia3s = engine.evaluateTranskripAutoTmsReason({
+    usiaChecks: [{ severity: "TMS", title: "USIA TMS (Terlalu Tua)", tms_id: "3s" }],
     transkripData: { ok: true, corrupt: false, findings: [] },
   });
-  assert.equal(usia3q.select, true);
-  assert.equal(usia3q.tmsId, "3q");
+  assert.equal(usia3s.select, true);
+  assert.equal(usia3s.tmsId, "3s");
 
-  // Kompulir Kualdik WARN + IPK mismatch 3k WARN + Akred expired 4b WARN -> MUST NOT auto-select TMS!
+  // Kompulir Kualdik WARN + IPK mismatch 3l WARN + Akred expired 4b WARN -> MUST NOT auto-select TMS!
   const warnsOnly = engine.evaluateTranskripAutoTmsReason({
-    prodiCheck: { severity: "WARN", title: "PERLU KOMPULIR", tms_id: "3l" },
+    prodiCheck: { severity: "WARN", title: "PERLU KOMPULIR", tms_id: "3m" },
     ipkCheck: { severity: "MS", title: "IPK MS", tms_id: "" },
     transkripData: {
       ok: true,
       corrupt: false,
       findings: [
-        { severity: "WARN", title: "Beda IPK", tms_id: "3k" },
+        { severity: "WARN", title: "Beda IPK", tms_id: "3l" },
         { severity: "WARN", title: "Masa Berlaku Akreditasi Perlu Dicek", tms_id: "4b" },
       ],
     },
   });
   assert.equal(warnsOnly.select, false);
 
-  // S-1 unstamped (neither bottom_stamp nor TTE) -> auto-selects 3g 'Transkrip Nilai tidak memenuhi persyaratan'
+  // S-1 unstamped (neither bottom_stamp nor TTE) -> auto-selects 3i 'Transkrip Nilai tidak memenuhi persyaratan'
   const s1NoStamp = engine.evaluateTranskripAutoTmsReason({
     prodiCheck: { severity: "MS", title: "Prodi MS", tms_id: "" },
     ipkCheck: { severity: "MS", title: "IPK MS", tms_id: "" },
@@ -359,28 +362,28 @@ test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3n, 
       checks: { bottom_stamp: false, grayscale_bottom_stamp: false, transkrip_tte: false, legalisir_detected: false },
       findings: [
         { severity: "TMS", title: "Transkrip Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
-        { severity: "WARN", title: "Cap Stempel / TTE pada Halaman Transkrip Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel / TTE pada Halaman Transkrip Tidak Terdeteksi", tms_id: "3i" },
       ],
     },
   });
   assert.equal(s1NoStamp.select, true);
-  assert.equal(s1NoStamp.tmsId, "3g");
+  assert.equal(s1NoStamp.tmsId, "3i");
   assert.equal(s1NoStamp.optionText, "Transkrip Nilai tidak memenuhi persyaratan");
 
-  // S-1 with TTE present must NEVER trigger 3g
+  // S-1 with TTE present must NEVER trigger 3i
   const s1WithTte = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
       corrupt: false,
       checks: { bottom_stamp: false, transkrip_tte: true },
-      findings: [{ severity: "WARN", title: "Cap Stempel / TTE pada Halaman Transkrip Tidak Terdeteksi", tms_id: "3g" }],
+      findings: [{ severity: "WARN", title: "Cap Stempel / TTE pada Halaman Transkrip Tidak Terdeteksi", tms_id: "3i" }],
     },
   });
   assert.equal(s1WithTte.select, false);
 
-  // Missing Transkrip (only Akreditasi uploaded -> TMS 2m) selects 'Transkrip Nilai tidak terlampir/terunggah',
-  // takes priority over secondary defects, blocks 3g promotion, and blocks Auto-Valid fail-closed
-  const missingTranskrip2m = engine.evaluateTranskripAutoTmsReason({
+  // Missing Transkrip (only Akreditasi uploaded -> TMS 2o) selects 'Transkrip Nilai tidak terlampir/terunggah',
+  // takes priority over secondary defects, blocks 3i promotion, and blocks Auto-Valid fail-closed
+  const missingTranskrip2o = engine.evaluateTranskripAutoTmsReason({
     transkripData: {
       ok: true,
       corrupt: false,
@@ -392,17 +395,17 @@ test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3n, 
         akred_present: true,
       },
       findings: [
-        { severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2m" },
+        { severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2o" },
         { severity: "WARN", title: "Masa Berlaku Akreditasi (Prodi) Tidak Terbaca Otomatis", tms_id: "" },
       ],
     },
   });
-  assert.equal(missingTranskrip2m.select, true);
-  assert.equal(missingTranskrip2m.tmsId, "2m");
-  assert.equal(missingTranskrip2m.optionText, "Transkrip Nilai tidak terlampir/terunggah");
+  assert.equal(missingTranskrip2o.select, true);
+  assert.equal(missingTranskrip2o.tmsId, "2o");
+  assert.equal(missingTranskrip2o.optionText, "Transkrip Nilai tidak terlampir/terunggah");
 
-  const tpl2m = RULES.tms_templates.find((t) => t.id === "2m");
-  assert.equal(tpl2m?.alasan, "TRANSKRIP / DAFTAR NILAI: DOKUMEN YANG DIPERSYARATKAN TIDAK DIUNGGAH");
+  const tpl2o = RULES.tms_templates.find((t) => t.id === "2o");
+  assert.match(tpl2o?.alasan || "", /HANYA AKREDITASI/i);
 
   const missingAutoValid = engine.evaluateS1TranskripAutoValid({
     usiaChecks: [{ severity: "MS", title: "USIA MS", tms_id: "" }],
@@ -414,11 +417,11 @@ test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3n, 
       corrupt: false,
       doc_type: "transkrip",
       checks: { transkrip_missing: true, akred_present: true },
-      findings: [{ severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2m" }],
+      findings: [{ severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2o" }],
     },
   });
   assert.equal(missingAutoValid.allow, false);
-  assert.match(missingAutoValid.reason, /2m|tidak terlampir/i);
+  assert.match(missingAutoValid.reason, /2o|tidak terlampir/i);
 
   // S-1 from 6 cap-basah-exempt PT (Juknis Bab V Poin 8) allows Auto-Valid without stamp/TTE
   const s1ExemptAutoValid = engine.evaluateS1TranskripAutoValid({
@@ -462,8 +465,25 @@ test("evaluateTranskripAutoTmsReason for S-1 selects clear TMS (4a, 3j, 3l, 3n, 
 });
 
 test("KOMPULIR KUALDIK update (9 Dec 2026): decided MS (Col D), decided TMS (Col F), pending DIBAHAS (Col E), variants, 4d/4e sync, and Col C<->D equivalence guards", () => {
-  // 1. Decided Col D (MS) including 9 Dec 2026 decisions + typo fix (Pubik -> Publik)
+  // 1. Decided Col D (MS) including 14 Dec 2026 decisions (PermenPANRB 19/2026 Hukum Islam, S-2 Kenotariatan, S-1 Agribisnis, D-III Manajemen SDM)
   const mustBeMs = [
+    ["Dosen Asisten Ahli", "S-2 Kenotariatan", "S-2"],
+    ["Widyaiswara Ahli Pertama", "S-2 Kenotariatan", "S-2"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Muamalah", "S-1"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Tata Negara", "S-1"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Siyasah Syariyyah", "S-1"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Perbandingan Mahzab", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Hukum Keluarga Islam", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Ahwal Syakhshiyah", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Hukum Pidana Islam", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Jinayah", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Hukum Administrasi Negara", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Ilmu Falak", "S-1"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Perbandingan Mahzab", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Agribisnis", "S-1"],
+    ["Pengolah Data dan Informasi", "D-III Manajemen SDM", "D-III"],
     ["Widyaiswara Ahli Pertama", "S-2 Magister Manajemen", "S-2"],
     ["Widyaiswara Ahli Pertama", "S-2 Magister Manajemen Sistem Informasi", "S-2"],
     ["Widyaiswara Ahli Pertama", "S-2 Manajemen dan Kebijakan Publik", "S-2"],
@@ -534,65 +554,64 @@ test("KOMPULIR KUALDIK update (9 Dec 2026): decided MS (Col D), decided TMS (Col
   assert.ok(sltaJab);
   assert.deepEqual(sltaJab.prodi_ms, ["SLTA/sederajat"]);
 
-  // 2. Decided Col F (TMS) including 9 Dec 2026 decisions + typo fix (S-1 nologi/S-1 Teknologi -> S-1 Agroteknologi)
+  // 2. Decided Col F (TMS) including 14 Dec 2026 decisions (3m general vs 3n PermenPANRB 19/2026 for Analis KI & Pemeriksa Merek)
   const mustBeKompulirTms = [
-    ["Dosen Asisten Ahli", "S-2 Kenotariatan", "S-2"],
-    ["Widyaiswara Ahli Pertama", "S-2 Kenotariatan", "S-2"],
-    ["Widyaiswara Ahli Pertama", "S-2 Bisnis Administrasi", "S-2"],
-    ["Widyaiswara Ahli Pertama", "S-2 Magister Manajemen Perguruan Tinggi", "S-2"],
-    ["Widyaiswara Ahli Pertama", "S-2 Psikologi Profesi", "S-2"],
-    ["Widyaiswara Ahli Pertama", "S-2 Psikologi Terapan", "S-2"],
-    ["Widyaiswara Ahli Pertama", "S-2 Psikologi Sains", "S-2"],
-    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1"],
-    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Tata Negara", "S-1"],
-    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Bisnis", "S-1"],
-    ["Analis Hukum Ahli Pertama", "S-1 Hukum Keluarga Islam", "S-1"],
-    ["Analis Hukum Ahli Pertama", "S-1 Ahwal Syakhshiyah", "S-1"],
-    ["Analis Hukum Ahli Pertama", "S-1 Hukum Pidana Islam", "S-1"],
-    ["Analis Hukum Ahli Pertama", "S-1 Hukum Administrasi Negara", "S-1"],
-    ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Bisnis", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Agroteknologi", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknik Industri Pertanian", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknologi Industri Pertanian", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Ekonomi Sumberdaya dan Lingkungan", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Ekonomi Keuangan dan Perbankan", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Farmasi Klinis", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Farmasi Klinis dan Komunitas", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Bisnis", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Pemasaran", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Pembangunan", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Bisnis Syariah", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Perusahaan", "S-1"],
-    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Pendidikan Bahasa Inggris", "S-1"],
-    ["Pemeriksa Merek Ahli Pertama", "S-1 Ilmu Falak", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Sains dan Teknologi Farmasi", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Farmasi Klinis", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Farmasi Klinis dan Komunitas", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Elektro Mekanika", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknologi Hasil Perairan", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknologi Hasil Perikanan", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Budidaya Perairan", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Akuakultur", "S-1"],
-    ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Pendidikan Seni Rupa", "S-1"],
-    ["Penerjemah Ahli Pertama", "S-1 Bahasa Inggris Vokasi", "S-1"],
-    ["Pranata Komputer Ahli Pertama", "S-1 Sistem Informasi Kelautan", "S-1"],
-    ["Pranata Komputer Ahli Pertama", "D-IV Sistem Informasi Industri Otomotif", "D-IV"],
-    ["Penelaah Teknis Kebijakan", "S-1 Manajemen Bisnis", "S-1"],
-    ["Penelaah Teknis Kebijakan", "S-1 Manajemen Pemasaran", "S-1"],
-    ["Penelaah Teknis Kebijakan", "S-1 Manajemen Bisnis Syariah", "S-1"],
-    ["Penelaah Teknis Kebijakan", "S-1 Ekonomi Syariah", "S-1"],
-    ["Pengolah Data dan Informasi", "D-III Administrasi Perpajakan", "D-III"],
-    ["Pengolah Data dan Informasi", "D-III Administrasi Logistik", "D-III"],
-    ["Pengolah Data dan Informasi", "D-III Akuntansi Perpajakan", "D-III"],
-    ["Pengolah Data dan Informasi", "D-III Perpajakan", "D-III"],
-    ["Pengolah Data dan Informasi", "D-III Perbankan Syariah", "D-III"],
-    ["Pengolah Data dan Informasi", "D-III Manajemen Record dan Arsip", "D-III"],
-    ["Pengolah Data dan Informasi", "D-III Manajemen Pemasaran", "D-III"],
+    ["Widyaiswara Ahli Pertama", "S-2 Bisnis Administrasi", "S-2", "3m"],
+    ["Widyaiswara Ahli Pertama", "S-2 Magister Manajemen Perguruan Tinggi", "S-2", "3m"],
+    ["Widyaiswara Ahli Pertama", "S-2 Psikologi Profesi", "S-2", "3m"],
+    ["Widyaiswara Ahli Pertama", "S-2 Psikologi Terapan", "S-2", "3m"],
+    ["Widyaiswara Ahli Pertama", "S-2 Psikologi Sains", "S-2", "3m"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Bisnis", "S-1", "3m"],
+    ["Analis Hukum Ahli Pertama", "S-1 Hukum Bisnis", "S-1", "3m"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Bisnis", "S-1", "3m"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Acara Peradilan dan Kekeluargaan", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Hukum Keluarga Islam", "S-1", "3n"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1", "3n"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Hukum Administrasi Negara", "S-1", "3n"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Agroteknologi", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknik Industri Pertanian", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknologi Industri Pertanian", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Ekonomi Sumberdaya dan Lingkungan", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Ekonomi Keuangan dan Perbankan", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Farmasi Klinis", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Farmasi Klinis dan Komunitas", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Bisnis", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Pemasaran", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Pembangunan", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Bisnis Syariah", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Perusahaan", "S-1", "3m"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Pendidikan Bahasa Inggris", "S-1", "3m"],
+    ["Pemeriksa Merek Ahli Pertama", "S-1 Ilmu Falak", "S-1", "3n"],
+    ["Pemeriksa Merek Ahli Pertama", "S-1 Hukum Pidana Islam", "S-1", "3n"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Rekayasa Hayati", "S-1", "3m"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Sains dan Teknologi Farmasi", "S-1", "3m"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Farmasi Klinis", "S-1", "3m"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Farmasi Klinis dan Komunitas", "S-1", "3m"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Elektro Mekanika", "S-1", "3m"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknologi Hasil Perairan", "S-1", "3m"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknologi Hasil Perikanan", "S-1", "3m"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Budidaya Perairan", "S-1", "3m"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Akuakultur", "S-1", "3m"],
+    ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Pendidikan Seni Rupa", "S-1", "3m"],
+    ["Penerjemah Ahli Pertama", "S-1 Bahasa Inggris Vokasi", "S-1", "3m"],
+    ["Pranata Komputer Ahli Pertama", "S-1 Sistem Informasi Kelautan", "S-1", "3m"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Sistem Informasi Industri Otomotif", "D-IV", "3m"],
+    ["Penelaah Teknis Kebijakan", "S-1 Manajemen Bisnis", "S-1", "3m"],
+    ["Penelaah Teknis Kebijakan", "S-1 Manajemen Pemasaran", "S-1", "3m"],
+    ["Penelaah Teknis Kebijakan", "S-1 Manajemen Bisnis Syariah", "S-1", "3m"],
+    ["Penelaah Teknis Kebijakan", "S-1 Ekonomi Syariah", "S-1", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Administrasi Perpajakan", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Administrasi Logistik", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Akuntansi Perpajakan", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Perpajakan", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Perbankan Syariah", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Manajemen Record dan Arsip", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Manajemen Pemasaran", "D-III", "3m"],
   ];
-  for (const [jab, prodi, jenj] of mustBeKompulirTms) {
+  for (const [jab, prodi, jenj, expectedTmsId] of mustBeKompulirTms) {
     const r = engine.checkProdi(jab, prodi, jenj, RULES);
     assert.equal(r.severity, "TMS", `Expected TMS for ${jab} / ${prodi}`);
-    assert.equal(r.tms_id, "3l");
+    assert.equal(r.tms_id, expectedTmsId, `Expected ${expectedTmsId} for ${jab} / ${prodi}, got ${r.tms_id}`);
     assert.equal(r.kompulir_status, "tms", `Expected explicit Col F kompulir_status='tms' for ${jab} / ${prodi}`);
   }
 
@@ -677,7 +696,7 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
     assert.match(res.title, /S-1 Teknik Mesin/i);
   }
 
-  // Sarjana Terapan is D-IV, NEVER S-1 -> must trigger TMS 3n on S-1-only jabatan, and MS where D-IV is allowed
+  // Sarjana Terapan is D-IV, NEVER S-1 -> must trigger TMS 3p on S-1-only jabatan, and MS where D-IV is allowed
   const sarjanaTerapanS1 = engine.checkProdi(
     "Analis Kekayaan Intelektual Ahli Pertama",
     "Sarjana Terapan Teknik Mesin",
@@ -685,7 +704,7 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
     RULES
   );
   assert.equal(sarjanaTerapanS1.severity, "TMS");
-  assert.equal(sarjanaTerapanS1.tms_id, "3n");
+  assert.equal(sarjanaTerapanS1.tms_id, "3p");
   assert.match(sarjanaTerapanS1.title, /D-IV.*S-1/i);
 
   const sarjanaTerapanDiv = engine.checkProdi(
@@ -704,13 +723,13 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
     RULES
   );
   assert.equal(tmsWithSarjana.severity, "TMS");
-  assert.equal(tmsWithSarjana.tms_id, "3l");
+  assert.equal(tmsWithSarjana.tms_id, "3m");
   assert.equal(tmsWithSarjana.kompulir_status, "tms");
 
-  // Magister = S-2 -> TMS 3n on S-1-only jabatan, MS on S-2 Widyaiswara
+  // Magister = S-2 -> TMS 3p on S-1-only jabatan, MS on S-2 Widyaiswara
   const magisterOnS1 = engine.checkProdi("Analis Hukum Ahli Pertama", "Magister Hukum", "S-1", RULES);
   assert.equal(magisterOnS1.severity, "TMS");
-  assert.equal(magisterOnS1.tms_id, "3n");
+  assert.equal(magisterOnS1.tms_id, "3p");
   const magisterOnS2 = engine.checkProdi("Widyaiswara Ahli Pertama", "Magister Hukum", "S-2", RULES);
   assert.equal(magisterOnS2.severity, "MS");
 
@@ -743,7 +762,7 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
   ]) {
     const r = engine.checkProdi(jab, prodi, jenj, RULES);
     assert.equal(r.severity, "TMS", `Expected TMS for ${jab} / ${prodi}`);
-    assert.equal(r.tms_id, "3l");
+    assert.equal(r.tms_id, "3m");
     assert.equal(r.kompulir_status, "tms", `Expected kompulir_status='tms' for ${jab} / ${prodi}`);
   }
 });
@@ -1475,11 +1494,15 @@ test("evaluateS1StrictMs handles default relaxed Surat Lamaran, opt-in strictLam
   assert.equal(engine.evaluateS1StrictMs(ktpNamaAndNik).ok, true);
 });
 
-test("10 Dec 2026 XLSX & DOCX sync: shifted TMS IDs (3m-3u), 8c uniqueness, batas_usia, and new KOMPULIR KUALDIK entries", () => {
-  // 1. Every tms_template ID must be unique and Group 3 IDs must reflect 10 Dec 2026 3m SKHUN insertion
+test("14 Dec 2026 XLSX & PermenPANRB 19/2026 sync: shifted TMS IDs (2o, 3g-3w, 8d-8g), batas_usia, and new KOMPULIR KUALDIK entries", () => {
+  // 1. Every tms_template ID must be unique and Group 3/8 IDs must reflect 14 Dec 2026 XLSX
   const ids = RULES.tms_templates.map((t) => t.id);
   assert.equal(new Set(ids).size, ids.length, "RULES.tms_templates must have zero duplicate IDs");
 
+  const tpl2o = RULES.tms_templates.find((t) => t.id === "2o");
+  const tpl3g = RULES.tms_templates.find((t) => t.id === "3g");
+  const tpl3i = RULES.tms_templates.find((t) => t.id === "3i");
+  const tpl3k = RULES.tms_templates.find((t) => t.id === "3k");
   const tpl3m = RULES.tms_templates.find((t) => t.id === "3m");
   const tpl3n = RULES.tms_templates.find((t) => t.id === "3n");
   const tpl3o = RULES.tms_templates.find((t) => t.id === "3o");
@@ -1489,25 +1512,37 @@ test("10 Dec 2026 XLSX & DOCX sync: shifted TMS IDs (3m-3u), 8c uniqueness, bata
   const tpl3s = RULES.tms_templates.find((t) => t.id === "3s");
   const tpl3t = RULES.tms_templates.find((t) => t.id === "3t");
   const tpl3u = RULES.tms_templates.find((t) => t.id === "3u");
+  const tpl3v = RULES.tms_templates.find((t) => t.id === "3v");
+  const tpl3w = RULES.tms_templates.find((t) => t.id === "3w");
   const tpl8c = RULES.tms_templates.find((t) => t.id === "8c");
+  const tpl8f = RULES.tms_templates.find((t) => t.id === "8f");
+  const tpl8g = RULES.tms_templates.find((t) => t.id === "8g");
 
-  assert.match(tpl3m?.alasan || "", /SKHUN\/SHUN/i);
-  assert.match(tpl3n?.alasan || "", /JENJANG PENDIDIKAN TIDAK SESUAI/i);
-  assert.match(tpl3o?.alasan || "", /SLTA\/SEDERAJAT.*28 TAHUN/i);
-  assert.match(tpl3p?.alasan || "", /D-III.*30 TAHUN/i);
-  assert.match(tpl3q?.alasan || "", /S-1.*35 TAHUN/i);
-  assert.match(tpl3r?.alasan || "", /PERGURUAN TINGGI LUAR NEGERI/i);
-  assert.match(tpl3s?.alasan || "", /SEKOLAH LUAR NEGERI \(SLTA\)/i);
-  assert.match(tpl3t?.alasan || "", /HANYA NILAI RAPOR/i);
-  assert.match(tpl3u?.alasan || "", /TIDAK DALAM BAHASA INDONESIA/i);
+  assert.match(tpl2o?.alasan || "", /HANYA AKREDITASI/i);
+  assert.match(tpl3g?.alasan || "", /STANDAR KOMPETENSI UTAMA/i);
+  assert.match(tpl3i?.alasan || "", /CAP BASAH/i);
+  assert.match(tpl3k?.alasan || "", /KURANG DARI 2,75/i);
+  assert.match(tpl3m?.alasan || "", /KUALIFIKASI PENDIDIKAN.*SEK\.2-KP\.02\.01-326/i);
+  assert.match(tpl3n?.alasan || "", /PERMENPAN RB NOMOR 19 TAHUN 2026/i);
+  assert.match(tpl3o?.alasan || "", /SKHUN\/SHUN/i);
+  assert.match(tpl3p?.alasan || "", /JENJANG PENDIDIKAN TIDAK SESUAI/i);
+  assert.match(tpl3q?.alasan || "", /SLTA\/SEDERAJAT.*28 TAHUN/i);
+  assert.match(tpl3r?.alasan || "", /D-III.*30 TAHUN/i);
+  assert.match(tpl3s?.alasan || "", /S-1.*35 TAHUN/i);
+  assert.match(tpl3t?.alasan || "", /PERGURUAN TINGGI LUAR NEGERI/i);
+  assert.match(tpl3u?.alasan || "", /SEKOLAH LUAR NEGERI \(SLTA\)/i);
+  assert.match(tpl3v?.alasan || "", /HANYA NILAI RAPOR/i);
+  assert.match(tpl3w?.alasan || "", /TIDAK DALAM BAHASA INDONESIA/i);
   assert.equal(tpl8c?.dokumen, "SURAT KETERANGAN OAP");
   assert.match(tpl8c?.alasan || "", /CAP BASAH/i);
+  assert.match(tpl8f?.alasan || "", /DISDUKCAPIL/i);
+  assert.match(tpl8g?.alasan || "", /NAMA ORANG TUA/i);
 
-  assert.equal(RULES.batas_usia.SLTA.tms_template_id, "3o");
-  assert.equal(RULES.batas_usia["D-III"].tms_template_id, "3p");
-  assert.equal(RULES.batas_usia["S-1"].tms_template_id, "3q");
+  assert.equal(RULES.batas_usia.SLTA.tms_template_id, "3q");
+  assert.equal(RULES.batas_usia["D-III"].tms_template_id, "3r");
+  assert.equal(RULES.batas_usia["S-1"].tms_template_id, "3s");
 
-  // 2. New KOMPULIR KUALDIK 10 Dec entries
+  // 2. New KOMPULIR KUALDIK entries
   const rWidyTms = engine.checkProdi("Widyaiswara Ahli Pertama", "S-2 Manajemen Administrasi", "S-2", RULES);
   assert.equal(rWidyTms.severity, "TMS");
   assert.equal(rWidyTms.kompulir_status, "tms");
@@ -1516,13 +1551,13 @@ test("10 Dec 2026 XLSX & DOCX sync: shifted TMS IDs (3m-3u), 8c uniqueness, bata
   assert.equal(rKiTk.severity, "WARN");
   assert.equal(rKiTk.kompulir_status, "dibahas");
 
-  // Decided TMS in Row 89 stays TMS even when repeated in Row 72 Col E
+  // Decided TMS in Row 94 stays TMS even when repeated in Row 93 Col E
   const rKiFarm = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Farmasi Klinis", "S-1", RULES);
   assert.equal(rKiFarm.severity, "TMS");
   assert.equal(rKiFarm.kompulir_status, "tms");
 
-  // Pemeriksa Paten new Col D MS + official equivalents + Col E dibahas
-  for (const okPaten of ["S-1 Teknologi Hasil Ternak", "S-1 Rekayasa Pertanian"]) {
+  // Pemeriksa Paten new Col D MS (including Agribisnis) + official equivalents + Col E dibahas
+  for (const okPaten of ["S-1 Teknologi Hasil Ternak", "S-1 Rekayasa Pertanian", "S-1 Agribisnis"]) {
     const r = engine.checkProdi("Pemeriksa Paten Ahli Pertama", okPaten, "S-1", RULES);
     assert.equal(r.severity, "MS", okPaten);
   }
@@ -1538,7 +1573,7 @@ test("10 Dec 2026 XLSX & DOCX sync: shifted TMS IDs (3m-3u), 8c uniqueness, bata
   for (const [jab, prodi, jenj] of [
     ["Pemeriksa Paten Ahli Pertama", "S-1 Rekayasa Nanoteknologi", "S-1"],
     ["Pemeriksa Paten Ahli Pertama", "S-1 Ilmu Kelautan", "S-1"],
-    ["Pemeriksa Paten Ahli Pertama", "S-1 Agribisnis", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Pesawat Udara", "S-1"],
     ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Desain Grafis", "S-1"],
     ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Seni Murni", "S-1"],
     ["Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Multimedia", "D-IV"],
@@ -1550,12 +1585,15 @@ test("10 Dec 2026 XLSX & DOCX sync: shifted TMS IDs (3m-3u), 8c uniqueness, bata
     assert.equal(r.kompulir_status, "dibahas", `${jab} / ${prodi}`);
   }
 
-  // 3. Auto-TMS dropdown maps shifted codes accurately (3m SKHUN, 3n Jenjang, 3o Usia SLTA, 3q Usia S-1, 3t Rapor, 3u Non-Indo)
+  // 3. Auto-TMS dropdown maps shifted codes accurately (2o, 3g, 3n, 3o SKHUN, 3p Jenjang, 3s Usia S-1, 3v Rapor, 3w Non-Indo)
   for (const [tid, expectedOption] of [
-    ["3m", "Transkrip Nilai tidak memenuhi persyaratan"],
+    ["2o", "Transkrip Nilai tidak terlampir/terunggah"],
+    ["3g", "Transkrip Nilai tidak memenuhi persyaratan"],
     ["3n", "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan"],
-    ["3t", "Transkrip Nilai tidak memenuhi persyaratan"],
-    ["3u", "Transkrip Nilai tidak memenuhi persyaratan"],
+    ["3o", "Transkrip Nilai tidak memenuhi persyaratan"],
+    ["3p", "Transkrip Nilai tidak sesuai dengan kualifikasi pendidikan yang dipersyaratkan"],
+    ["3v", "Transkrip Nilai tidak memenuhi persyaratan"],
+    ["3w", "Transkrip Nilai tidak memenuhi persyaratan"],
   ]) {
     const r = engine.evaluateTranskripAutoTmsReason({
       transkripData: { ok: true, corrupt: false, findings: [{ severity: "TMS", title: `TMS ${tid}`, tms_id: tid }] },
@@ -1565,9 +1603,9 @@ test("10 Dec 2026 XLSX & DOCX sync: shifted TMS IDs (3m-3u), 8c uniqueness, bata
     assert.equal(r.optionText, expectedOption, tid);
   }
   const rUsiaS1 = engine.evaluateTranskripAutoTmsReason({
-    usiaChecks: [{ severity: "TMS", title: "USIA TMS", tms_id: "3q" }],
+    usiaChecks: [{ severity: "TMS", title: "USIA TMS", tms_id: "3s" }],
     transkripData: { ok: true, corrupt: false, findings: [] },
   });
   assert.equal(rUsiaS1.select, true);
-  assert.equal(rUsiaS1.tmsId, "3q");
+  assert.equal(rUsiaS1.tmsId, "3s");
 });

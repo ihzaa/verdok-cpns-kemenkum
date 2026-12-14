@@ -634,7 +634,7 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         self.assertTrue(res_sma["ok"])
         sma_hls = res_sma.get("highlights") or []
         self.assertFalse(any(h["category"] == "judul" and h["severity"] == "MS" for h in sma_hls), sma_hls)
-        self.assertTrue(any(h["severity"] == "TMS" and "3m" in h.get("label", "").lower() for h in sma_hls), sma_hls)
+        self.assertTrue(any(h["severity"] == "TMS" and "3o" in h.get("label", "").lower() for h in sma_hls), sma_hls)
         self.assertFalse(any(h["category"] == "jenjang" for h in sma_hls), sma_hls)
 
         # Genuine SMA DAFTAR NILAI & TRANSKRIP NILAI SEMESTER must highlight green OK Judul and have NO jenjang box
@@ -791,14 +791,14 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertFalse(res["checks"]["title_ok"], (title_line, res["checks"]))
             self.assertTrue(
-                any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in res["findings"]),
+                any(f["severity"] == "TMS" and f["tms_id"] == "3o" for f in res["findings"]),
                 (title_line, res["findings"]),
             )
             hls = res.get("highlights") or []
             self.assertFalse(any(h["category"] == "judul" and h["severity"] == "MS" for h in hls), (title_line, hls))
             bad_hl = next((h for h in hls if h["category"] == "skl_rapor" and h["severity"] == "TMS"), None)
             self.assertIsNotNone(bad_hl, (title_line, hls))
-            self.assertEqual(bad_hl["label"], "BUKAN TRANSKRIP/DN (3m)")
+            self.assertEqual(bad_hl["label"], "BUKAN TRANSKRIP/DN (3o)")
             self.assertIn(title_line.split()[0], bad_hl["text"].upper())
             self.assertIn(1, res.get("highlight_alert_pages") or [])
 

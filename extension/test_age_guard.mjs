@@ -484,7 +484,7 @@ test("SLTA boundary: 27-11-1998 is MS, while 26-11-1998 (28 thn 1 hr) and 28-11-
   const rOld = await tooOld.dispatch({ type: "GET_PAGE_AGE_GUARD_STATUS" });
   assert.equal(rOld.guard.blocked, true);
   assert.equal(rOld.guard.severity, "TMS");
-  assert.equal(rOld.guard.tmsId, "3o");
+  assert.equal(rOld.guard.tmsId, "3q");
   assert.equal(rOld.guard.jenjang, "SLTA");
 
   const tooYoung = buildDetailHarness({
@@ -494,7 +494,7 @@ test("SLTA boundary: 27-11-1998 is MS, while 26-11-1998 (28 thn 1 hr) and 28-11-
   const rYoung = await tooYoung.dispatch({ type: "GET_PAGE_AGE_GUARD_STATUS" });
   assert.equal(rYoung.guard.blocked, true);
   assert.equal(rYoung.guard.severity, "TMS");
-  assert.equal(rYoung.guard.tmsId, "3o");
+  assert.equal(rYoung.guard.tmsId, "3q");
 });
 
 test("D-III (max 30) and S-1 (max 35) limits are respected via prodi/jabatan", async () => {
@@ -506,7 +506,7 @@ test("D-III (max 30) and S-1 (max 35) limits are respected via prodi/jabatan", a
   });
   const rD3 = await d3Old.dispatch({ type: "GET_PAGE_AGE_GUARD_STATUS" });
   assert.equal(rD3.guard.blocked, true);
-  assert.equal(rD3.guard.tmsId, "3p");
+  assert.equal(rD3.guard.tmsId, "3r");
 
   const s1Ok = buildDetailHarness({
     tglKtpDmy: "26-11-1996",
@@ -525,7 +525,7 @@ test("D-III (max 30) and S-1 (max 35) limits are respected via prodi/jabatan", a
   });
   const rS1Old = await s1Old.dispatch({ type: "GET_PAGE_AGE_GUARD_STATUS" });
   assert.equal(rS1Old.guard.blocked, true);
-  assert.equal(rS1Old.guard.tmsId, "3q");
+  assert.equal(rS1Old.guard.tmsId, "3s");
 });
 
 test("Manual click on Transkrip Valid toggle (checkbox or label) is HELD when age is TMS; hold keeps unchecked, override allows", async () => {

@@ -16,10 +16,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-CACHE_PATH = Path("/home/asus/Verif CPNS 2026/verdok-copilot/data/pelamar_index.json")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CACHE_PATH = REPO_ROOT / "data" / "pelamar_index.json"
 LOCAL_SEARCH_DIRS = [
-    Path("/home/asus/Downloads"),
-    Path("/home/asus/Verif CPNS 2026"),
+    Path.home() / "Downloads",
+    REPO_ROOT,
 ]
 NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 

@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """
 Generate rules_2026.json from official Kemenkum CPNS 2026 Excel template.
-Source: Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2 (4th copy).xlsx (10 Dec 2026)
+Source: Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2.xlsx (14 Dec 2026)
 """
 
 import json
 import re
+import sys
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-BASE_DIR = Path("/home/asus/Verif CPNS 2026")
-XLSX_PATH = BASE_DIR / "Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2 (4th copy).xlsx"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_XLSX_PATH = Path.home() / "Downloads" / "Penting" / "Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2.xlsx"
 OUT_PATHS = [
-    BASE_DIR / "verdok-copilot" / "data" / "rules_2026.json",
-    BASE_DIR / "verdok-copilot" / "extension" / "rules_2026.json",
+    REPO_ROOT / "data" / "rules_2026.json",
+    REPO_ROOT / "extension" / "rules_2026.json",
 ]
 
 NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -78,7 +79,7 @@ def parse_tms_templates(rows: list[dict[str, str]]) -> list[dict[str, str]]:
             if r["A"].upper().startswith("NOTES"):
                 break
             current_group = r["A"].replace(".0", "")
-        sub = r.get("B", "")
+        sub = r.get("B", "").strip().lower()
         if r.get("C"):
             current_doc = r["C"]
         doc = r.get("C") or current_doc
@@ -218,8 +219,7 @@ def parse_kualdik(rows: list[dict[str, str]]) -> dict[str, dict]:
             d_items = [p for p in split_multi_prodi(r["D"]) if not is_kualdik_policy_note(p)]
             for p in d_items:
                 add_dedup_prodi(entry["prodi_ms"], seen["prodi_ms"], p)
-                if len(current_col_c) == 1:
-                    base_c = current_col_c[0]
+                for base_c in current_col_c:
                     eq_list = entry["prodi_ms_equivalents"].setdefault(base_c, [])
                     eq_keys = {norm_dedup_key(x) for x in eq_list}
                     if norm_dedup_key(p) not in eq_keys:
@@ -247,7 +247,8 @@ def parse_kualdik(rows: list[dict[str, str]]) -> dict[str, dict]:
 
 
 def main():
-    sheets = read_xlsx_sheets(XLSX_PATH)
+    xlsx_path = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_XLSX_PATH
+    sheets = read_xlsx_sheets(xlsx_path)
     tms_templates = parse_tms_templates(sheets["Template Penolakan TMS 2026"])
     jabatan_map = parse_kualdik(sheets["KOMPULIR KUALDIK"])
 
@@ -267,7 +268,7 @@ def main():
                 "max_tahun": 28,
                 "min_tgl_lahir": "1998-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3o",
+                "tms_template_id": "3q",
             },
             "D-III": {
                 "label": "Diploma III (D-III)",
@@ -275,7 +276,7 @@ def main():
                 "max_tahun": 30,
                 "min_tgl_lahir": "1996-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3p",
+                "tms_template_id": "3r",
             },
             "D-IV": {
                 "label": "Diploma IV (D-IV)",
@@ -283,7 +284,7 @@ def main():
                 "max_tahun": 35,
                 "min_tgl_lahir": "1991-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3q",
+                "tms_template_id": "3s",
             },
             "S-1": {
                 "label": "Strata 1 (S-1)",
@@ -291,7 +292,7 @@ def main():
                 "max_tahun": 35,
                 "min_tgl_lahir": "1991-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3q",
+                "tms_template_id": "3s",
             },
             "S-2": {
                 "label": "Strata 2 (S-2)",
@@ -299,14 +300,14 @@ def main():
                 "max_tahun": 35,
                 "min_tgl_lahir": "1991-11-27",
                 "max_tgl_lahir": "2008-11-27",
-                "tms_template_id": "3q",
+                "tms_template_id": "3s",
             },
         },
         "formasi_checklist": {
             "Umum": [
                 "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
                 "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-                "Transkrip / Daftar Nilai Asli Berwarna (SLTA: wajib Transkrip Nilai / Daftar Nilai / Transkrip Nilai Rapor / Semester — SKHU/SKHUN TMS 3m & buku rapor TMS 3t; toleransi kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi wajib lampir SS/sertifikat berlaku/jeda dari BAN-PT/LAM-PT/PDDIKTI)",
+                "Transkrip / Daftar Nilai Asli Berwarna (SLTA: wajib Transkrip Nilai / Daftar Nilai / Transkrip Nilai Rapor / Semester — SKHU/SKHUN TMS 3o & buku rapor TMS 3v; toleransi kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi wajib lampir SS/sertifikat berlaku/jeda dari BAN-PT/LAM-PT/PDDIKTI)",
             ],
             "Cum Laude": [
                 "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
@@ -317,14 +318,14 @@ def main():
             "Disabilitas": [
                 "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
                 "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-                "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; wajib SS/sertifikat Akreditasi berlaku/jeda, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3m)",
+                "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; wajib SS/sertifikat Akreditasi berlaku/jeda, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3o)",
                 "Surat Keterangan Dokter RS/Faskes Pemerintah (termasuk Puskesmas) atau RS TNI-Polri (Disabilitas Fisik UU 8/2016, mandiri tanpa alat bantu/orang lain)",
                 "Link Video YouTube di Biodata Diri Profil SSCASN (publik/bisa dibuka, bukan GDrive, tunjukkan kondisi fisik & aktivitas)",
             ],
             "OAP": [
                 "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
                 "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-                "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; wajib SS/sertifikat Akreditasi berlaku/jeda, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3m)",
+                "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; wajib SS/sertifikat Akreditasi berlaku/jeda, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3o)",
                 "Surat Keterangan OAP (Lurah/Kades/Kepala Kampung/Kepala Suku/Ketua MRP) + Akta Kelahiran/Suket Lahir Disdukcapil (1 PDF, nama pelamar & ortu konsisten)",
             ],
         },

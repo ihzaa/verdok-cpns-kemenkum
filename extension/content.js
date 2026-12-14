@@ -92,11 +92,11 @@
   const AGE_GUARD_MODAL_ID = "verdok-age-guard-modal";
   const AGE_CUTOFF = { year: 2026, month: 11, day: 27 };
   const AGE_LIMITS = {
-    SLTA: { minYears: 18, maxYears: 28, minDob: "1998-11-27", maxDob: "2008-11-27", tmsId: "3o" },
-    "D-III": { minYears: 18, maxYears: 30, minDob: "1996-11-27", maxDob: "2008-11-27", tmsId: "3p" },
-    "D-IV": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3q" },
-    "S-1": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3q" },
-    "S-2": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3q" },
+    SLTA: { minYears: 18, maxYears: 28, minDob: "1998-11-27", maxDob: "2008-11-27", tmsId: "3q" },
+    "D-III": { minYears: 18, maxYears: 30, minDob: "1996-11-27", maxDob: "2008-11-27", tmsId: "3r" },
+    "D-IV": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3s" },
+    "S-1": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3s" },
+    "S-2": { minYears: 18, maxYears: 35, minDob: "1991-11-27", maxDob: "2008-11-27", tmsId: "3s" },
   };
   let ageGuardOcrContext = null;
   let tmsGuardContext = null;
@@ -2410,7 +2410,7 @@
       maxYears: 35,
       minDob: "1991-11-27",
       maxDob: "2008-11-27",
-      tmsId: "3q",
+      tmsId: "3s",
     };
 
     const effectiveDob = d.tgl_lahir_ktp || d.tgl_lahir_ijazah || ctx?.ocrKtpDob || "";
@@ -2473,7 +2473,7 @@
     const nonAgeItems = [];
     for (const rawIt of rawContextItems) {
       if (!rawIt) continue;
-      const isAgeCode = ["3o", "3p", "3q"].includes(rawIt.tmsId) && /usia/i.test(rawIt.title || "");
+      const isAgeCode = ["3q", "3r", "3s"].includes(rawIt.tmsId) && /usia/i.test(rawIt.title || "");
       if (ageBlocked && isAgeCode) continue;
       const targetKind = resolveTmsCardKind(rawIt.cardKind, docSummary);
       const dedupeKey = `${targetKind}|${rawIt.tmsId}|${String(rawIt.title || "").toLowerCase()}`;

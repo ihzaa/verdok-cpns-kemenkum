@@ -2633,9 +2633,9 @@ def inspect_document_rules(
                 "title": f"BUKAN SLTA! Terdeteksi Dokumen {non_slta_level} ({non_slta_matched})",
                 "detail": (
                     f"Dokumen yang diunggah merupakan jenjang {non_slta_level} (bukan SMA/SMK/MA/Paket C/SLTA Sederajat). "
-                    "JANGAN centang Valid — pelamar SLTA wajib mengunggah Daftar Nilai / Transkrip Nilai asli jenjang SLTA/Sederajat (TMS 3n)."
+                    "JANGAN centang Valid — pelamar SLTA wajib mengunggah Daftar Nilai / Transkrip Nilai asli jenjang SLTA/Sederajat (TMS 3p)."
                 ),
-                "tms_id": "3n",
+                "tms_id": "3p",
             })
         elif _SLTA_SKL_RE.search(lower):
             findings.append({
@@ -2648,8 +2648,8 @@ def inspect_document_rules(
             findings.append({
                 "severity": "TMS",
                 "title": "Terdeteksi Rapor (Bukan Daftar Nilai / Transkrip SLTA)",
-                "detail": "Dokumen yang diunggah tampak seperti buku rapor, bukan Daftar Nilai / Transkrip Nilai / Transkrip Nilai Rapor / Semester SLTA resmi (TMS 3t).",
-                "tms_id": "3t",
+                "detail": "Dokumen yang diunggah tampak seperti buku rapor, bukan Daftar Nilai / Transkrip Nilai / Transkrip Nilai Rapor / Semester SLTA resmi (TMS 3v).",
+                "tms_id": "3v",
             })
         else:
             if _LEGALISIR_RE.search(full_text or ""):
@@ -2677,8 +2677,8 @@ def inspect_document_rules(
                 findings.append({
                     "severity": "WARN",
                     "title": "Indikasi Lulusan Sekolah Luar Negeri (SLTA) Tanpa Penyetaraan",
-                    "detail": "Sesuai Juknis Bab IV No. 3, lulusan sekolah luar negeri (SLTA) wajib melampirkan dokumen penyetaraan ijazah dari kementerian bidang pendidikan dasar & menengah (TMS 3s).",
-                    "tms_id": "3s",
+                    "detail": "Sesuai Juknis Bab IV No. 3, lulusan sekolah luar negeri (SLTA) wajib melampirkan dokumen penyetaraan ijazah dari kementerian bidang pendidikan dasar & menengah (TMS 3u).",
+                    "tms_id": "3u",
                 })
 
             title_ok, title_matched = detect_transkrip_title(full_text, doc_type="transkrip_slta", page_count=page_count)
@@ -2697,12 +2697,12 @@ def inspect_document_rules(
             elif skhu_label:
                 findings.append({
                     "severity": "TMS",
-                    "title": f"Terdeteksi '{skhu_label}' — Bukan Transkrip / Daftar Nilai (TMS 3m)",
+                    "title": f"Terdeteksi '{skhu_label}' — Bukan Transkrip / Daftar Nilai (TMS 3o)",
                     "detail": (
                         f"Dokumen berjudul {skhu_label} / Surat Keterangan tanpa judul 'Transkrip...' atau 'Daftar Nilai' "
-                        "tidak memenuhi syarat untuk pelamar SLTA (SKHU/SKHUN/SK tidak ditoleransi — TMS 3m)."
+                        "tidak memenuhi syarat untuk pelamar SLTA (SKHU/SKHUN/SK tidak ditoleransi — TMS 3o)."
                     ),
-                    "tms_id": "3m",
+                    "tms_id": "3o",
                 })
             else:
                 findings.append({
@@ -2724,7 +2724,7 @@ def inspect_document_rules(
                     "severity": "WARN",
                     "title": "Cap Stempel Bagian Bawah Tidak Terdeteksi",
                     "detail": "Cek visual apakah terdapat cap stempel basah & tanda tangan Kepala Sekolah di bagian bawah dokumen.",
-                    "tms_id": "3g",
+                    "tms_id": "3i",
                 })
 
     elif doc_type == "akreditasi":
@@ -2934,7 +2934,7 @@ def inspect_document_rules(
                 else ("Indikasi Surat Lahir Non-Disdukcapil (Bidan/Puskesmas/RS)" if has_non_dukcapil_birth else "Akta Disdukcapil Belum Terdeteksi")
             ),
             "detail": "Pastikan diterbitkan Disdukcapil (bukan hanya surat lahir bidan/puskesmas/RS), dan nama pelamar & ortu konsisten.",
-            "tms_id": "" if has_dukcapil else "8d",
+            "tms_id": "" if has_dukcapil else "8f",
         })
         findings.append({
             "severity": "MS" if has_oap_letter else "WARN",
@@ -2973,7 +2973,7 @@ def inspect_document_rules(
                     "tms_id": "8b",
                 })
 
-        # 8e: Konsistensi nama orang tua (ayah/ibu) antara Suket OAP vs Akta Kelahiran
+        # 8g: Konsistensi nama orang tua (ayah/ibu) antara Suket OAP vs Akta Kelahiran
         if page_texts and len(page_texts) >= 2:
             def _extract_parents(txt_p: str) -> dict[str, str]:
                 res_p = {"ayah": "", "ibu": ""}
@@ -3027,8 +3027,8 @@ def inspect_document_rules(
                 findings.append({
                     "severity": "WARN",
                     "title": f"Beda Nama Orang Tua Suket OAP vs Akta: {'; '.join(mismatches_p)}",
-                    "detail": "Sesuai Juknis Bab IV No. 7 (TMS 8e), nama pelamar & nama orang tua pada Akta Kelahiran wajib konsisten dengan Surat Keterangan OAP.",
-                    "tms_id": "8e",
+                    "detail": "Sesuai Juknis Bab IV No. 7 (TMS 8g), nama pelamar & nama orang tua pada Akta Kelahiran wajib konsisten dengan Surat Keterangan OAP.",
+                    "tms_id": "8g",
                 })
             elif matched_p:
                 findings.append({
@@ -3082,7 +3082,7 @@ def _skip_tier2_for_slta_no_ttl_label(
     )
 
 
-_TIER2_TMS_RECHECK_IDS = ("2g", "3f", "3m", "3n", "3t", "3j", "4a", "5a", "6b")
+_TIER2_TMS_RECHECK_IDS = ("2g", "2o", "3f", "3g", "3k", "3o", "3p", "3v", "4a", "5a", "6b")
 
 
 def _needs_precision_recheck(
@@ -3154,7 +3154,7 @@ def _needs_precision_recheck(
             "IPK Tidak Terbaca" in title
             or "Judul 'Transkrip Nilai" in title
             or "Indikasi Legalisir" in title
-            or f.get("tms_id") in ("3k", "3l")
+            or f.get("tms_id") in ("3l", "3m")
             or "Halaman Akreditasi PT & Prodi Tidak Terbaca" in title
             or "Baru Terdeteksi Akreditasi" in title
         ):
@@ -3240,7 +3240,7 @@ def _get_precision_recheck_reasons(
                 reasons.append("warn_judul_transkrip")
             elif "Indikasi Legalisir" in title:
                 reasons.append("warn_legalisir")
-            elif f.get("tms_id") in ("3k", "3l"):
+            elif f.get("tms_id") in ("3l", "3m"):
                 reasons.append(f"warn_ak_{f.get('tms_id')}")
             elif "Halaman Akreditasi PT & Prodi Tidak Terbaca" in title or "Baru Terdeteksi Akreditasi" in title:
                 reasons.append("warn_akreditasi_page")
@@ -3332,7 +3332,7 @@ def _select_precision_recheck_pages(
         needs_ak_recheck = any(
             f.get("severity") == "WARN"
             and (
-                f.get("tms_id") in ("3k", "3l")
+                f.get("tms_id") in ("3l", "3m")
                 or "Halaman Akreditasi PT & Prodi Tidak Terbaca" in f.get("title", "")
                 or "Baru Terdeteksi Akreditasi" in f.get("title", "")
             )

@@ -5,7 +5,7 @@ Implements deterministic, fast (<10ms) checks strictly following:
 - Pengumuman SEK.2-KP.02.01-326 tanggal 27 November 2026
 - Juknis Verifikasi Dokumen CPNS Kemenkum 2026 (Bab III & IV)
 - Bahan Verdok CPNS 2026 v2 (Slide 12)
-- Template Penolakan TMS v2 (kode 3a–3u, 4a–4f)
+- Template Penolakan TMS v2 (kode 2o, 3a–3w, 4a–4f)
 """
 
 from __future__ import annotations
@@ -198,6 +198,10 @@ _INLINE_AKRED_GRADE_LINE_RE = re.compile(
 _INLINE_AKRED_LABEL_END_RE = _INLINE_AKRED_HEADER_ONLY_RE
 _INLINE_COURSE_ROW_PREFIX_RE = re.compile(r"^\s*\d{1,3}\s*[.)]?\s+")
 
+_STANDAR_KOMPETENSI_UTAMA_RE = re.compile(
+    r"(?:tr[a4][nm][s5]?k?r?[il1][pb](?:t|s[il1])?\s+)?standar\s+kompetens[il1]\s+utama",
+    re.IGNORECASE,
+)
 _S1_JENJANG_STRONG_RE = re.compile(
     r"\bs[\-\s]?1\b|\bstrata[\s\-]*(?:1|satu|i)\b|"
     r"\bprogram\s+sarjana\b(?!\s+terapan)|"
@@ -1803,6 +1807,7 @@ def evaluate_s1_transkrip_document(
     prodi_found = ""
     prodi_matches_ref: bool | None = None
     legalisir_detected = False
+    standar_kompetensi_utama = False
     title_ok = False
     title_matched = ""
     transkrip_tte = False
@@ -1830,9 +1835,9 @@ def evaluate_s1_transkrip_document(
             "detail": (
                 f"PDF berisi {page_count} halaman yang seluruhnya merupakan dokumen/tangkapan layar Akreditasi "
                 f"(hal {akred_only_lbl}) tanpa halaman Transkrip Nilai. "
-                "Transkrip Nilai asli wajib diunggah bersama bukti Akreditasi (TMS 2m)."
+                "Transkrip Nilai asli wajib diunggah bersama bukti Akreditasi (TMS 2o)."
             ),
-            "tms_id": "2m",
+            "tms_id": "2o",
         })
     else:
         # 1. Color & blur specifically on Transkrip pages (prevents B&W Transkrip hiding behind colored BAN-PT cert!)
@@ -1917,7 +1922,7 @@ def evaluate_s1_transkrip_document(
                     "severity": "TMS",
                     "title": f"IPK Transkrip TMS: {ipk_found:.2f} (< 2,75)",
                     "detail": "IPK pada Transkrip Nilai di bawah batas minimal 2,75 (skala 4,00).",
-                    "tms_id": "3j",
+                    "tms_id": "3k",
                 })
             elif ref_ipk_val is not None:
                 if abs(ipk_found - ref_ipk_val) < 0.005:
@@ -1933,8 +1938,8 @@ def evaluate_s1_transkrip_document(
                     findings.append({
                         "severity": "WARN",
                         "title": f"Beda IPK: Transkrip {ipk_found:.2f} ≠ SSCASN {ref_ipk_val:.2f}",
-                        "detail": f"Cek visual angka IPK di Transkrip ({ipk_found:.2f}) vs SSCASN/PDDIKTI ({ref_ipk_val:.2f}) — TMS 3k jika benar berbeda.",
-                        "tms_id": "3k",
+                        "detail": f"Cek visual angka IPK di Transkrip ({ipk_found:.2f}) vs SSCASN/PDDIKTI ({ref_ipk_val:.2f}) — TMS 3l jika benar berbeda.",
+                        "tms_id": "3l",
                     })
             else:
                 findings.append({
@@ -1967,17 +1972,25 @@ def evaluate_s1_transkrip_document(
                 findings.append({
                     "severity": "WARN",
                     "title": f"Beda Prodi: Transkrip \"{prodi_found}\" vs SSCASN \"{ref_prodi}\"",
-                    "detail": "Periksa nomenklatur Program Studi pada Transkrip asli vs SSCASN & Kompulir Kualdik (TMS 3l jika tidak sesuai jabatan).",
-                    "tms_id": "3l",
+                    "detail": "Periksa nomenklatur Program Studi pada Transkrip asli vs SSCASN & Kompulir Kualdik (TMS 3m jika tidak sesuai jabatan).",
+                    "tms_id": "3m",
                 })
 
-        # 4. SKL / Legalisir / Title / Pengesahan (Cap Basah OR TTE/QR OR 6 PT Toleransi) on Transkrip pages
+        # 4. SKL / Standar Kompetensi Utama / Legalisir / Title / Pengesahan (Cap Basah OR TTE/QR OR 6 PT Toleransi) on Transkrip pages
         if skl_re.search(tr_lower):
             findings.append({
                 "severity": "TMS",
                 "title": "Terdeteksi 'Transkrip Sementara / SKL'",
                 "detail": "Juknis mensyaratkan Transkrip Nilai asli resmi, bukan Transkrip Sementara atau SKL.",
                 "tms_id": "3f",
+            })
+        elif _STANDAR_KOMPETENSI_UTAMA_RE.search(tr_text):
+            standar_kompetensi_utama = True
+            findings.append({
+                "severity": "TMS",
+                "title": "Terdeteksi 'Transkrip Standar Kompetensi Utama' (TMS 3g)",
+                "detail": "Dokumen yang diunggah menggunakan Transkrip Standar Kompetensi Utama, bukan Transkrip Nilai akademik resmi sesuai persyaratan (TMS 3g).",
+                "tms_id": "3g",
             })
         else:
             legalisir_detected = bool(legalisir_re.search(tr_text))
@@ -2072,8 +2085,8 @@ def evaluate_s1_transkrip_document(
                 findings.append({
                     "severity": "WARN",
                     "title": "Cap Stempel / TTE pada Halaman Transkrip Tidak Terdeteksi",
-                    "detail": "Cek visual apakah terdapat cap stempel basah / TTE & TTD pejabat berwenang pada halaman Transkrip (TMS 3e/3g).",
-                    "tms_id": "3g",
+                    "detail": "Cek visual apakah terdapat cap stempel basah / TTE & TTD pejabat berwenang pada halaman Transkrip (TMS 3e/3i).",
+                    "tms_id": "3i",
                 })
 
         # 5. Foreign University (PTLN) & Non-S1 degree guards
@@ -2090,8 +2103,8 @@ def evaluate_s1_transkrip_document(
                 findings.append({
                     "severity": "WARN",
                     "title": "Indikasi Lulusan PT Luar Negeri Tanpa Penyetaraan!",
-                    "detail": "Pelamar PTLN wajib melampirkan Penyetaraan Ijazah & Konversi IPK (TMS 3r) serta Penyetaraan Akreditasi (TMS 4f).",
-                    "tms_id": "3r",
+                    "detail": "Pelamar PTLN wajib melampirkan Penyetaraan Ijazah & Konversi IPK (TMS 3t) serta Penyetaraan Akreditasi (TMS 4f).",
+                    "tms_id": "3t",
                 })
 
         non_s1_jenjang_found = detect_non_s1_jenjang(tr_text)
@@ -2101,9 +2114,9 @@ def evaluate_s1_transkrip_document(
                 "title": f"Terdeteksi Jenjang Non-S-1 ({non_s1_jenjang_found}) pada Transkrip",
                 "detail": (
                     f"Terbaca penanda jenjang {non_s1_jenjang_found} pada halaman Transkrip tanpa penanda S-1. "
-                    "Pastikan pelamar benar lulusan S-1 sesuai kualifikasi jabatan (TMS 3n jika bukan S-1)."
+                    "Pastikan pelamar benar lulusan S-1 sesuai kualifikasi jabatan (TMS 3p jika bukan S-1)."
                 ),
-                "tms_id": "3n",
+                "tms_id": "3p",
             })
 
     # 6. Graduation date & Accreditation check (Formasi Umum / Disabilitas / OAP vs Cum Laude)
@@ -2338,6 +2351,7 @@ def evaluate_s1_transkrip_document(
         "cap_basah_exempt_pt": cap_basah_exempt_pt,
         "transkrip_color": tr_is_color,
         "legalisir_detected": legalisir_detected,
+        "standar_kompetensi_utama": standar_kompetensi_utama,
         "lost_doc_exception": lost_doc_exception,
         "ipk_found": ipk_found,
         "ipk_matches_ref": ipk_matches_ref,

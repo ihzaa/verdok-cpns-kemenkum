@@ -381,27 +381,27 @@ test("rules_engine evaluateS1BiodataInstantTms hits ONLY on strict TMS (Usia/IPK
   assert.equal(clean.hit, false);
   assert.equal(clean.reasons.length, 0);
 
-  // Usia > 35 (TMS 3q)
+  // Usia > 35 (TMS 3s)
   const tmsUsia = engine.checkUsia("1989-01-10", "1989-01-10", "S-1", RULES);
   const hitUsia = engine.evaluateS1BiodataInstantTms({ usiaChecks: tmsUsia, prodiCheck: msProdi, ipkCheck: msIpk });
   assert.equal(hitUsia.hit, true);
-  assert.equal(hitUsia.tmsId, "3q");
+  assert.equal(hitUsia.tmsId, "3s");
 
-  // IPK < 2.75 (TMS 3j)
+  // IPK < 2.75 (TMS 3k)
   const tmsIpk = engine.checkIpk("2.60", "S-1");
   const hitIpk = engine.evaluateS1BiodataInstantTms({ usiaChecks: msUsia, prodiCheck: msProdi, ipkCheck: tmsIpk });
   assert.equal(hitIpk.hit, true);
-  assert.equal(hitIpk.tmsId, "3j");
+  assert.equal(hitIpk.tmsId, "3k");
 
-  // Prodi TMS (TMS 3l)
+  // Prodi TMS (TMS 3m)
   const tmsProdi = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Kedokteran Hewan", "S-1", RULES);
   const hitProdi = engine.evaluateS1BiodataInstantTms({ usiaChecks: msUsia, prodiCheck: tmsProdi, ipkCheck: msIpk });
   assert.equal(hitProdi.hit, true);
-  assert.equal(hitProdi.tmsId, "3l");
+  assert.equal(hitProdi.tmsId, "3m");
 
   // Kompulir WARN + DOB conflict-only WARN must NOT trigger instant TMS hit
   const warnConflictUsia = engine.checkUsia("1999-05-10", "1998-05-10", "S-1", RULES);
-  const warnKompulir = { severity: "WARN", title: "PERLU KOMPULIR", detail: "Cek sheet", tms_id: "3l" };
+  const warnKompulir = { severity: "WARN", title: "PERLU KOMPULIR", detail: "Cek sheet", tms_id: "3m" };
   const noHitWarn = engine.evaluateS1BiodataInstantTms({
     usiaChecks: warnConflictUsia,
     prodiCheck: warnKompulir,
@@ -1135,13 +1135,13 @@ test("Audit C2: evaluateS1BiodataInstantTms catches Usia TMS even with KTP/Ijaza
   const usiaKtpTmsConflict = engine.checkUsia("1989-01-01", "1995-01-01", "S-1", RULES);
   const hitA = engine.evaluateS1BiodataInstantTms({ usiaChecks: usiaKtpTmsConflict, prodiCheck: msProdi, ipkCheck: msIpk });
   assert.equal(hitA.hit, true, "must NOT suppress KTP Usia TMS when Ijazah DOB differs");
-  assert.equal(hitA.tmsId, "3q");
+  assert.equal(hitA.tmsId, "3s");
 
   // Case B: Trap #1 — KTP DOB is MS (1995-01-01) while Ijazah DOB is > 35 (1989-01-01)
   const usiaTrap1 = engine.checkUsia("1995-01-01", "1989-01-01", "S-1", RULES);
   const hitB = engine.evaluateS1BiodataInstantTms({ usiaChecks: usiaTrap1, prodiCheck: msProdi, ipkCheck: msIpk });
   assert.equal(hitB.hit, true, "must catch Trap #1 Ijazah DOB exceeding S-1 age limit");
-  assert.equal(hitB.tmsId, "3q");
+  assert.equal(hitB.tmsId, "3s");
 
   // Case C: Both DOBs are MS (1999 vs 1998) -> conflict WARN only, NOT age TMS
   const usiaMsConflict = engine.checkUsia("1999-05-10", "1998-05-10", "S-1", RULES);
@@ -2347,7 +2347,7 @@ test("MS-only Stage 3 fail-fast skip: skips at Transkrip stage WITHOUT KTP/Lamar
       nik: "3273011910991106",
       trOverride: {
         checks: { non_s1_jenjang_found: "D-IV" },
-        findings: [{ severity: "WARN", title: "Terdeteksi Jenjang Non-S-1 (D-IV) pada Transkrip", tms_id: "3n" }],
+        findings: [{ severity: "WARN", title: "Terdeteksi Jenjang Non-S-1 (D-IV) pada Transkrip", tms_id: "3p" }],
       },
     },
   ];

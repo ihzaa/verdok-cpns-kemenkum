@@ -374,7 +374,7 @@ class TestTranskripSltaRules(unittest.TestCase):
         Kepala Sekolah
         """
         findings = inspect_document_rules("transkrip_slta", text, 1, self.quality_ok)
-        self.assertFalse(any(f["tms_id"] == "3t" for f in findings))
+        self.assertFalse(any(f["tms_id"] == "3v" for f in findings))
         self.assertTrue(any(f["severity"] == "WARN" and "Judul" in f["title"] for f in findings))
 
     def test_actual_rapor_still_flagged_tms_3s(self):
@@ -386,7 +386,7 @@ class TestTranskripSltaRules(unittest.TestCase):
             Kelas XI Semester 3
             """
             findings = inspect_document_rules("transkrip_slta", text, 1, self.quality_ok)
-            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3t" for f in findings), (hdr, findings))
+            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3v" for f in findings), (hdr, findings))
 
     def test_daftar_nilai_smk_with_rata_rata_rapor_and_noisy_ocr_not_flagged_tms_3s(self):
         text = """
@@ -400,7 +400,7 @@ class TestTranskripSltaRules(unittest.TestCase):
         1 Pendidikan Agama 80 83
         """
         findings = inspect_document_rules("transkrip_slta", text, 1, self.quality_ok)
-        self.assertFalse(any(f["tms_id"] == "3t" for f in findings))
+        self.assertFalse(any(f["tms_id"] == "3v" for f in findings))
         self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in findings))
         self.assertTrue(any(f["severity"] == "MS" and "Judul" in f["title"] for f in findings))
 
@@ -427,7 +427,7 @@ class TestTranskripSltaRules(unittest.TestCase):
         """
         quality_no_stamp = {**self.quality_ok, "any_bottom_stamp": False}
         findings = inspect_document_rules("transkrip_slta", text, 1, quality_no_stamp)
-        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3g" and "Stempel" in f["title"] for f in findings))
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3i" and "Stempel" in f["title"] for f in findings))
 
     def test_legalisir_stamp_text_warns_3d(self):
         text = """
@@ -826,7 +826,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertTrue(res["checks"]["title_ok"])
         self.assertFalse(res["checks"]["bottom_stamp"])
         self.assertEqual(res["ocr_tier"], "fast_v6")
-        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3g" for f in res["findings"]))
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3i" for f in res["findings"]))
 
     def test_front_page_ijazah_with_stamp_escalates_and_warns_missing_title(self):
         ref = {"nik": "", "nama": "BUDI SANTOSO", "tempat_lahir": "BANDUNG", "tgl_lahir": "1999-10-19"}
@@ -875,15 +875,15 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         Tahun Pelajaran 2018/2019
         Kepala Sekolah
         """
-        # SKHUN is now TMS 3m regardless of graduation year (<2024 or >=2024)
+        # SKHUN is TMS 3o regardless of graduation year (<2024 or >=2024)
         for ref_arg in ({"tahun_lulus": "2019"}, {"tahun_lulus": "2024"}, {}):
             f_res = inspect_document_rules(
                 "transkrip_slta", skhun_txt, 1, self.quality_ok, reference=ref_arg
             )
-            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in f_res), (ref_arg, f_res))
+            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3o" for f in f_res), (ref_arg, f_res))
             self.assertFalse(any(f["severity"] == "MS" and "Judul Dokumen Sesuai" in f["title"] for f in f_res), f_res)
 
-        # End-to-end analyze_bytes checks.title_ok=False, checks.skhu_detected=True, and emits TMS 3m across graduation years
+        # End-to-end analyze_bytes checks.title_ok=False, checks.skhu_detected=True, and emits TMS 3o across graduation years
         doc = pymupdf.open()
         page = doc.new_page(width=595, height=842)
         page.insert_text((60, 80), skhun_txt + "\nNilai Bahasa Indonesia 88 Matematika 90 Bahasa Inggris 89 IPA 91", fontsize=11)
@@ -900,17 +900,17 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
             )
             self.assertFalse(r_yr["checks"]["title_ok"], (yr, r_yr["checks"]))
             self.assertTrue(r_yr["checks"]["skhu_detected"], (yr, r_yr["checks"]))
-            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in r_yr["findings"]), r_yr["findings"])
+            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3o" for f in r_yr["findings"]), r_yr["findings"])
             self.assertFalse(any(f["severity"] == "MS" and "Judul" in f["title"] for f in r_yr["findings"]), r_yr["findings"])
 
-        # Tier-2 precision recheck must verify scanned SLTA SKHUN (TMS 3m)
+        # Tier-2 precision recheck must verify scanned SLTA SKHUN (TMS 3o)
         self.assertTrue(
             _needs_precision_recheck(
                 detected_type="transkrip_slta",
                 had_scanned_pages=True,
                 mean_score=0.95,
                 min_boxes=30,
-                findings=[{"severity": "TMS", "title": "Terdeteksi 'SKHUN' — Bukan Transkrip / Daftar Nilai (TMS 3m)", "tms_id": "3m"}],
+                findings=[{"severity": "TMS", "title": "Terdeteksi 'SKHUN' — Bukan Transkrip / Daftar Nilai (TMS 3o)", "tms_id": "3o"}],
                 identity={"nik": "", "nama": "BUDI SANTOSO", "tempat_lahir": "BANDUNG", "tgl_lahir": "2001-05-12"},
                 cross_check={"has_mismatch": False, "fields": {}, "findings": []},
                 full_text=skhun_txt,
@@ -936,10 +936,10 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         """
         for ref_arg in ({"tahun_lulus": "2018"}, {}, {"tahun_lulus": "2024"}):
             f_res = inspect_document_rules("transkrip_slta", skhu_txt, 1, self.quality_ok, reference=ref_arg)
-            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in f_res), (ref_arg, f_res))
-            self.assertFalse(any(f["tms_id"] == "3t" for f in f_res), (ref_arg, f_res))
+            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3o" for f in f_res), (ref_arg, f_res))
+            self.assertFalse(any(f["tms_id"] == "3v" for f in f_res), (ref_arg, f_res))
 
-        # End-to-end analyze_bytes checks.title_ok=False, skhu_detected=True, TMS 3m
+        # End-to-end analyze_bytes checks.title_ok=False, skhu_detected=True, TMS 3o
         doc = pymupdf.open()
         page = doc.new_page(width=595, height=842)
         page.insert_text((60, 80), skhu_txt, fontsize=11)
@@ -955,9 +955,9 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         )
         self.assertFalse(r_2018["checks"]["title_ok"], r_2018["checks"])
         self.assertTrue(r_2018["checks"]["skhu_detected"], r_2018["checks"])
-        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in r_2018["findings"]), r_2018["findings"])
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3o" for f in r_2018["findings"]), r_2018["findings"])
 
-        # All SKHU/SKHUN/SHUN/SK variants without Transkrip... or Daftar Nilai -> TMS 3m
+        # All SKHU/SKHUN/SHUN/SK variants without Transkrip... or Daftar Nilai -> TMS 3o
         for variant_hdr in (
             "SHKU\nSEKOLAH MENENGAH ATAS",
             "SKHUS SMA NEGERI 1",
@@ -974,7 +974,7 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
                 "transkrip_slta", f"{variant_hdr}\nTahun Pelajaran 2018/2019", 1, self.quality_ok,
                 reference={"tahun_lulus": "2019"},
             )
-            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in f_var), (variant_hdr, f_var))
+            self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3o" for f in f_var), (variant_hdr, f_var))
 
         # Genuine Transkrip... / Daftar Nilai SLTA (including Juknis 10 Dec Transkrip Rapor / Semester) MUST pass MS
         for ok_hdr in (
@@ -988,7 +988,7 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
             "TRANSKRIP\nSEKOLAH MENENGAH ATAS\nNama : BUDI",
         ):
             f_ok = inspect_document_rules("transkrip_slta", ok_hdr, 1, self.quality_ok)
-            self.assertFalse(any(f["severity"] == "TMS" and f["tms_id"] in ("3f", "3m", "3t") for f in f_ok), (ok_hdr, f_ok))
+            self.assertFalse(any(f["severity"] == "TMS" and f["tms_id"] in ("3f", "3o", "3v") for f in f_ok), (ok_hdr, f_ok))
             self.assertTrue(any(f["severity"] == "MS" and "Judul Dokumen Sesuai" in f["title"] for f in f_ok), (ok_hdr, f_ok))
 
         # False-positive guards: surname 'SHU' on front Ijazah, prose attachment line, decree citation on Ijazah, and SKL
@@ -997,14 +997,14 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
             "transkrip_slta", ijazah_shu_name, 1, self.quality_ok, reference={"tahun_lulus": "2018"}
         )
         self.assertTrue(any(f["severity"] == "WARN" and "Tidak Terbaca" in f["title"] for f in f_name), f_name)
-        self.assertFalse(any(f["tms_id"] in ("3f", "3m") for f in f_name), f_name)
+        self.assertFalse(any(f["tms_id"] in ("3f", "3o") for f in f_name), f_name)
 
         prose_mention = "SURAT LAMARAN\n4. Scan berwarna SKHU asli\nHormat saya"
         f_prose = inspect_document_rules(
             "transkrip_slta", prose_mention, 1, self.quality_ok, reference={"tahun_lulus": "2018"}
         )
         self.assertTrue(any(f["severity"] == "WARN" and "Tidak Terbaca" in f["title"] for f in f_prose), f_prose)
-        self.assertFalse(any(f["tms_id"] in ("3f", "3m") for f in f_prose), f_prose)
+        self.assertFalse(any(f["tms_id"] in ("3f", "3o") for f in f_prose), f_prose)
 
         # SKL stays TMS 3f (Excel row 3f = SKL / TRANSKIP NILAI SEMENTARA)
         skl_with_skhu = "SURAT KETERANGAN LULUS\nPengganti sementara sebelum SKHU diterbitkan"
@@ -1033,7 +1033,7 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
             "transkrip_slta", shun_smp_txt, 1, self.quality_ok, reference={"tahun_lulus": "2019"}
         )
         self.assertTrue(
-            any(f["severity"] == "TMS" and f["tms_id"] == "3n" and "SMP" in f["title"] for f in f_smp),
+            any(f["severity"] == "TMS" and f["tms_id"] == "3p" and "SMP" in f["title"] for f in f_smp),
             f_smp,
         )
         self.assertFalse(
@@ -1061,7 +1061,7 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         self.assertFalse(r_smp["checks"]["title_ok"], r_smp["checks"])
         self.assertEqual(r_smp["checks"]["non_slta_level"], "SMP")
         self.assertTrue(
-            any(f["severity"] == "TMS" and f["tms_id"] == "3n" for f in r_smp["findings"]),
+            any(f["severity"] == "TMS" and f["tms_id"] == "3p" for f in r_smp["findings"]),
             r_smp["findings"],
         )
 
@@ -1082,7 +1082,7 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
             self.assertEqual(lvl, expected_lvl, (expected_lvl, sample_txt, lvl))
             f_case = inspect_document_rules("transkrip_slta", sample_txt, 1, self.quality_ok)
             self.assertTrue(
-                any(f["severity"] == "TMS" and f["tms_id"] == "3n" for f in f_case),
+                any(f["severity"] == "TMS" and f["tms_id"] == "3p" for f in f_case),
                 (expected_lvl, f_case),
             )
             self.assertFalse(
@@ -1104,7 +1104,7 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
                 "transkrip_slta", ok_txt, 1, self.quality_ok, reference={"tahun_lulus": "2019"}
             )
             self.assertFalse(
-                any(f["tms_id"] == "3n" for f in f_ok),
+                any(f["tms_id"] == "3p" for f in f_ok),
                 (ok_txt, f_ok),
             )
             self.assertTrue(
@@ -1112,23 +1112,23 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
                 (ok_txt, f_ok),
             )
 
-        # SHUN SMA is recognized as SLTA (NOT 3n non-SLTA), and now flagged TMS 3m (SKHUN/SHUN TMS per 10 Dec XLSX)
+        # SHUN SMA is recognized as SLTA (NOT 3p non-SLTA), and flagged TMS 3o (SKHUN/SHUN TMS)
         shun_sma_txt = "SERTIFIKAT HASIL UJIAN NASIONAL\nSEKOLAH MENENGAH ATAS\nTAHUN PELAJARAN 2018/2019\nNama : BUDI"
         self.assertEqual(detect_non_slta_level(shun_sma_txt), ("", ""))
         f_shun_sma = inspect_document_rules(
             "transkrip_slta", shun_sma_txt, 1, self.quality_ok, reference={"tahun_lulus": "2019"}
         )
-        self.assertFalse(any(f["tms_id"] == "3n" for f in f_shun_sma), f_shun_sma)
-        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3m" for f in f_shun_sma), f_shun_sma)
+        self.assertFalse(any(f["tms_id"] == "3p" for f in f_shun_sma), f_shun_sma)
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3o" for f in f_shun_sma), f_shun_sma)
 
-        # 4. Tier-2 precision escalation must double-check Tier-1 TMS 3n on scanned documents
+        # 4. Tier-2 precision escalation must double-check Tier-1 TMS 3p on scanned documents
         self.assertTrue(
             _needs_precision_recheck(
                 detected_type="transkrip_slta",
                 had_scanned_pages=True,
                 mean_score=0.95,
                 min_boxes=30,
-                findings=[{"severity": "TMS", "title": "BUKAN SLTA! Terdeteksi Dokumen SMP", "tms_id": "3n"}],
+                findings=[{"severity": "TMS", "title": "BUKAN SLTA! Terdeteksi Dokumen SMP", "tms_id": "3p"}],
                 identity={"nik": "", "nama": "MAY WATI", "tempat_lahir": "TANGERANG", "tgl_lahir": "2000-04-09"},
                 cross_check={"has_mismatch": False, "fields": {}, "findings": []},
                 full_text=shun_smp_txt,
@@ -1390,7 +1390,7 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
             "Nama : YOHANES WENDA\nNama Ayah : DOMINGGUS KOGOYA\nNama Ibu : MARIA TABUNI"
         )
         f_diff = inspect_document_rules("oap", p_suket + "\n\n" + p_akta_diff, 2, self.quality_ok, page_texts=[p_suket, p_akta_diff])
-        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "8e" for f in f_diff), f_diff)
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "8g" for f in f_diff), f_diff)
 
     def test_audit_regressions_tujuan_lampiran_truncation_disabilitas_and_abbreviated_agencies(self):
         import re

@@ -52,23 +52,23 @@ test("collectActiveTmsGuardItems extracts Surat Lamaran 2g TMS and ignores 2f/MS
   assert.ok(items[0].key);
 });
 
-test("collectActiveTmsGuardItems extracts Biodata TMS (usia, prodi 3l, ipk 3j) and ignores Biodata WARNs", () => {
+test("collectActiveTmsGuardItems extracts Biodata TMS (usia, prodi 3m, ipk 3k) and ignores Biodata WARNs", () => {
   const items = engine.collectActiveTmsGuardItems({
     usiaChecks: [
-      { severity: "TMS", title: "USIA TMS (Terlalu Tua)", detail: "36 thn", tms_id: "3q" },
+      { severity: "TMS", title: "USIA TMS (Terlalu Tua)", detail: "36 thn", tms_id: "3s" },
       { severity: "WARN", title: "PERBEDAAN Tgl Lahir KTP vs Ijazah!", detail: "Cek", tms_id: "" },
     ],
-    prodiCheck: { severity: "TMS", title: "Prodi Tidak Cocok", detail: "Tidak sesuai", tms_id: "3l" },
-    ipkCheck: { severity: "TMS", title: "IPK TMS (2.50 < 2,75)", detail: "Kurang dari 2,75", tms_id: "3j" },
+    prodiCheck: { severity: "TMS", title: "Prodi Tidak Cocok", detail: "Tidak sesuai", tms_id: "3m" },
+    ipkCheck: { severity: "TMS", title: "IPK TMS (2.50 < 2,75)", detail: "Kurang dari 2,75", tms_id: "3k" },
   });
 
   assert.equal(items.length, 3);
   assert.deepEqual(
     JSON.parse(JSON.stringify(items)).map((x) => ({ cardKind: x.cardKind, source: x.source, tmsId: x.tmsId })),
     [
-      { cardKind: "transkrip", source: "biodata", tmsId: "3q" },
-      { cardKind: "transkrip", source: "biodata", tmsId: "3l" },
-      { cardKind: "transkrip", source: "biodata", tmsId: "3j" },
+      { cardKind: "transkrip", source: "biodata", tmsId: "3s" },
+      { cardKind: "transkrip", source: "biodata", tmsId: "3m" },
+      { cardKind: "transkrip", source: "biodata", tmsId: "3k" },
     ]
   );
 
@@ -88,7 +88,7 @@ test("collectActiveTmsGuardItems maps Transkrip TMS (3d/3f/3t/4a/2m) and ignores
       findings: [
         { severity: "TMS", title: "Terdeteksi 'SKL / Sementara'", tms_id: "3f" },
         { severity: "TMS", title: "Bukti Akreditasi PT & Prodi Tidak Terlampir", tms_id: "4a" },
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
       ],
     },
   });
@@ -106,7 +106,7 @@ test("collectActiveTmsGuardItems maps Transkrip TMS (3d/3f/3t/4a/2m) and ignores
       ok: true,
       corrupt: false,
       findings: [
-        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+        { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
         { severity: "WARN", title: "Masa Berlaku Akreditasi Perlu Dicek", tms_id: "4b" },
         { severity: "WARN", title: "Potensi Dokumen Buram", tms_id: "3a" },
       ],
@@ -152,7 +152,7 @@ test("collectActiveTmsGuardItems handles single docData normalization, ktp ignor
     docData: {
       ok: true,
       corrupt: false,
-      findings: [{ severity: "TMS", title: "BUKAN SLTA! Terdeteksi Dokumen S-1", tms_id: "3n" }],
+      findings: [{ severity: "TMS", title: "BUKAN SLTA! Terdeteksi Dokumen S-1", tms_id: "3p" }],
     },
   });
   assert.equal(sltaDoc.length, 1);
@@ -1244,7 +1244,7 @@ test("sidepanel Mode Cepat S-1 pushes Prodi/IPK/Transkrip/Lamaran TMS (ignoring 
               title_ok: true,
               bottom_stamp: true,
               transkrip_color: true,
-              prodi_found: "Hukum Ekonomi Syariah",
+              prodi_found: "Hukum Bisnis",
               prodi_matches_ref: false,
               ipk_found: 3.5,
               ipk_matches_ref: true,
@@ -1252,7 +1252,7 @@ test("sidepanel Mode Cepat S-1 pushes Prodi/IPK/Transkrip/Lamaran TMS (ignoring 
             },
             findings: [
               { severity: "TMS", title: "Bukti Akreditasi PT & Prodi Tidak Terlampir", tms_id: "4a" },
-              { severity: "WARN", title: "Beda Prodi: Hukum Ekonomi Syariah", tms_id: "3k" },
+              { severity: "WARN", title: "Beda Prodi: Hukum Bisnis", tms_id: "3m" },
             ],
           }),
         };
@@ -1409,7 +1409,7 @@ test("sidepanel Tab 1 runVerification merges biodata TMS and Tab 2 sendFileToOcr
 
   await h.waitInit();
 
-  // 1) Read page -> runVerification pushes biodata TMS (3l Prodi + 3j IPK) with mode: 'merge_source', source: 'biodata'
+  // 1) Read page -> runVerification pushes biodata TMS (3m Prodi + 3k IPK) with mode: 'merge_source', source: 'biodata'
   await h.getEl("btnReadPage").listeners.click[0]();
   await new Promise((r) => setTimeout(r, 10));
   const bioMsg = h.sentMessages.find((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" && m.source === "biodata");
@@ -1418,8 +1418,8 @@ test("sidepanel Tab 1 runVerification merges biodata TMS and Tab 2 sendFileToOcr
   assert.deepEqual(
     JSON.parse(JSON.stringify(bioMsg.tmsItems)).map((x) => ({ cardKind: x.cardKind, tmsId: x.tmsId })),
     [
-      { cardKind: "transkrip", tmsId: "3l" },
-      { cardKind: "transkrip", tmsId: "3j" },
+      { cardKind: "transkrip", tmsId: "3m" },
+      { cardKind: "transkrip", tmsId: "3k" },
     ]
   );
 
@@ -1637,7 +1637,7 @@ test("Full-Stack Live Wire: WARN-only and corrupt:true PDFs produce zero banner 
             identity: { nama: "RINA WARN", tgl_lahir: "2006-02-13" },
             cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
             findings: [
-              { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3g" },
+              { severity: "WARN", title: "Cap Stempel Bagian Bawah Tidak Terdeteksi", tms_id: "3i" },
               { severity: "WARN", title: "Cek visual akreditasi", tms_id: "4b" },
             ],
           }),
@@ -1735,8 +1735,8 @@ test("Full-Stack Live Wire: WARN-only and corrupt:true PDFs produce zero banner 
   assert.equal(corruptRun.c.getSubmitCalls(), 1, "corrupt:true SUBMIT VERIFIKASI must proceed immediately");
 });
 
-test("Audit fixes: content.js deduplicates S-1 Usia 3q cleanly and Tab 2 sendFileToOcr fails-closed on legacy 1-page inline MS", async () => {
-  // 1) content.js evaluatePageTmsGuard deduplicates S-1 3q usia while keeping non-age 3n (Jenjang)
+test("Audit fixes: content.js deduplicates S-1 Usia 3s cleanly and Tab 2 sendFileToOcr fails-closed on legacy 1-page inline MS", async () => {
+  // 1) content.js evaluatePageTmsGuard deduplicates S-1 3s usia while keeping non-age 3p (Jenjang)
   const h = buildContentTmsHarness({
     nik: "3214165102060091",
     tglKtpDmy: "26-11-1990",
@@ -1751,26 +1751,26 @@ test("Audit fixes: content.js deduplicates S-1 Usia 3q cleanly and Tab 2 sendFil
     jenjang: "S-1",
     hasUsiaTms: true,
     tmsItems: [
-      { key: "bio|transkrip|3q|usia", source: "biodata", cardKind: "transkrip", tmsId: "3q", title: "USIA TMS (Terlalu Tua)", detail: "" },
+      { key: "bio|transkrip|3s|usia", source: "biodata", cardKind: "transkrip", tmsId: "3s", title: "USIA TMS (Terlalu Tua)", detail: "" },
     ],
   });
   assert.equal(ctxRes.guard.blocked, true);
-  assert.equal(ctxRes.guard.tmsId, "3q");
-  assert.equal(ctxRes.guard.items.length, 1, "S-1 3q biodata item must deduplicate cleanly against ageBlocked");
+  assert.equal(ctxRes.guard.tmsId, "3s");
+  assert.equal(ctxRes.guard.items.length, 1, "S-1 3s biodata item must deduplicate cleanly against ageBlocked");
   assert.doesNotMatch(ctxRes.guard.headline, /\+\s*1 TMS Lain/);
 
-  // Adding 3n (Jenjang) + usia keeps 3n distinct even if ageBlocked is true
-  const ctxWith3n = await h.dispatch({
+  // Adding 3p (Jenjang) + usia keeps 3p distinct even if ageBlocked is true
+  const ctxWith3p = await h.dispatch({
     type: "SET_PAGE_TMS_GUARD_CONTEXT",
     applicantKey: "3214165102060091",
     mode: "merge_source",
     source: "biodata",
     tmsItems: [
-      { key: "bio|transkrip|3q|usia", source: "biodata", cardKind: "transkrip", tmsId: "3q", title: "USIA TMS (Terlalu Tua)", detail: "" },
-      { key: "bio|transkrip|3n|usia_mismatch", source: "biodata", cardKind: "transkrip", tmsId: "3n", title: "Jenjang D-IV Usia Sekolah Berbeda", detail: "" },
+      { key: "bio|transkrip|3s|usia", source: "biodata", cardKind: "transkrip", tmsId: "3s", title: "USIA TMS (Terlalu Tua)", detail: "" },
+      { key: "bio|transkrip|3p|usia_mismatch", source: "biodata", cardKind: "transkrip", tmsId: "3p", title: "Jenjang D-IV Usia Sekolah Berbeda", detail: "" },
     ],
   });
-  assert.equal(ctxWith3n.guard.items.length, 2, "3n is Jenjang (not Usia) so must never be swallowed");
+  assert.equal(ctxWith3p.guard.items.length, 2, "3p is Jenjang (not Usia) so must never be swallowed");
 
   // 2) Tab 2 manual Scan OCR reconciles legacy 1-page S-1 MS Akreditasi Inline -> TMS 4a BEFORE guard push & render
   const w = buildWiredLiveExtension({

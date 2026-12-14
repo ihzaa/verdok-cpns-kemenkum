@@ -3359,7 +3359,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           }
         }
 
-        // Guarded auto-select Alasan Tidak Valid dropdown for Transkrip S-1 ONLY on clear TMS (NEVER Kompulir/3k/4b WARN; NEVER fills textarea!)
+        // Guarded auto-select Alasan Tidak Valid dropdown for Transkrip S-1 ONLY on clear TMS (NEVER Kompulir/3l/4b WARN; NEVER fills textarea!)
         if (!transkripAutoValid.ok && docTranskrip?.mode === "modal_button" && evalTrTms) {
           await tryAutoSelectTmsReason({
             tabId: tab.id,

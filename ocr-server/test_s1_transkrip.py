@@ -411,7 +411,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertFalse(res["checks"]["transkrip_color"])
         self.assertFalse(res["checks"]["bottom_stamp"])
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3d" for f in res["findings"]), res["findings"])
-        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3g" for f in res["findings"]), res["findings"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3i" for f in res["findings"]), res["findings"])
 
     def test_single_page_transkrip_without_accreditation_flags_tms_4a(self):
         pdf_bytes = _make_digital_pdf([
@@ -463,8 +463,8 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertEqual(res["ipk_found"], 3.15)
         self.assertFalse(res["checks"]["ipk_matches_ref"])
         self.assertFalse(res["checks"]["prodi_matches_ref"])
-        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3k" for f in res["findings"]), res["findings"])
         self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3l" for f in res["findings"]), res["findings"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3m" for f in res["findings"]), res["findings"])
 
     def test_transkrip_with_tte_qr_passes_pengesahan_without_colored_stamp(self):
         pdf_bytes = _make_digital_pdf([
@@ -507,7 +507,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertFalse(res["checks"]["bottom_stamp"])
         self.assertTrue(res["checks"]["transkrip_tte"])
-        self.assertFalse(any(f["tms_id"] == "3g" for f in res["findings"]), res["findings"])
+        self.assertFalse(any(f["tms_id"] == "3i" for f in res["findings"]), res["findings"])
 
     def test_cache_key_isolates_s1_reference_changes(self):
         pdf_bytes = _make_digital_pdf([
@@ -553,7 +553,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         r2 = analyze_bytes(pdf_bytes, "cache_s1.pdf", "transkrip", "Umum", 8, diff_ref)
         self.assertFalse(r2["checks"]["ipk_matches_ref"])
         self.assertEqual(r2["checks"]["akred_validity"], "expired_or_mismatch")
-        self.assertTrue(any(f["tms_id"] == "3k" for f in r2["findings"]))
+        self.assertTrue(any(f["tms_id"] == "3l" for f in r2["findings"]))
         self.assertTrue(any(f["tms_id"] == "4b" for f in r2["findings"]))
 
     def test_juknis_update_single_accreditation_pt_or_prodi_only_is_ms_for_umum(self):
@@ -741,7 +741,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertFalse(res["checks"]["bottom_stamp"])
         self.assertTrue(res["checks"]["transkrip_tte"])
-        self.assertFalse(any(f["tms_id"] == "3g" for f in res["findings"]), res["findings"])
+        self.assertFalse(any(f["tms_id"] == "3i" for f in res["findings"]), res["findings"])
 
     def test_no_cross_entity_false_jeda_and_strict_prodi_matches(self):
         p_unclassified = (
@@ -1978,7 +1978,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         res_div = analyze_bytes(pdf_div, "div_transkrip.pdf", "transkrip", "Umum", 8, self.ref)
         self.assertEqual(res_div["checks"]["non_s1_jenjang_found"], "D-IV")
         self.assertTrue(
-            any(f["severity"] == "WARN" and f["tms_id"] == "3n" for f in res_div["findings"]),
+            any(f["severity"] == "WARN" and f["tms_id"] == "3p" for f in res_div["findings"]),
             res_div["findings"],
         )
 
@@ -1999,7 +1999,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         ])
         res_s1 = analyze_bytes(pdf_s1, "s1_transkrip.pdf", "transkrip", "Umum", 8, self.ref)
         self.assertEqual(res_s1["checks"]["non_s1_jenjang_found"], "")
-        self.assertFalse(any(f.get("tms_id") == "3n" for f in res_s1["findings"]), res_s1["findings"])
+        self.assertFalse(any(f.get("tms_id") == "3p" for f in res_s1["findings"]), res_s1["findings"])
 
     def test_classify_transkrip_pages_ignores_inline_accreditation_notes_and_keeps_valid_proofs(self):
         # 1. Inline BAN-PT note on transcript whose title was missed by OCR (only MATAKULIAH SKS NILAI table)
@@ -2132,12 +2132,12 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(res["checks"]["transkrip_missing"])
         self.assertEqual(res["checks"]["transkrip_pages"], [])
         self.assertEqual(res["checks"]["akreditasi_pages"], [0])
-        # Primary finding MUST be TMS 2m ("Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)")
+        # Primary finding MUST be TMS 2o ("Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)")
         self.assertEqual(res["findings"][0]["severity"], "TMS")
-        self.assertEqual(res["findings"][0]["tms_id"], "2m")
-        # Must NOT emit secondary TMS codes (4b/3d/3g) or bogus Transkrip-page findings / DOB mismatch
+        self.assertEqual(res["findings"][0]["tms_id"], "2o")
+        # Must NOT emit secondary TMS codes (4b/3d/3i) or bogus Transkrip-page findings / DOB mismatch
         tms_ids = [f["tms_id"] for f in res["findings"] if f.get("tms_id")]
-        self.assertEqual(tms_ids, ["2m"], res["findings"])
+        self.assertEqual(tms_ids, ["2o"], res["findings"])
         self.assertFalse(res["cross_check"]["has_mismatch"], res["cross_check"])
         self.assertEqual(res["identity"]["tgl_lahir"], "")
         for forbidden in (
@@ -2151,10 +2151,10 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
                 any(forbidden in f["title"] for f in res["findings"]),
                 f"Unexpected finding containing {forbidden!r}: {res['findings']}",
             )
-        # Visual highlights MUST include prominent red 2m banner on page 0
+        # Visual highlights MUST include prominent red 2o banner on page 0
         self.assertTrue(
             any(
-                h["category"] == "page_banner" and h["severity"] == "TMS" and "2m" in h["label"].lower()
+                h["category"] == "page_banner" and h["severity"] == "TMS" and "2o" in h["label"].lower()
                 for h in (res.get("highlights") or [])
             ),
             res.get("highlights"),
@@ -2188,9 +2188,9 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertEqual(res2["checks"]["transkrip_pages"], [])
         self.assertEqual(res2["checks"]["akreditasi_pages"], [0, 1])
         self.assertEqual(res2["findings"][0]["severity"], "TMS")
-        self.assertEqual(res2["findings"][0]["tms_id"], "2m")
+        self.assertEqual(res2["findings"][0]["tms_id"], "2o")
 
-        # Safety guard: blurry 1-page transcript mentioning BAN-PT + residual "TRANSKRIP" / "SKS" MUST NOT trigger 2m!
+        # Safety guard: blurry 1-page transcript mentioning BAN-PT + residual "TRANSKRIP" / "SKS" MUST NOT trigger 2o!
         pdf_blurry_tr = _make_digital_pdf([
             {
                 "lines": [
@@ -2204,7 +2204,46 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         ])
         res3 = analyze_bytes(pdf_blurry_tr, "blurry_tr.pdf", "transkrip", "Umum", 8, ref_telkom)
         self.assertFalse(res3["checks"]["transkrip_missing"])
-        self.assertFalse(any(f.get("tms_id") == "2m" for f in res3["findings"]), res3["findings"])
+        self.assertFalse(any(f.get("tms_id") in ("2o", "2m") for f in res3["findings"]), res3["findings"])
+
+    def test_transkrip_standar_kompetensi_utama_triggers_tms_3g(self):
+        pdf_sku = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS NUSANTARA",
+                    "TRANSKRIP STANDAR KOMPETENSI UTAMA",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            },
+            {
+                "lines": [
+                    "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI",
+                    "SERTIFIKAT AKREDITASI",
+                    "Keputusan BAN-PT No. 1050/SK/BAN-PT/Akred/PT/XII/2021",
+                    "berlaku sejak tanggal 21 Desember 2021 sampai dengan 25 Desember 2026",
+                ],
+                "color_banner": True,
+            },
+        ])
+        res = analyze_bytes(pdf_sku, "transkrip_sku.pdf", "transkrip", "Umum", 8, self.ref)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["checks"]["standar_kompetensi_utama"])
+        self.assertTrue(
+            any(f["severity"] == "TMS" and f["tms_id"] == "3g" for f in res["findings"]),
+            res["findings"],
+        )
+        self.assertTrue(
+            any(
+                h["category"] == "skl_rapor" and h["severity"] == "TMS" and "3g" in h["label"].lower()
+                for h in (res.get("highlights") or [])
+            ),
+            res.get("highlights"),
+        )
 
     def test_final_review_inline_empty_inprogress_course_row_not_strong_ms(self):
         # Important #1: Empty/in-progress labels and course rows must NEVER become akred_inline_ms=True,

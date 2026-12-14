@@ -157,7 +157,7 @@ class AuditLogTests(unittest.TestCase):
             min_boxes=12,
             findings=[
                 {"severity": "WARN", "title": "IPK Tidak Terbaca di Transkrip", "tms_id": ""},
-                {"severity": "WARN", "title": "Halaman Akreditasi PT & Prodi Tidak Terbaca", "tms_id": "3k"},
+                {"severity": "WARN", "title": "Halaman Akreditasi PT & Prodi Tidak Terbaca", "tms_id": "3l"},
             ],
             identity={"nik": "", "nama": "", "tgl_lahir": "1999-01-01"},
             cross_check={"has_mismatch": True},
@@ -166,7 +166,7 @@ class AuditLogTests(unittest.TestCase):
         self.assertIn("cross_mismatch", reasons)
         self.assertIn("missing_id:nama", reasons)
         self.assertIn("warn_ipk", reasons)
-        self.assertIn("warn_ak_3k", reasons)
+        self.assertIn("warn_ak_3l", reasons)
 
     def test_audit_event_endpoint_and_report_generator(self) -> None:
         client = TestClient(server_main.app)

@@ -3641,6 +3641,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let autoSltaSameNikAttemptCount = 0;
   let autoSltaLastAttemptedNik = "";
   let autoSltaPollTimer = null;
+  let autoRapidBurstEnabled = false;
+  let autoApiDirectEnabled = false;
+  let autoPickOrder = "top"; // "top" | "random" | "bottom"
+  function normalizeAutoPickOrder(val) {
+    const raw = String(val || "").toLowerCase().trim();
+    if (raw === "bottom" || raw === "top" || raw === "random") return raw;
+    return "top";
+  }
   const CLOSED_APPLICANT_TTL_MS = 24 * 60 * 60 * 1000;
   const CLOSED_APPLICANT_MAX_ITEMS = 500;
   let skipClosedApplicantEnabled = true;
@@ -4613,6 +4621,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       excludeRegs,
       previousNiks: Array.isArray(previousNiks) ? previousNiks : [],
       emptyState: Boolean(emptyState),
+      pickOrder: autoPickOrder,
+      rapidBurst: Boolean(autoRapidBurstEnabled),
+      apiDirect: Boolean(autoApiDirectEnabled),
     };
   }
 
@@ -4629,6 +4640,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       excludeRegs,
       persistentExcludeNiks: getPersistentExcludeNiks(forTabId),
       allowAutoRefresh: canAutoRefresh,
+      pickOrder: autoPickOrder,
+      rapidBurst: Boolean(autoRapidBurstEnabled),
+      apiDirect: Boolean(autoApiDirectEnabled),
     };
   }
 
@@ -4771,11 +4785,15 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             targetJabatan: autoS1Jabatan,
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
+            pickOrder: autoPickOrder,
+            rapidBurst: Boolean(autoRapidBurstEnabled),
           }
         : {
             type: "CLICK_TOP_SLTA_VERIFIKASI",
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
+            pickOrder: autoPickOrder,
+            rapidBurst: Boolean(autoRapidBurstEnabled),
           }
     );
     if (clickResp?.ok) {
@@ -5838,6 +5856,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           excludeNiks,
           excludeRegs,
           previousNiks: prevNiksForGuard,
+          pickOrder: autoPickOrder,
+          rapidBurst: Boolean(autoRapidBurstEnabled),
+          apiDirect: Boolean(autoApiDirectEnabled),
           autoClaim:
             allowFastClaimArm &&
             !(autoSltaAwaitingRefreshUntil > 0 && Date.now() >= autoSltaAwaitingRefreshUntil),
@@ -5964,6 +5985,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
 
         if (st.autoClaimed?.ok) {
+          return;
+        }
+
+        if (st.apiDirectBusy) {
+          setAutoSltaStatus("⚡ Mode API Langsung (0ms) sedang mengunci pelamar...");
           return;
         }
 
@@ -6743,6 +6769,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoNotifSound",
       "autoSltaMultiTab",
       "autoSltaStandbyCount",
+      "autoRapidBurst",
+      "autoApiDirect",
+      "autoPickOrder",
     ],
     (res) => {
       $("chkHideKhusus").checked = Boolean(res?.hideKhusus);
@@ -6802,6 +6831,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         typeof res?.autoNotifSound === "boolean" ? res.autoNotifSound : true;
       autoSltaMultiTabEnabled = Boolean(res?.autoSltaMultiTab);
       autoSltaStandbyTarget = clampStandbyTabCount(res?.autoSltaStandbyCount);
+      autoRapidBurstEnabled = Boolean(res?.autoRapidBurst);
+      autoApiDirectEnabled = Boolean(res?.autoApiDirect);
+      autoPickOrder = normalizeAutoPickOrder(res?.autoPickOrder);
       if ($("chkS1TmsHunt")) $("chkS1TmsHunt").checked = s1TmsHuntEnabled;
       if ($("chkS1TmsHunt1Page")) $("chkS1TmsHunt1Page").checked = s1TmsHunt1Page;
       if ($("chkS1TmsHuntBiodata")) $("chkS1TmsHuntBiodata").checked = s1TmsHuntBiodata;
@@ -6811,6 +6843,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
       if ($("chkAutoSltaMultiTab")) $("chkAutoSltaMultiTab").checked = autoSltaMultiTabEnabled;
       if ($("inAutoSltaStandbyCount")) $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
+      if ($("chkAutoRapidBurst")) $("chkAutoRapidBurst").checked = autoRapidBurstEnabled;
+      if ($("chkAutoApiDirect")) $("chkAutoApiDirect").checked = autoApiDirectEnabled;
+      if ($("inAutoPickOrder")) $("inAutoPickOrder").value = autoPickOrder;
       if (res?.autoMode === "s1" || res?.autoMode === "slta") {
         setAutoMode(res.autoMode, { silent: true });
       } else {
@@ -6903,6 +6938,25 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaMultiTabEnabled = Boolean($("chkAutoSltaMultiTab").checked);
       chrome.storage?.local?.set?.({ autoSltaMultiTab: autoSltaMultiTabEnabled });
       updateAutoSltaUi();
+    });
+  }
+  if ($("chkAutoRapidBurst")) {
+    $("chkAutoRapidBurst").addEventListener("change", () => {
+      autoRapidBurstEnabled = Boolean($("chkAutoRapidBurst").checked);
+      chrome.storage?.local?.set?.({ autoRapidBurst: autoRapidBurstEnabled });
+    });
+  }
+  if ($("chkAutoApiDirect")) {
+    $("chkAutoApiDirect").addEventListener("change", () => {
+      autoApiDirectEnabled = Boolean($("chkAutoApiDirect").checked);
+      chrome.storage?.local?.set?.({ autoApiDirect: autoApiDirectEnabled });
+    });
+  }
+  if ($("inAutoPickOrder")) {
+    $("inAutoPickOrder").addEventListener("change", () => {
+      autoPickOrder = normalizeAutoPickOrder($("inAutoPickOrder").value);
+      $("inAutoPickOrder").value = autoPickOrder;
+      chrome.storage?.local?.set?.({ autoPickOrder });
     });
   }
   if ($("inAutoSltaStandbyCount")) {

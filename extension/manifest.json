@@ -30,6 +30,15 @@
         "https://*.bkn.go.id/*",
         "http://*.bkn.go.id/*"
       ],
+      "js": ["api_hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://*.bkn.go.id/*",
+        "http://*.bkn.go.id/*"
+      ],
       "js": ["content.js"],
       "run_at": "document_idle"
     }

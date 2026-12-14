@@ -119,6 +119,23 @@
           <option value="9">9 tab</option>
         </select>
       </div>
+      <div id="wrapAutoClaimStrategy" class="slta-multitab-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="chkAutoRapidBurst" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#b45309;">🚀 <b>Tembak Cepat (DOM)</b> (sapu semua kartu ~85ms, stop saat masuk detail)</span>
+        </label>
+        <select id="inAutoPickOrder" class="slta-multitab-select" title="Urutan pilih kartu pelamar di halaman list">
+          <option value="top" selected>Atas (#1→#9)</option>
+          <option value="random">Acak</option>
+          <option value="bottom">Bawah (#9→#1)</option>
+        </select>
+      </div>
+      <div id="wrapAutoApiDirect" class="slta-multitab-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="chkAutoApiDirect" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#0f3d7a;">⚡ <b>Mode API Langsung (0ms)</b> — tembak JSON <code>take-detail</code> sebelum DOM Angular render (uncheck = mode DOM)</span>
+        </label>
+      </div>
       <div id="wrapS1TmsHunt" class="s1-hunt-box hidden">
         <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer;">
           <input id="chkS1TmsHunt" type="checkbox" style="width:auto; margin:0;" />

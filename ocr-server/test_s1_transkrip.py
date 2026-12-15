@@ -172,6 +172,28 @@ class TestS1TranskripHelpers(unittest.TestCase):
         """
         self.assertEqual(extract_prodi_from_transkrip(t3), "Sistem Informasi")
 
+        # Two-column layout where Program Studi appears mid-line after another field
+        t4 = """
+        TRANSKRIP AKADEMIK
+        Nama : BUDI SANTOSO   Program Studi : Ilmu Hukum
+        NIM : 201900123       IPK : 3.55
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t4), "Ilmu Hukum")
+
+        t5 = """
+        TRANSKRIP NILAI
+        Fakultas : Teknik | Prodi : Teknik Informatika  Jenjang : S-1
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t5), "Teknik Informatika")
+
+        # Guard: mid-line forbidden prefixes (Ketua / Akreditasi / Status Program Studi :) must NEVER match
+        t_guard = """
+        TRANSKRIP AKADEMIK
+        Status Akreditasi Program Studi : Unggul
+        Ketua Program Studi : Dr. Andi Wijaya, S.H.
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t_guard), "")
+
     def test_extract_graduation_date_from_transkrip(self):
         text = """
         TRANSKRIP AKADEMIK

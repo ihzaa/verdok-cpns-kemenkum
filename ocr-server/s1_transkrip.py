@@ -96,6 +96,14 @@ _PRODI_LABEL_RE = re.compile(
     r"^(?:program\s+studi(?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\b",
     re.IGNORECASE,
 )
+_PRODI_MIDLINE_LABEL_RE = re.compile(
+    r"\b(?:program\s+studi(?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\s*[:=]\s*",
+    re.IGNORECASE,
+)
+_PRODI_MIDLINE_FORBIDDEN_PREFIX_RE = re.compile(
+    r"\b(?:ketua|kepala|koordinator|sekretaris|kaprodi|akreditasi|terakreditasi|sertifikat|sk|peringkat|status)\s*$",
+    re.IGNORECASE,
+)
 _PRODI_BLEED_RE = re.compile(
     r"\b(?:fakultas|faculty|jenjang|strata|nim|npm|nomor\s+induk|no\.?\s*ijazah|tanggal\s+lulus|"
     r"tahun\s+lulus|akreditasi|terakreditasi|peminatan|konsentrasi|tempat|ttl|ipk)\b",
@@ -584,6 +592,21 @@ def extract_prodi_from_transkrip(text: str) -> str:
             break
         if raw:
             break
+
+    if not raw:
+        # Pass 2: 2-column transcript lines where Prodi label appears mid-line with explicit ':'/'='
+        # (e.g. "NIM : 201900123   Program Studi : Ilmu Hukum"), excluding headers like "Ketua/Akreditasi Program Studi :".
+        for line in lines:
+            for m in _PRODI_MIDLINE_LABEL_RE.finditer(line):
+                prefix = line[: m.start()]
+                if _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE.search(prefix):
+                    continue
+                rest = _clean_field(line[m.end() :])
+                if rest and not _PRODI_STOP_LINE_RE.match(rest):
+                    raw = rest
+                    break
+            if raw:
+                break
 
     if not raw:
         return ""

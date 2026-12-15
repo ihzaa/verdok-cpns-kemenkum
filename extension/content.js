@@ -11,6 +11,13 @@
  */
 
 (function () {
+  if (typeof window !== "undefined" && window.__verdokContentScriptLoaded) {
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.__verdokContentScriptLoaded = true;
+  }
+  const VERDOK_INSTANCE_ID = `inst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const BADGE_CLASS = "verdok-formasi-badge";
   const KTP_HEADING_RE = /KARTU\s+TANDA\s+PENDUDUK/i;
   const KTP_HEADING_EXACT_RE = /^KARTU\s+TANDA\s+PENDUDUK(?:\s*\(KTP\))?$/i;
@@ -5947,10 +5954,50 @@
     });
   }
 
+  function removeDomNodeSafe(el) {
+    if (!el) return;
+    if (typeof el.remove === "function") el.remove();
+    else if (el.parentElement && typeof el.parentElement.removeChild === "function") {
+      el.parentElement.removeChild(el);
+    }
+  }
+
+  function removeMagnifierStagesForViewer(viewerEl) {
+    if (!viewerEl) return;
+    const state = magnifierStates.get(viewerEl);
+    if (state?.stageEl) {
+      removeDomNodeSafe(state.stageEl);
+      state.stageEl = null;
+    }
+    const parent = viewerEl.parentElement;
+    if (!parent || typeof parent.querySelectorAll !== "function") return;
+    const vid = viewerEl.dataset?.verdokViewerId || "";
+    const liveViewersInParent = Array.from(parent.querySelectorAll("iframe, embed, object")).filter(
+      (v) => v.offsetParent !== null
+    );
+    const liveIds = new Set(
+      liveViewersInParent.map((v) => v.dataset?.verdokViewerId || "").filter(Boolean)
+    );
+    const stages = Array.from(parent.querySelectorAll(".verdok-mag-stage"));
+    for (const st of stages) {
+      const stVid = st.dataset?.verdokForViewer || st.getAttribute?.("data-verdok-for-viewer") || "";
+      const isMatch = !vid || !stVid || stVid === vid;
+      const isOrphan = Boolean(stVid && !liveIds.has(stVid));
+      const isSingleViewerParent = liveViewersInParent.length <= 1;
+      if (isMatch || isOrphan || isSingleViewerParent) {
+        removeDomNodeSafe(st);
+      }
+    }
+  }
+
   function closePdfMagnifier(viewerEl, { clearStatus = true, userInitiated = false } = {}) {
     if (!viewerEl) return;
     const state = magnifierStates.get(viewerEl);
-    if (!state) return;
+    if (!state) {
+      removeMagnifierStagesForViewer(viewerEl);
+      viewerEl.classList?.remove("verdok-mag-iframe-hidden");
+      return;
+    }
     if (userInitiated) {
       const baseUrl = getViewerBaseUrl(viewerEl);
       if (baseUrl) state.dismissedBaseUrl = baseUrl;
@@ -5963,11 +6010,7 @@
     state.lockedWidth = 0;
     state.lockedHeight = 0;
     activeMagnifierViewers.delete(viewerEl);
-    if (state.stageEl) {
-      if (typeof state.stageEl.remove === "function") state.stageEl.remove();
-      else if (state.stageEl.parentElement) state.stageEl.parentElement.removeChild(state.stageEl);
-      state.stageEl = null;
-    }
+    removeMagnifierStagesForViewer(viewerEl);
     const bar = findHighlightBarForViewer(viewerEl);
     if (bar?.style) {
       bar.style.width = "";
@@ -6035,6 +6078,12 @@
     if (!activeUrl || activeUrl === "about:blank") {
       if (!auto) syncMagnifierControlsUi(viewerEl, "URL PDF tidak ditemukan", true);
       return false;
+    }
+
+    // Recover cleanly if a previous extension instance left a stale stage & hidden class on this viewer
+    if (!state.active && !state.loading && viewerEl.classList?.contains?.("verdok-mag-iframe-hidden")) {
+      removeMagnifierStagesForViewer(viewerEl);
+      viewerEl.classList.remove("verdok-mag-iframe-hidden");
     }
 
     // Measure and lock width synchronously BEFORE any UI update or await so the flex container never wraps down
@@ -6105,12 +6154,9 @@
     try {
       // Allow multiple PDF magnifiers open simultaneously (e.g. Transkrip + Surat Lamaran)
       // while sharing one floating lens that follows whichever stage is hovered.
-
-      if (state.stageEl) {
-        if (typeof state.stageEl.remove === "function") state.stageEl.remove();
-        else if (state.stageEl.parentElement) state.stageEl.parentElement.removeChild(state.stageEl);
-        state.stageEl = null;
-      }
+      // Always deduplicate any existing/orphaned stage in this viewer's container first.
+      ensureViewerId(viewerEl);
+      removeMagnifierStagesForViewer(viewerEl);
 
       const stage = document.createElement("div");
       stage.className = "verdok-mag-stage";
@@ -6265,21 +6311,53 @@
   }
 
   function pruneDetachedMagnifierViewers() {
-    if (activeMagnifierViewers.size === 0 && !activeMagnifierViewer) return;
     let activeDetached = false;
     for (const v of Array.from(activeMagnifierViewers)) {
       const s = magnifierStates.get(v);
       const detached = typeof document.contains === "function" && !document.contains(v);
-      if (!s?.active || detached) {
+      const hidden = v.offsetParent === null;
+      if (!s?.active || detached || hidden) {
+        if (s?.stageEl) {
+          removeDomNodeSafe(s.stageEl);
+          s.stageEl = null;
+        }
+        if (s) {
+          s.active = false;
+          s.loading = false;
+          s.lastPointer = null;
+          s.pageEls = [];
+        }
+        v.classList?.remove?.("verdok-mag-iframe-hidden");
         activeMagnifierViewers.delete(v);
         if (v === activeMagnifierViewer) activeDetached = true;
+      }
+    }
+    // Remove any orphaned .verdok-mag-stage left behind by Angular DOM replacement or extension reload
+    if (typeof document.querySelectorAll === "function") {
+      const domStages = Array.from(document.querySelectorAll(".verdok-mag-stage"));
+      for (const st of domStages) {
+        const parent = st.parentElement;
+        if (!parent || typeof parent.querySelectorAll !== "function") {
+          removeDomNodeSafe(st);
+          continue;
+        }
+        const stVid = st.dataset?.verdokForViewer || st.getAttribute?.("data-verdok-for-viewer") || "";
+        const liveViewers = Array.from(parent.querySelectorAll("iframe, embed, object")).filter(
+          (v) => v.offsetParent !== null
+        );
+        const matchedViewer = stVid
+          ? liveViewers.find((v) => (v.dataset?.verdokViewerId || "") === stVid)
+          : liveViewers[0];
+        if (!matchedViewer) {
+          removeDomNodeSafe(st);
+        }
       }
     }
     if (
       activeDetached ||
       (activeMagnifierViewer &&
-        typeof document.contains === "function" &&
-        !document.contains(activeMagnifierViewer))
+        ((typeof document.contains === "function" && !document.contains(activeMagnifierViewer)) ||
+          activeMagnifierViewer.offsetParent === null))
     ) {
       hideMagnifierLens();
       let nextActive = null;
@@ -6341,7 +6419,12 @@
 
   function attachMagnifierControlsToBar(bar, viewerEl) {
     if (!bar || !viewerEl || typeof document.createElement !== "function") return;
-    if (bar.querySelector?.('[data-verdok-mag-toggle="1"]')) return;
+    if (bar.querySelector?.('[data-verdok-mag-toggle="1"]')) {
+      if (bar._verdokMagBound === VERDOK_INSTANCE_ID) return;
+      const staleGroups = Array.from(bar.querySelectorAll?.(".verdok-mag-group") || []);
+      for (const g of staleGroups) removeDomNodeSafe(g);
+    }
+    bar._verdokMagBound = VERDOK_INSTANCE_ID;
 
     const state = getMagnifierState(viewerEl);
     const magGroup = document.createElement("div");
@@ -6626,6 +6709,8 @@
     const wasMagActive = Boolean(prevMagState?.active || prevMagState?.loading);
     if (wasMagActive) {
       closePdfMagnifier(viewerEl);
+    } else {
+      removeMagnifierStagesForViewer(viewerEl);
     }
     removeHighlightBarForViewer(viewerEl);
     const parent = viewerEl.parentElement;

@@ -1208,3 +1208,57 @@ test("Audit edge cases: offline auto-magnifier fails silently once, checkbox OFF
   h2.emitMutation({ type: "childList", addedNodes: [new StubElement("div")] });
   assert.equal(lens2?.style?.display, "none", "SPA navigation away from /detail must hide floating lens");
 });
+
+test("Prevents double .verdok-mag-stage across stale reload DOM, Angular iframe replacement, and duplicate script injection", async () => {
+  // 1. Stale stage + stale bar + hidden class left over from previous extension instance
+  const body = new StubElement("body");
+  const card = new StubElement("div");
+  card.appendChild(new StubElement("input", { type: "checkbox" }));
+  card.appendChild(new StubElement("button", { innerText: "Surat Lamaran sesuai format SSCASN" }));
+  const wrap = new StubElement("div");
+  const origUrl = "blob:https://verifikasi-sscasn.bkn.go.id/dedup-sl-1";
+  const staleBar = new StubElement("div", { className: "verdok-hl-bar" });
+  const staleGroup = new StubElement("div", { className: "verdok-hl-group verdok-mag-group" });
+  const staleBtn = new StubElement("button", { className: "verdok-hl-btn verdok-mag-btn" });
+  staleBtn.setAttribute("data-verdok-mag-toggle", "1");
+  staleGroup.appendChild(staleBtn);
+  staleBar.appendChild(staleGroup);
+  const staleStage = new StubElement("div", { className: "verdok-mag-stage" });
+  staleStage.setAttribute("data-verdok-for-viewer", "v_old_99");
+  const iframe1 = new StubElement("iframe", { src: origUrl });
+  iframe1.classList.add("verdok-mag-iframe-hidden");
+  wrap.appendChild(staleBar);
+  wrap.appendChild(staleStage);
+  wrap.appendChild(iframe1);
+  card.appendChild(wrap);
+  body.appendChild(card);
+
+  const { emitMutation, fakeWin } = createHarness(body, {
+    storage: {},
+    blobMap: {
+      [origUrl]: { type: "application/pdf", bytes: "%PDF-1.4 DEDUP_1" },
+      "blob:https://verifikasi-sscasn.bkn.go.id/dedup-sl-2": { type: "application/pdf", bytes: "%PDF-1.4 DEDUP_2" },
+    },
+  });
+
+  await sleep(220);
+  assert.equal(wrap.querySelectorAll(".verdok-mag-stage").length, 1, "must deduplicate stale stage to strictly 1");
+  assert.equal(wrap.querySelectorAll('[data-verdok-mag-toggle="1"]').length, 1, "must rebind stale magnifier controls cleanly");
+  assert.equal(fakeWin.__verdokContentScriptLoaded, true, "must mark singleton guard on window");
+
+  // Re-clicking revived toggle button closes the stage cleanly
+  wrap.querySelector('[data-verdok-mag-toggle="1"]').click();
+  assert.equal(wrap.querySelectorAll(".verdok-mag-stage").length, 0, "revived toggle button must close stage");
+  // Re-open manually
+  wrap.querySelector('[data-verdok-mag-toggle="1"]').click();
+  await sleep(40);
+  assert.equal(wrap.querySelectorAll(".verdok-mag-stage").length, 1);
+
+  // 2. Angular replaces iframe1 with a brand-new iframe2 inside the same wrap
+  wrap.removeChild(iframe1);
+  const iframe2 = new StubElement("iframe", { src: "blob:https://verifikasi-sscasn.bkn.go.id/dedup-sl-2" });
+  wrap.appendChild(iframe2);
+  emitMutation({ type: "childList", addedNodes: [iframe2] });
+  await sleep(220);
+  assert.equal(wrap.querySelectorAll(".verdok-mag-stage").length, 1, "replacing iframe in same wrap must leave strictly 1 stage");
+});

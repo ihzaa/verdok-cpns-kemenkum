@@ -8,23 +8,35 @@ Asisten Verifikator CPNS Kementerian Hukum RI T.A. 2026 berbasis **Chrome Extens
 
 ---
 
-## Cara Install & Pakai (2 Menit)
+## Cara Install & Pakai (Cepat — Windows, macOS, Linux)
 
-### 1. Pasang Chrome Extension
-1. Buka Google Chrome, ketik di address bar: `chrome://extensions/`
-2. Aktifkan **Developer mode** (pojok kanan atas).
-3. Klik **Load unpacked** → pilih folder:
-   `/home/asus/Verif CPNS 2026/verdok-copilot/extension`
-4. Pin ikon **Verdok CPNS Kemenkum 2026 Co-Pilot** di toolbar Chrome.
-5. Klik ikonnya untuk membuka **Side Panel** di sebelah portal SSCASN.
-
-### 2. Jalankan Local OCR Server (Opsional — untuk Scan PDF/Gambar Otomatis)
-Buka terminal dan jalankan:
+### 1. Clone Repository
 ```bash
-cd "/home/asus/Verif CPNS 2026/verdok-copilot/ocr-server"
-./start.sh
+git clone https://github.com/ihzaa/verdok-cpns-kemenkum.git
+cd verdok-cpns-kemenkum
 ```
-Begitu berjalan, indikator di pojok kanan atas Side Panel akan berubah menjadi hijau: **`OCR: Online (Lokal)`**.
+*(Semua 5 model OCR offline sudah termasuk di repo, tidak perlu download model manual.)*
+
+### 2. Jalankan Local OCR Server (Otomatis Install `uv` & Python)
+Pilih sesuai sistem operasi:
+- **Windows:** klik 2x file **`start.bat`** (atau jalankan `.\start.bat` di PowerShell/CMD).
+- **macOS:** klik 2x file **`Start-Verdok-macOS.command`** di Finder (jika muncul peringatan keamanan macOS, klik kanan → **Open**), atau jalankan `./start.sh` di Terminal.
+- **Linux / WSL:** jalankan di terminal:
+  ```bash
+  ./start.sh
+  ```
+
+Script di atas otomatis memasang `uv` (jika belum ada), menyiapkan environment Python secara terisolasi, lalu menyalakan server lokal di `http://127.0.0.1:8765`.
+*(Pertama kali jalan perlu internet 1–2 menit untuk mengunduh library Python; setelah itu 100% offline.)*
+
+### 3. Pasang Chrome Extension (Cukup 1x)
+1. Buka Google Chrome (atau Edge/Brave), ketik di address bar: `chrome://extensions/`
+2. Aktifkan **Developer mode** (pojok kanan atas).
+3. Klik **Load unpacked** → pilih folder **`extension`** di dalam folder hasil clone (lokasi lengkapnya juga ditampilkan di terminal saat script dijalankan).
+4. Pin ikon **Verdok CPNS Kemenkum 2026 Co-Pilot** di toolbar Chrome.
+5. Buka portal SSCASN (`https://*.bkn.go.id/`) lalu klik ikonnya untuk membuka **Side Panel**. Indikator pojok kanan atas akan hijau: **`OCR: Online (Lokal)`**.
+
+> Untuk panduan lengkap (update kode, tuning RAM, troubleshooting, dan unit test), lihat [SETUP.md](SETUP.md).
 
 ---
 

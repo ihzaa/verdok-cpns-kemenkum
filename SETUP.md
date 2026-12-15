@@ -24,6 +24,9 @@ verdok-cpns-kemenkum/
 ├── scripts/
 │   ├── generate_rules.py   # Generator rules_2026.json dari Excel template resmi
 │   └── audit_report.py     # Generator laporan performa dari log audit (zero-PII)
+├── start.sh                # Installer & starter 1-perintah (macOS / Linux / WSL)
+├── Start-Verdok-macOS.command  # Launcher double-click Finder untuk macOS
+├── start.bat               # Installer & starter double-click untuk Windows
 ├── README.md
 └── SETUP.md                # Dokumen ini
 ```
@@ -61,6 +64,15 @@ Pastikan perangkat sudah memiliki komponen berikut:
 ---
 
 ## 3. Langkah Setup dari Awal
+
+> **Cara Paling Cepat (Rekomendasi untuk Pengguna Baru):**
+> Setelah `git clone`, cukup jalankan launcher di root folder repository—otomatis memasang `uv` (jika belum ada), menjalankan `uv sync --frozen`, lalu menyalakan OCR server:
+> - **Windows:** klik 2x `start.bat` (atau jalankan `.\start.bat`)
+> - **macOS:** klik 2x `Start-Verdok-macOS.command` di Finder (klik kanan → **Open** pada kali pertama) atau jalankan `./start.sh`
+> - **Linux / WSL:** jalankan `./start.sh`
+>
+> Setelah server aktif, lanjut langsung ke **Langkah 3 — Pasang Chrome Extension** di bawah.
+> *(Di macOS Intel `x86_64`, `uv sync` otomatis melewati `openvino` dan memakai `onnxruntime`.)*
 
 ### Langkah 1 — Clone Repository & Pastikan Model ONNX Lengkap
 

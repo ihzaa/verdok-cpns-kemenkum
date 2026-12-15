@@ -108,10 +108,15 @@
   let apiDirectBatchInFlight = false;
   let apiDirectBatchStartedAt = 0;
   let apiDirectStartLoopAt = 0;
+  let apiHookPongAt = 0;
+  let apiHookPingSentAt = 0;
   const API_DIRECT_BATCH_MAX_MS = 12000;
   let apiDirectStatusText = "";
   let apiDirectWonTarget = null;
   let apiDirectWonRetryTimer = null;
+  const LOCK_BADGE_CLASS = "verdok-lock-badge";
+  const LOCKED_CARD_TTL_MS = 5 * 60 * 1000;
+  const lockedCardInfoByKey = new Map(); // nik or noRegister -> { lockedBy, message, at }
   let fastRoamEventSeq = 0;
   let pendingFastRoamEvents = [];
   const AGE_GUARD_BANNER_ID = "verdok-age-guard-banner";
@@ -270,6 +275,37 @@
       }
       .verdok-card-hidden {
         display: none !important;
+      }
+      .${LOCK_BADGE_CLASS} {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin: 0 0 6px 0;
+        padding: 5px 9px;
+        border-radius: 7px;
+        background: #fef2f2;
+        border: 1px solid #fca5a5;
+        color: #991b1b;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.3;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      .${LOCK_BADGE_CLASS} .verdok-lock-who {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .${LOCK_BADGE_CLASS} .verdok-lock-time {
+        flex-shrink: 0;
+        font-size: 10px;
+        font-weight: 600;
+        opacity: 0.78;
+      }
+      .verdok-card-locked {
+        outline: 2px dashed #ef4444 !important;
+        background-color: rgba(254, 242, 242, 0.35) !important;
       }
       .verdok-pdf-tall-viewer,
       .verdok-pdf-transkrip-viewer {
@@ -1152,6 +1188,110 @@
     return cards;
   }
 
+  function extractLockerNameFromText(txt) {
+    const raw = String(txt || "").replace(/\s+/g, " ").trim();
+    if (!raw) return "";
+    const m =
+      raw.match(/sedang\s+diverifikasi\s+oleh\s+verifikator\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
+      raw.match(/verifikator\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
+      raw.match(/dikunci\s+oleh\s*[:\-]?\s*([^\n\r.;]+)/i);
+    return m ? String(m[1] || "").trim().slice(0, 80) : "";
+  }
+
+  function formatLockAge(at) {
+    const sec = Math.max(0, Math.floor((Date.now() - (at || Date.now())) / 1000));
+    if (sec < 5) return "baru saja";
+    if (sec < 60) return `${sec} dtk lalu`;
+    const min = Math.floor(sec / 60);
+    return `${min} mnt lalu`;
+  }
+
+  function getLockedCardRecord(nik, noRegister) {
+    const now = Date.now();
+    for (const k of [nik, noRegister]) {
+      const key = String(k || "").trim();
+      if (!key) continue;
+      const rec = lockedCardInfoByKey.get(key);
+      if (rec) {
+        if (now - rec.at > LOCKED_CARD_TTL_MS) {
+          lockedCardInfoByKey.delete(key);
+        } else {
+          return rec;
+        }
+      }
+    }
+    return null;
+  }
+
+  function applyLockBadgeToCard(cardInfo) {
+    if (!cardInfo?.el) return;
+    const rec = getLockedCardRecord(cardInfo.nik, cardInfo.noRegister);
+    const existing = cardInfo.el.querySelector(`:scope > .${LOCK_BADGE_CLASS}`);
+    if (!rec || !rec.lockedBy) {
+      if (existing) existing.remove();
+      cardInfo.el.classList.remove("verdok-card-locked");
+      return;
+    }
+    injectStyles();
+    cardInfo.el.classList.add("verdok-card-locked");
+    let badge = existing;
+    if (!badge) {
+      badge = document.createElement("div");
+      badge.className = LOCK_BADGE_CLASS;
+      const topBadge = cardInfo.el.querySelector(`:scope > .${BADGE_CLASS}`);
+      if (topBadge && topBadge.nextSibling) {
+        cardInfo.el.insertBefore(badge, topBadge.nextSibling);
+      } else if (topBadge) {
+        cardInfo.el.appendChild(badge);
+      } else {
+        cardInfo.el.prepend(badge);
+      }
+    }
+    badge.title = rec.message || `Sedang diverifikasi oleh ${rec.lockedBy}`;
+    let whoEl = badge.querySelector(".verdok-lock-who");
+    let timeEl = badge.querySelector(".verdok-lock-time");
+    if (!whoEl || !timeEl) {
+      badge.textContent = "";
+      whoEl = document.createElement("span");
+      whoEl.className = "verdok-lock-who";
+      timeEl = document.createElement("span");
+      timeEl.className = "verdok-lock-time";
+      badge.appendChild(whoEl);
+      badge.appendChild(timeEl);
+    }
+    const nextWho = `🔒 Dikunci: ${rec.lockedBy}`;
+    const nextTime = formatLockAge(rec.at);
+    if (whoEl.textContent !== nextWho) whoEl.textContent = nextWho;
+    if (timeEl.textContent !== nextTime) timeEl.textContent = nextTime;
+  }
+
+  function applyLockBadgesToVisibleCards() {
+    if (lockedCardInfoByKey.size === 0) return;
+    const cards = findApplicantCards();
+    for (const c of cards) {
+      applyLockBadgeToCard(c);
+    }
+  }
+
+  function recordLockedCard({ nik = "", noRegister = "", lockedBy = "", message = "", applyNow = true } = {}) {
+    const who = String(lockedBy || "").trim() || extractLockerNameFromText(message);
+    if (!who) return false;
+    const cleanNik = String(nik || "").trim();
+    const cleanReg = String(noRegister || "").trim();
+    if (!cleanNik && !cleanReg) return false;
+    const rec = { lockedBy: who, message: String(message || "").trim(), at: Date.now() };
+    if (cleanNik) lockedCardInfoByKey.set(cleanNik, rec);
+    if (cleanReg) lockedCardInfoByKey.set(cleanReg, rec);
+    if (lockedCardInfoByKey.size > 400) {
+      const oldestKey = lockedCardInfoByKey.keys().next().value;
+      if (oldestKey) lockedCardInfoByKey.delete(oldestKey);
+    }
+    if (applyNow) {
+      applyLockBadgesToVisibleCards();
+    }
+    return true;
+  }
+
   function applyCardBadge(cardInfo, rec) {
     const { el } = cardInfo;
     el.classList.remove("verdok-card-khusus", "verdok-card-umum", "verdok-card-hidden");
@@ -1253,6 +1393,7 @@
           (card.noRegister && pelamarCache.get(card.noRegister)) ||
           null;
         applyCardBadge(card, rec);
+        applyLockBadgeToCard(card);
         card.el.dataset.verdokKey = `${card.nik}|${card.noRegister}|${hideKhusus ? 1 : 0}|${badgeVersion}`;
       }
     } catch {
@@ -1320,6 +1461,9 @@
     checkDetailCloseNavigation();
     if (isListPageUrl()) {
       updateRefreshTrackState(hasAddedElement);
+      if (hasAddedElement && lockedCardInfoByKey.size > 0) {
+        applyLockBadgesToVisibleCards();
+      }
       if (apiDirectWonTarget) {
         tryClickApiWonCard();
       }
@@ -7551,9 +7695,25 @@
     }
   }
 
+  function pingApiHook() {
+    if (apiHookPongAt > 0) return;
+    if (Date.now() - apiHookPingSentAt < 250) return;
+    apiHookPingSentAt = Date.now();
+    try {
+      window.postMessage({ source: "verdok-content", type: "VERDOK_API_PING" }, "*");
+    } catch {
+      // ignore in isolated test harnesses
+    }
+  }
+
   function triggerApiDirectLoop() {
     stopRapidBurstSweep();
     disarmFastClaim();
+    pingApiHook();
+    if (apiHookPongAt === 0 && apiHookPingSentAt > 0 && Date.now() - apiHookPingSentAt > 500) {
+      apiDirectStatusText = "⚠️ Hook API belum aktif di tab ini — tekan F5 (reload tab SSCASN) lalu klik Mulai lagi.";
+      return;
+    }
     if (Date.now() - apiDirectStartLoopAt < 300) return;
     apiDirectStartLoopAt = Date.now();
     try {
@@ -7577,6 +7737,7 @@
     };
     if (nextEnabled) {
       stopRapidBurstSweep();
+      pingApiHook();
     } else {
       apiDirectBatchInFlight = false;
       apiDirectStatusText = "";
@@ -7693,24 +7854,70 @@
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("message", (ev) => {
       if (ev.source !== window || !ev.data || ev.data.source !== "verdok-api-hook") return;
+      if (ev.data.type === "VERDOK_API_PONG") {
+        apiHookPongAt = Date.now();
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_DIAG") {
+        apiHookPongAt = Date.now();
+        if (ev.data.message) {
+          apiDirectStatusText = `⚠️ [API] ${ev.data.message}`;
+        }
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_CARD_LOCKED") {
+        apiHookPongAt = Date.now();
+        recordLockedCard({
+          nik: ev.data.nik || "",
+          noRegister: ev.data.noRegister || "",
+          lockedBy: ev.data.lockedBy || "",
+          message: ev.data.message || "",
+        });
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_CARDS_LOCKED") {
+        apiHookPongAt = Date.now();
+        const items = Array.isArray(ev.data.items) ? ev.data.items : [];
+        let changed = false;
+        for (const it of items) {
+          if (
+            recordLockedCard({
+              nik: it?.nik || "",
+              noRegister: it?.noRegister || "",
+              lockedBy: it?.lockedBy || "",
+              message: it?.message || "",
+              applyNow: false,
+            })
+          ) {
+            changed = true;
+          }
+        }
+        if (changed) applyLockBadgesToVisibleCards();
+        return;
+      }
       if (ev.data.type === "VERDOK_API_BATCH_START") {
+        apiHookPongAt = Date.now();
         stopRapidBurstSweep();
         disarmFastClaim();
         apiDirectBatchInFlight = true;
         apiDirectBatchStartedAt = Date.now();
-        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 1}/${ev.data.maxSweeps || 25} — mengunci pelamar tanpa DOM...`;
+        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 1}/${ev.data.maxSweeps || 25} — mencari pelamar bebas tanpa Refresh DOM...`;
         apiDirectWonTarget = null;
         return;
       }
       if (ev.data.type === "VERDOK_API_SWEEP_RETRY") {
+        apiHookPongAt = Date.now();
         stopRapidBurstSweep();
         disarmFastClaim();
         apiDirectBatchInFlight = true;
         apiDirectBatchStartedAt = Date.now();
-        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 2}/${ev.data.maxSweeps || 25} (tanpa Refresh DOM) — ${ev.data.errorText || "mencari pelamar bebas"}...`;
+        const whoLocked = extractLockerNameFromText(ev.data.errorText);
+        const reasonSummary = whoLocked ? `terakhir dikunci ${whoLocked}` : (ev.data.errorText || "mencari pelamar bebas");
+        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 2}/${ev.data.maxSweeps || 25} (refresh API di background) — ${reasonSummary}...`;
         return;
       }
       if (ev.data.type === "VERDOK_API_NEED_FILTER_CAPTURE") {
+        apiHookPongAt = Date.now();
         if (!isListPageUrl() || getActivePendingDetailClose() || !apiDirectConfig.enabled) return;
         const refreshSnap = getRefreshTrackSnapshot();
         if (refreshSnap.refreshPending) return;
@@ -7719,6 +7926,7 @@
         return;
       }
       if (ev.data.type === "VERDOK_API_LOCK_WON") {
+        apiHookPongAt = Date.now();
         apiDirectBatchInFlight = false;
         apiDirectBatchStartedAt = 0;
         apiDirectStatusText = `⚡ [API 0ms] Menang lock NIK ${ev.data.nik || ev.data.id || ""} (Sweep #${ev.data.sweep || 1}) — membuka detail...`;
@@ -7847,6 +8055,9 @@
 
     const failedNik = fastRoamConfig.lastClickedNik;
     fastRoamConfig.lastClickedNik = "";
+    if (failedNik) {
+      recordLockedCard({ nik: failedNik, message: toast.text });
+    }
     if (failedNik && !fastRoamConfig.excludeNiks.includes(failedNik)) {
       fastRoamConfig.excludeNiks.push(failedNik);
     }

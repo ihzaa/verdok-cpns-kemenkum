@@ -353,3 +353,34 @@ test("api_hook.js preserves active wonLockCache and replays [winningItem] on Ref
   assert.equal(tdXhr.status, 200);
   assert.equal(tdXhr.responseText, detailPayload);
 });
+
+test("api_hook.js emits VERDOK_API_CARD_LOCKED with verifier name and responds to VERDOK_API_PING", async () => {
+  const h = createApiHookHarness({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 400,
+      text: async () =>
+        JSON.stringify({
+          message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, FRANSISKUS KARBIYA ANOT PUTRA",
+        }),
+    }),
+  });
+
+  h.sendContentMsg({ type: "VERDOK_API_PING" });
+  assert.ok(h.postedMessages.find((m) => m.type === "VERDOK_API_PONG"), "Must respond to VERDOK_API_PING");
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", allowAutoRefresh: false },
+  });
+  h.simulateFilterResponse(
+    { byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "id-9", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9001", pendaftarId: { nik: "9999999999999999", nama: "LOCKED" } }]
+  );
+  await new Promise((r) => setTimeout(r, 40));
+
+  const lockEv = h.postedMessages.find((m) => m.type === "VERDOK_API_CARD_LOCKED");
+  assert.ok(lockEv, "Must emit VERDOK_API_CARD_LOCKED when take-detail returns locker name");
+  assert.equal(lockEv.nik, "9999999999999999");
+  assert.equal(lockEv.lockedBy, "FRANSISKUS KARBIYA ANOT PUTRA");
+});

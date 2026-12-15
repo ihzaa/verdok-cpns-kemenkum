@@ -6204,13 +6204,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
         s1HuntUnchangedRefreshCount = 0;
         s1HuntLastExhaustedSig = "";
-        const skipCount = autoSltaSkippedNiks.size;
-        const tryPrefix = skipCount > 0 ? `kartu #${skipCount + 1}` : "teratas";
-        setAutoSltaStatus(
-          isS1
-            ? `Membuka peserta S-1 Umum ${tryPrefix}...`
-            : `Membuka peserta SLTA Umum ${tryPrefix}...`
-        );
+        if (!autoApiDirectEnabled) {
+          const skipCount = autoSltaSkippedNiks.size;
+          const tryPrefix = skipCount > 0 ? `kartu #${skipCount + 1}` : "teratas";
+          setAutoSltaStatus(
+            isS1
+              ? `Membuka peserta S-1 Umum ${tryPrefix}...`
+              : `Membuka peserta SLTA Umum ${tryPrefix}...`
+          );
+        } else if (st.apiDirectStatus) {
+          setAutoSltaStatus(st.apiDirectStatus);
+        }
         await claimTopApplicantOnList(targetTabId, { isS1, topNikFallback: topNik });
         return;
       }

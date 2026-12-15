@@ -758,6 +758,39 @@
       #verdok-pdf-inspector .verdok-fi-icon-btn:hover {
         background: rgba(255, 255, 255, 0.24);
       }
+      #verdok-pdf-inspector .verdok-fi-applicant {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        align-items: baseline;
+        gap: 2px 8px;
+        padding: 6px 10px;
+        background: #eff6ff;
+        border-bottom: 1px solid #dbeafe;
+        user-select: text;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-label {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #475569;
+        white-space: nowrap;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-value {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #0f172a;
+        word-break: break-word;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-diff {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #fde68a;
+        font-size: 10px;
+        font-weight: 700;
+      }
       #verdok-pdf-inspector .verdok-fi-docs {
         display: flex;
         flex-wrap: wrap;
@@ -826,7 +859,7 @@
         flex-direction: column;
         gap: 8px;
         background: #f8fafc;
-        max-height: calc(100vh - 190px);
+        max-height: calc(100vh - 230px);
       }
       #verdok-pdf-inspector .verdok-fi-group {
         border-radius: 8px;
@@ -1757,6 +1790,8 @@
         nik: nikVal,
         noRegister,
         nama: namaField || "",
+        tgl_lahir_ktp: tglKtpMatch ? dmyToIso(tglKtpMatch[1]) : "",
+        tgl_lahir_ijazah: tglIjazahMatch ? dmyToIso(tglIjazahMatch[1]) : "",
         applicantKey: nikVal || noRegister || "",
         url: window.location?.href || "",
       };
@@ -4493,6 +4528,9 @@
 
   const floatingInspectorState = {
     applicantKey: "",
+    applicantNama: "",
+    applicantTglLahir: "",
+    applicantTglLahirIjazah: "",
     jenjang: "",
     formasi: "Umum",
     biodataFindings: [],
@@ -4559,6 +4597,89 @@
     if (docKind === "disabilitas") return "Disabilitas";
     if (docKind === "oap") return "OAP";
     return "Dokumen";
+  }
+
+  const INSPECTOR_MONTHS_ID = [
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+  ];
+
+  function normalizeInspectorIsoDate(raw = "") {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    return dmyToIso(s) || s;
+  }
+
+  function formatInspectorDateIndo(raw = "") {
+    const iso = normalizeInspectorIsoDate(raw);
+    if (!iso) return "";
+    const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return iso;
+    const monthIdx = parseInt(m[2], 10) - 1;
+    const dayNum = parseInt(m[3], 10);
+    if (monthIdx < 0 || monthIdx > 11 || !Number.isFinite(dayNum) || dayNum < 1 || dayNum > 31) {
+      return iso;
+    }
+    return `${dayNum} ${INSPECTOR_MONTHS_ID[monthIdx]} ${m[1]}`;
+  }
+
+  function resolveFloatingInspectorApplicantInfo() {
+    let nama = String(floatingInspectorState.applicantNama || "").trim();
+    let tglKtp = String(floatingInspectorState.applicantTglLahir || "").trim();
+    let tglIjazah = String(floatingInspectorState.applicantTglLahirIjazah || "").trim();
+    const curKey = String(floatingInspectorState.applicantKey || "").trim();
+
+    if ((!nama || (!tglKtp && !tglIjazah)) && lastDetailIdentity) {
+      const lastKey = String(lastDetailIdentity.applicantKey || "").trim();
+      const sameUrl = lastDetailIdentity.url && lastDetailIdentity.url === (window.location?.href || "");
+      if ((!curKey || !lastKey || lastKey === curKey) && (sameUrl || (curKey && lastKey === curKey))) {
+        if (!nama && lastDetailIdentity.nama) nama = String(lastDetailIdentity.nama).trim();
+        if (!tglKtp && lastDetailIdentity.tgl_lahir_ktp) tglKtp = String(lastDetailIdentity.tgl_lahir_ktp).trim();
+        if (!tglIjazah && lastDetailIdentity.tgl_lahir_ijazah) {
+          tglIjazah = String(lastDetailIdentity.tgl_lahir_ijazah).trim();
+        }
+      }
+    }
+
+    if (!nama || (!tglKtp && !tglIjazah)) {
+      try {
+        const pd = extractPageData();
+        const pdKey = String(pd?.nik || pd?.no_register || "").trim();
+        if (!curKey || !pdKey || pdKey === curKey) {
+          if (!nama && pd?.nama) nama = String(pd.nama).trim();
+          if (!tglKtp && pd?.tgl_lahir_ktp) tglKtp = String(pd.tgl_lahir_ktp).trim();
+          if (!tglIjazah && pd?.tgl_lahir_ijazah) tglIjazah = String(pd.tgl_lahir_ijazah).trim();
+        }
+      } catch {
+        // ignore DOM extraction errors in minimal/test environments
+      }
+    }
+
+    const primaryDob = tglKtp || tglIjazah;
+    const tglLahirDisplay = formatInspectorDateIndo(primaryDob);
+    const normPrimary = normalizeInspectorIsoDate(primaryDob);
+    const normIjazah = normalizeInspectorIsoDate(tglIjazah);
+    const hasDiffIjazah = Boolean(tglKtp && tglIjazah && normPrimary !== normIjazah);
+    const tglLahirIjazahDiffDisplay = hasDiffIjazah ? formatInspectorDateIndo(tglIjazah) : "";
+
+    return {
+      nama,
+      tglLahir: primaryDob,
+      tglLahirIjazah: tglIjazah,
+      tglLahirDisplay,
+      tglLahirIjazahDiffDisplay,
+    };
   }
 
   async function copyTextToClipboardSafe(text) {
@@ -4719,6 +4840,9 @@
 
   function resetFloatingInspector() {
     floatingInspectorState.applicantKey = "";
+    floatingInspectorState.applicantNama = "";
+    floatingInspectorState.applicantTglLahir = "";
+    floatingInspectorState.applicantTglLahirIjazah = "";
     floatingInspectorState.jenjang = "";
     floatingInspectorState.formasi = "Umum";
     floatingInspectorState.biodataFindings = [];
@@ -4914,6 +5038,42 @@
     if (floatingInspectorState.minimized) {
       applyFloatingInspectorPosition(card);
       return;
+    }
+
+    // Core applicant identity strip (Nama & Tanggal Lahir)
+    const applicantInfo = resolveFloatingInspectorApplicantInfo();
+    if (applicantInfo.nama || applicantInfo.tglLahirDisplay) {
+      const appBar = document.createElement("div");
+      appBar.className = "verdok-fi-applicant";
+      appBar.setAttribute("data-verdok-fi-applicant", "true");
+
+      const lblNama = document.createElement("span");
+      lblNama.className = "verdok-fi-applicant-label";
+      lblNama.textContent = "Nama";
+      const valNama = document.createElement("span");
+      valNama.className = "verdok-fi-applicant-value";
+      valNama.setAttribute("data-verdok-fi-applicant-field", "nama");
+      valNama.textContent = applicantInfo.nama || "-";
+
+      const lblDob = document.createElement("span");
+      lblDob.className = "verdok-fi-applicant-label";
+      lblDob.textContent = "Tgl Lahir";
+      const valDob = document.createElement("span");
+      valDob.className = "verdok-fi-applicant-value";
+      valDob.setAttribute("data-verdok-fi-applicant-field", "tgl_lahir");
+      valDob.textContent = applicantInfo.tglLahirDisplay || "-";
+      if (applicantInfo.tglLahirIjazahDiffDisplay) {
+        const diffBadge = document.createElement("span");
+        diffBadge.className = "verdok-fi-applicant-diff";
+        diffBadge.textContent = `Ijazah: ${applicantInfo.tglLahirIjazahDiffDisplay}`;
+        valDob.appendChild(diffBadge);
+      }
+
+      appBar.appendChild(lblNama);
+      appBar.appendChild(valNama);
+      appBar.appendChild(lblDob);
+      appBar.appendChild(valDob);
+      card.appendChild(appBar);
     }
 
     // Document switcher pills (when >= 1 doc)
@@ -5240,6 +5400,9 @@
     );
 
     if (isReplace || isNewApplicant) {
+      floatingInspectorState.applicantNama = "";
+      floatingInspectorState.applicantTglLahir = "";
+      floatingInspectorState.applicantTglLahirIjazah = "";
       floatingInspectorState.biodataFindings = [];
       floatingInspectorState.docs = {};
       floatingInspectorState.collapsedGroups = { TMS: false, WARN: false, OK: true };
@@ -5249,6 +5412,12 @@
     }
 
     if (incomingKey) floatingInspectorState.applicantKey = incomingKey;
+    const incomingNama = String(msg.applicantNama ?? msg.nama ?? "").trim();
+    const incomingTglLahir = String(msg.applicantTglLahir ?? msg.tglLahir ?? msg.tglLahirKtp ?? "").trim();
+    const incomingTglLahirIjazah = String(msg.applicantTglLahirIjazah ?? msg.tglLahirIjazah ?? "").trim();
+    if (incomingNama) floatingInspectorState.applicantNama = incomingNama;
+    if (incomingTglLahir) floatingInspectorState.applicantTglLahir = incomingTglLahir;
+    if (incomingTglLahirIjazah) floatingInspectorState.applicantTglLahirIjazah = incomingTglLahirIjazah;
     if (msg.jenjang) floatingInspectorState.jenjang = String(msg.jenjang);
     if (msg.formasi) floatingInspectorState.formasi = String(msg.formasi);
     if (Array.isArray(msg.tmsTemplates) && msg.tmsTemplates.length > 0) {
@@ -6734,9 +6903,13 @@
     }
 
     if (msg?.type === "GET_FLOATING_INSPECTOR_STATE") {
+      const resolvedApplicant = resolveFloatingInspectorApplicantInfo();
       sendResponse({
         ok: true,
         applicantKey: floatingInspectorState.applicantKey,
+        applicantNama: resolvedApplicant.nama,
+        applicantTglLahir: resolvedApplicant.tglLahir,
+        applicantTglLahirDisplay: resolvedApplicant.tglLahirDisplay,
         activeDocKind: floatingInspectorState.activeDocKind,
         activeTab: floatingInspectorState.activeTab,
         collapsedGroups: { ...floatingInspectorState.collapsedGroups },

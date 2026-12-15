@@ -624,6 +624,9 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
   try {
     const {
       applicantKey = "",
+      applicantNama,
+      applicantTglLahir,
+      applicantTglLahirIjazah,
       jenjang = "",
       formasi = "",
       mode = "replace",
@@ -722,9 +725,34 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
       : undefined;
 
     if (includeBiodata || Object.keys(inspectorDocs).length > 0) {
+      const isSameAsActivePanel = !tabId || (currentActiveTabId && tabId === currentActiveTabId);
+      const effApplicantNama = String(
+        applicantNama !== undefined
+          ? applicantNama
+          : isSameAsActivePanel
+            ? CURRENT_SSCASN_IDENTITY?.nama || ""
+            : ""
+      ).trim();
+      const effApplicantTglLahir = String(
+        applicantTglLahir !== undefined
+          ? applicantTglLahir
+          : isSameAsActivePanel
+            ? (typeof $ === "function" ? $("inTglKtp")?.value || "" : "") || CURRENT_SSCASN_IDENTITY?.tgl_lahir || ""
+            : ""
+      ).trim();
+      const effApplicantTglLahirIjazah = String(
+        applicantTglLahirIjazah !== undefined
+          ? applicantTglLahirIjazah
+          : isSameAsActivePanel
+            ? (typeof $ === "function" ? $("inTglIjazah")?.value || "" : "") || CURRENT_SSCASN_IDENTITY?.tgl_lahir_ijazah || ""
+            : ""
+      ).trim();
       const inspectorPayload = {
         type: "UPDATE_FLOATING_INSPECTOR",
         applicantKey: cleanKey,
+        ...(effApplicantNama ? { applicantNama: effApplicantNama } : {}),
+        ...(effApplicantTglLahir ? { applicantTglLahir: effApplicantTglLahir } : {}),
+        ...(effApplicantTglLahirIjazah ? { applicantTglLahirIjazah: effApplicantTglLahirIjazah } : {}),
         jenjang,
         formasi: effFormasi,
         mode: mode === "merge_source" ? "merge_source" : "replace",
@@ -925,8 +953,18 @@ function runVerification(opts = {}) {
     const applicantKey = targetCtx
       ? targetCtx.identity?.nik || targetCtx.meta?.no_register || ""
       : CURRENT_SSCASN_IDENTITY?.nik || CURRENT_APPLICANT_META?.no_register || "";
+    const applicantNama = targetCtx
+      ? targetCtx.identity?.nama || ""
+      : CURRENT_SSCASN_IDENTITY?.nama || "";
+    const applicantTglLahir =
+      tglKtp || (targetCtx ? targetCtx.identity?.tgl_lahir : CURRENT_SSCASN_IDENTITY?.tgl_lahir) || "";
+    const applicantTglLahirIjazah =
+      tglIjazah || (targetCtx ? targetCtx.identity?.tgl_lahir_ijazah : CURRENT_SSCASN_IDENTITY?.tgl_lahir_ijazah) || "";
     void pushTmsGuardContextToTab(opts?.tabId || null, {
       applicantKey,
+      applicantNama,
+      applicantTglLahir,
+      applicantTglLahirIjazah,
       jenjang,
       formasi,
       mode: "merge_source",
@@ -1547,6 +1585,9 @@ async function sendFileToOcr(file, options = {}) {
       if (scanCardKind && scanKey) {
         await pushTmsGuardContextToTab(options.tabId, {
           applicantKey: scanKey,
+          applicantNama: CURRENT_SSCASN_IDENTITY?.nama || "",
+          applicantTglLahir: $("inTglKtp")?.value || CURRENT_SSCASN_IDENTITY?.tgl_lahir || "",
+          applicantTglLahirIjazah: $("inTglIjazah")?.value || CURRENT_SSCASN_IDENTITY?.tgl_lahir_ijazah || "",
           mode: "merge_source",
           source: `doc:${scanCardKind}`,
           docData: data,
@@ -2364,6 +2405,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     });
     await pushTmsGuardContextToTab(targetTabId, {
       applicantKey: ktpRef.nik || ctxIdentity.nik || ctxMeta.no_register || "",
+      applicantNama: ktpRef.nama || sscasnIdentity.nama || ctxIdentity.nama || "",
+      applicantTglLahir: ktpRef.tgl_lahir || sscasnIdentity.tgl_lahir || ctxIdentity.tgl_lahir || "",
+      applicantTglLahirIjazah: sscasnIdentity.tgl_lahir_ijazah || ctxIdentity.tgl_lahir_ijazah || "",
       jenjang: "SLTA",
       mode: "replace",
       usiaChecks,
@@ -3271,6 +3315,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       const commitTmsGuard = async () => {
         await pushTmsGuardContextToTab(tab.id, {
           applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || CURRENT_APPLICANT_META.no_register || "",
+          applicantNama: ktpRef.nama || sscasnIdentity?.nama || CURRENT_SSCASN_IDENTITY?.nama || "",
+          applicantTglLahir: ktpRef.tgl_lahir || sscasnIdentity?.tgl_lahir || CURRENT_SSCASN_IDENTITY?.tgl_lahir || "",
+          applicantTglLahirIjazah: sscasnIdentity?.tgl_lahir_ijazah || CURRENT_SSCASN_IDENTITY?.tgl_lahir_ijazah || "",
           jenjang: "S-1",
           mode: "replace",
           usiaChecks,

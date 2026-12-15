@@ -417,3 +417,78 @@ test("WARN finding Copy & Append buttons resolve template text (or title/detail 
     `${tpl2e}\nTanda tangan kurang jelas — Periksa visual tanda tangan di bagian bawah.`
   );
 });
+
+test("Floating inspector displays applicant Nama and formatted Tanggal Lahir (and Ijazah diff badge only when different)", async () => {
+  const h = createHarness();
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010001",
+    applicantNama: "BUDI SANTOSO",
+    applicantTglLahir: "2001-05-14",
+    applicantTglLahirIjazah: "2001-05-14",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  let card = h.document.getElementById("verdok-pdf-inspector");
+  let appBar = card.querySelector("[data-verdok-fi-applicant]");
+  assert.ok(appBar, "Applicant info strip should be rendered");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="nama"]').textContent, "BUDI SANTOSO");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="tgl_lahir"]').textContent, "14 Mei 2001");
+  assert.equal(appBar.querySelector(".verdok-fi-applicant-diff"), null, "No diff badge when KTP and Ijazah DOB match");
+
+  // Different KTP vs Ijazah DOB -> renders Ijazah diff badge
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010002",
+    applicantNama: "SITI AMINAH",
+    applicantTglLahir: "2000-08-05",
+    applicantTglLahirIjazah: "2000-08-06",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  card = h.document.getElementById("verdok-pdf-inspector");
+  appBar = card.querySelector("[data-verdok-fi-applicant]");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="nama"]').textContent, "SITI AMINAH");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="tgl_lahir"]').textContent, "5 Agustus 2000");
+  assert.equal(appBar.querySelector(".verdok-fi-applicant-diff")?.textContent, "Ijazah: 6 Agustus 2000");
+});
+
+test("Floating inspector falls back to extracting Nama and Tanggal Lahir from SSCASN detail page DOM", async () => {
+  const h = createHarness();
+  h.body.innerText = [
+    "ANDI PRATAMA",
+    "3201012109990003",
+    "BANDUNG, Tgl Lahir Ijazah: 21-09-1999",
+    "Tgl Lahir KTP: 21-09-1999",
+  ].join("\n");
+
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201012109990003",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  const card = h.document.getElementById("verdok-pdf-inspector");
+  const appBar = card.querySelector("[data-verdok-fi-applicant]");
+  assert.ok(appBar, "Applicant info strip should fall back to DOM extraction");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="nama"]').textContent, "ANDI PRATAMA");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="tgl_lahir"]').textContent, "21 September 1999");
+});

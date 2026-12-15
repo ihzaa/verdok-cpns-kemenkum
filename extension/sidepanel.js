@@ -5713,7 +5713,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const handledKey = st.applicantKey || skipNik || "handled";
     const reasonClean = String(reasonText || "").trim();
     const reasonTag = reasonClean ? ` (${reasonClean.slice(0, 60)})` : "";
-    setAutoSltaStatus(`⏭️ Bukan S-1 Umum${reasonTag} — menutup pelamar & lanjut cari S-1 berikutnya...`);
+    setAutoSltaStatus(`⏭️ Bukan S-1 Umum${reasonTag} — membuka kunci & lanjut cari S-1 berikutnya...`);
     const exitResp = await sendTabMessageSafe(tabId, {
       type: "EXIT_DETAIL_TO_LIST",
       source: "s1_non_target",
@@ -5724,7 +5724,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (!autoSltaEnabled) return;
     if (!exitResp?.ok) {
       stopAutoSlta(
-        `Auto S-1 dijeda: gagal keluar otomatis dari halaman detail non-S-1 (${exitResp?.error || "error"}). Tutup/Refresh manual.`
+        `Auto S-1 dijeda: gagal keluar otomatis via Buka Kunci Verifikasi (${exitResp?.error || "error"}). Klik Buka Kunci Verifikasi manual.`
       );
       return;
     }
@@ -5748,7 +5748,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     renderS1TmsHuntUi();
     const handledKey = st.applicantKey || skipNik || "handled";
     const reasonTag = reasonLabel || "Bukan target S-1";
-    setAutoSltaStatus(`⏭️ Skip #${s1HuntSkippedCount} (${reasonTag}) — menutup pelamar & cari berikutnya...`);
+    setAutoSltaStatus(`⏭️ Skip #${s1HuntSkippedCount} (${reasonTag}) — membuka kunci & cari berikutnya...`);
     const exitResp = await sendTabMessageSafe(tabId, {
       type: "EXIT_DETAIL_TO_LIST",
       source: "hunt",
@@ -5759,7 +5759,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (!autoSltaEnabled) return;
     if (!exitResp?.ok) {
       stopAutoSlta(
-        `${modeLabel} dijeda: gagal keluar otomatis dari halaman detail (${exitResp?.error || "error"}). Tutup/Refresh manual.`
+        `${modeLabel} dijeda: gagal keluar otomatis via Buka Kunci Verifikasi (${exitResp?.error || "error"}). Klik Buka Kunci Verifikasi manual.`
       );
       return;
     }

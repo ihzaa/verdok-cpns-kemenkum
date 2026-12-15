@@ -3087,7 +3087,7 @@
     const role = el.getAttribute?.("role") || "";
     if (role === "dialog" || role === "alertdialog") return true;
     const cls = String(el.className || "");
-    return /\b(?:modal|mat-mdc-dialog-container|mat-dialog-container|p-dialog|swal2-popup)\b/.test(cls);
+    return /\b(?:modal|modal-dialog|modal-content|mat-mdc-dialog-container|mat-dialog-container|p-dialog|p-confirmdialog|swal2-popup|swal-modal)\b/.test(cls);
   }
 
   function findEnclosingDialog(el) {
@@ -3100,7 +3100,7 @@
   }
 
   const CONFIRM_EXIT_LABEL_RE =
-    /^(?:ya(?:\s*,?\s*(?:tutup|keluar|lanjut(?:kan)?))?|iya|ok|oke|lanjut(?:kan)?|close|tutup|yes|confirm|konfirmasi|setuju)[!.]*$/i;
+    /^(?:ya(?:\s*,?\s*(?:yakin|tutup|keluar|(?:buka|lepas)(?:\s+kunci(?:\s+verifikasi)?)?|lanjut(?:kan)?))?|yakin|iya|ok|oke|lanjut(?:kan)?|close|tutup|(?:buka|lepas)\s+kunci(?:\s+verifikasi)?|yes|confirm|konfirmasi|setuju)[!.]*$/i;
 
   function isElementVisibleForAction(el) {
     if (!el || el.hidden || el.hasAttribute?.("hidden") || el.getAttribute?.("aria-hidden") === "true") {
@@ -3161,6 +3161,30 @@
     return false;
   }
 
+  function isDetailPageUnlockButton(actionBtn) {
+    if (!actionBtn || !isDetailPageUrl()) return false;
+    if (actionBtn.disabled || actionBtn.getAttribute?.("aria-disabled") === "true") return false;
+    if (typeof actionBtn.closest === "function") {
+      if (actionBtn.closest(`#${AGE_GUARD_MODAL_ID}`) || actionBtn.closest(`#${AGE_GUARD_BANNER_ID}`) || actionBtn.closest(".verdok-hl-bar")) {
+        return false;
+      }
+    }
+    const cls = String(actionBtn.className || "");
+    const id = String(actionBtn.id || "");
+    if (cls.includes("verdok-") || id.startsWith("verdok")) return false;
+
+    const label = getActionButtonVisibleText(actionBtn);
+    if (!label) return false;
+    if (/SUBMIT|SIMPAN|TRANSKRIP|DAFTAR\s+NILAI|SURAT\s+LAMARAN|SURAT\s+PERNYATAAN|AKREDITASI|DISABILITAS|PAPUA|OAP|AKTA|KTP|DOWNLOAD|UNDUH|PRINT|CETAK|ZOOM|ROTATE|PUTAR/i.test(label)) {
+      return false;
+    }
+    if (!/^(?:buka\s+kunci(?:\s+verifikasi)?)$/i.test(label)) {
+      return false;
+    }
+    if (isViewerContainerElement(actionBtn)) return false;
+    return true;
+  }
+
   function isDetailPageCloseButton(actionBtn) {
     if (!actionBtn || !isDetailPageUrl()) return false;
     if (actionBtn.disabled || actionBtn.getAttribute?.("aria-disabled") === "true") return false;
@@ -3189,9 +3213,10 @@
     return true;
   }
 
-  function findSafeExitConfirmButton() {
+  function findSafeExitConfirmButton(excludeBtns = null) {
     const buttons = Array.from(document.querySelectorAll('button, a, [role="button"]'));
     for (const btn of buttons) {
+      if (excludeBtns && excludeBtns.has(btn)) continue;
       if (!isElementVisibleForAction(btn) || btn.disabled || btn.getAttribute?.("aria-disabled") === "true") {
         continue;
       }
@@ -3222,7 +3247,7 @@
         .replace(/\s+/g, " ")
         .trim();
       if (!label) continue;
-      if (/SUBMIT|SIMPAN|VERIFIKASI|KUNCI|BATAL|TIDAK|CANCEL|NO/i.test(label)) continue;
+      if (/SUBMIT|SIMPAN|BATAL|TIDAK|CANCEL|NO/i.test(label)) continue;
       if (CONFIRM_EXIT_LABEL_RE.test(label)) {
         return btn;
       }
@@ -3235,13 +3260,32 @@
       return { ok: false, error: "Diblokir: hanya boleh di halaman detail pelamar." };
     }
 
-    const closeWaitMs = Number(opts?.closeWaitMs) > 0 ? Number(opts.closeWaitMs) : 1200;
-    const confirmWaitMs = Number(opts?.confirmWaitMs) > 0 ? Number(opts.confirmWaitMs) : 1200;
-    const reloadDelayMs = Number(opts?.reloadDelayMs) >= 0 ? Number(opts.reloadDelayMs) : 40;
+    const buttonWaitMs =
+      opts?.buttonWaitMs !== undefined && Number(opts.buttonWaitMs) >= 0 ? Number(opts.buttonWaitMs) : 800;
+    const closeWaitMs = Number(opts?.closeWaitMs) > 0 ? Number(opts.closeWaitMs) : 2000;
+    const confirmWaitMs = Number(opts?.confirmWaitMs) > 0 ? Number(opts.confirmWaitMs) : 2500;
 
     disarmFastClaim();
     const closeSource = opts?.source === "s1_non_target" ? "s1_non_target" : "hunt";
     const identity = extractQuickDetailIdentity();
+
+    const findUnlockButton = () =>
+      Array.from(document.querySelectorAll('button, a, [role="button"]')).find(
+        (b) => isElementVisibleForAction(b) && !findEnclosingDialog(b) && isDetailPageUnlockButton(b)
+      ) || null;
+
+    const pageUnlockBtn =
+      findUnlockButton() || (buttonWaitMs > 0 ? await waitForCondition(findUnlockButton, buttonWaitMs, 30) : null);
+
+    if (!pageUnlockBtn) {
+      return {
+        ok: false,
+        error: "Tombol 'Buka Kunci Verifikasi' tidak ditemukan di halaman detail.",
+        nik: identity.nik,
+        noRegister: identity.noRegister,
+      };
+    }
+
     if (identity.nik || identity.noRegister) {
       pendingDetailClose = {
         ...identity,
@@ -3253,56 +3297,62 @@
       persistPendingDetailClose(pendingDetailClose);
     }
 
-    const pageCloseBtn = Array.from(document.querySelectorAll('button, a, [role="button"]')).find(
-      (b) => isElementVisibleForAction(b) && !findEnclosingDialog(b) && isDetailPageCloseButton(b)
-    );
+    try {
+      pageUnlockBtn.scrollIntoView?.({ block: "center", behavior: "instant" });
+    } catch {
+      // ignore scroll errors in detached nodes or test stubs
+    }
+    pageUnlockBtn.click();
 
-    if (pageCloseBtn) {
-      pageCloseBtn.click();
-      const firstOutcome = await waitForCondition(
+    const clickedConfirmBtns = new Set();
+    for (let step = 0; step < 3; step += 1) {
+      const waitMs = step === 0 ? closeWaitMs : confirmWaitMs;
+      const outcome = await waitForCondition(
         () => {
           if (!isDetailPageUrl()) return { kind: "left" };
-          const confirmBtn = findSafeExitConfirmButton();
-          if (confirmBtn) return { kind: "confirm", confirmBtn };
+          if (step < 2) {
+            const confirmBtn = findSafeExitConfirmButton(clickedConfirmBtns);
+            if (confirmBtn) return { kind: "confirm", confirmBtn };
+          }
           return null;
         },
-        closeWaitMs,
+        waitMs,
         30
       );
 
-      if (firstOutcome?.kind === "left") {
+      if (outcome?.kind === "left") {
         if (pendingDetailClose) {
           pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
           persistPendingDetailClose(pendingDetailClose);
         }
-        return { ok: true, method: "close", nik: identity.nik, noRegister: identity.noRegister };
+        return {
+          ok: true,
+          method: clickedConfirmBtns.size > 0 ? "unlock_confirm" : "unlock",
+          nik: identity.nik,
+          noRegister: identity.noRegister,
+        };
       }
 
-      if (firstOutcome?.kind === "confirm" && firstOutcome.confirmBtn) {
+      if (outcome?.kind === "confirm" && outcome.confirmBtn) {
+        clickedConfirmBtns.add(outcome.confirmBtn);
         if (pendingDetailClose) {
           pendingDetailClose = { ...pendingDetailClose, clickedAt: Date.now(), confirmedByDialog: true };
           persistPendingDetailClose(pendingDetailClose);
         }
-        firstOutcome.confirmBtn.click();
-        const leftAfterConfirm = await waitForCondition(() => !isDetailPageUrl(), confirmWaitMs, 30);
-        if (leftAfterConfirm) {
-          if (pendingDetailClose) {
-            pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
-            persistPendingDetailClose(pendingDetailClose);
-          }
-          return { ok: true, method: "close_confirm", nik: identity.nik, noRegister: identity.noRegister };
-        }
+        outcome.confirmBtn.click();
+        continue;
       }
+
+      break;
     }
 
-    if (pendingDetailClose) {
-      pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
-      persistPendingDetailClose(pendingDetailClose);
-    }
-    setTimeout(() => {
-      if (isDetailPageUrl()) window.location.reload();
-    }, reloadDelayMs);
-    return { ok: true, method: "reload", nik: identity.nik, noRegister: identity.noRegister };
+    clearPendingDetailClose({ notify: false });
+    return {
+      ok: false,
+      error: "Tombol 'Buka Kunci Verifikasi' sudah diklik tetapi halaman detail belum keluar.",
+      nik: identity.nik,
+      noRegister: identity.noRegister,
+    };
   }
 
   function handleDetailCloseInteraction(target) {
@@ -3366,7 +3416,7 @@
       }
     }
 
-    if (!isDetailPageCloseButton(actionBtn)) return;
+    if (!isDetailPageUnlockButton(actionBtn) && !isDetailPageCloseButton(actionBtn)) return;
 
     const identity = extractQuickDetailIdentity();
     if (!identity.nik && !identity.noRegister) return;

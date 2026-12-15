@@ -232,7 +232,7 @@ test("content.js EXIT_DETAIL_TO_LIST refuses to run on non-/detail list URLs", a
   assert.equal(h.reloadCount, 0);
 });
 
-test("content.js EXIT_DETAIL_TO_LIST clicks ONLY page-level Close (ignoring PDF viewer/icon-only/Submit), records pendingDetailClose, and exits cleanly", async () => {
+test("content.js EXIT_DETAIL_TO_LIST clicks ONLY page-level 'Buka Kunci Verifikasi' (ignoring TUTUP/PDF viewer/icon-only/Submit), records pendingDetailClose, and exits cleanly", async () => {
   const nik = "3317106207030101";
   const reg = "3038128475559101";
   const body = new StubEl("body", {
@@ -240,6 +240,7 @@ test("content.js EXIT_DETAIL_TO_LIST clicks ONLY page-level Close (ignoring PDF 
   });
 
   const submitBtn = new StubEl("button", { innerText: "SUBMIT VERIFIKASI" });
+  const pageTutupBtn = new StubEl("button", { innerText: "TUTUP" });
   const iconOnlyBtn = new StubEl("button");
   iconOnlyBtn.appendChild(new StubEl("mat-icon", { innerText: "close" }));
 
@@ -258,25 +259,27 @@ test("content.js EXIT_DETAIL_TO_LIST clicks ONLY page-level Close (ignoring PDF 
     "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail"
   );
 
-  const pageCloseBtn = new StubEl("button", {
-    innerText: "Close",
+  const pageUnlockBtn = new StubEl("button", {
+    innerText: "Buka Kunci Verifikasi",
     onClick: () => {
       h.win.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
     },
   });
 
   body.appendChild(submitBtn);
+  body.appendChild(pageTutupBtn);
   body.appendChild(iconOnlyBtn);
   body.appendChild(pdfModal);
   body.appendChild(inlineWrap);
-  body.appendChild(pageCloseBtn);
+  body.appendChild(pageUnlockBtn);
 
-  const resp = await h.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", closeWaitMs: 120 });
+  const resp = await h.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", buttonWaitMs: 60, closeWaitMs: 120 });
   assert.equal(resp?.ok, true);
-  assert.equal(resp?.method, "close");
+  assert.equal(resp?.method, "unlock");
   assert.equal(resp?.nik, nik);
   assert.equal(resp?.noRegister, reg);
-  assert.equal(pageCloseBtn.clicks, 1);
+  assert.equal(pageUnlockBtn.clicks, 1);
+  assert.equal(pageTutupBtn.clicks, 0);
   assert.equal(pdfModalCloseBtn.clicks, 0);
   assert.equal(inlineCloseBtn.clicks, 0);
   assert.equal(iconOnlyBtn.clicks, 0);
@@ -285,7 +288,7 @@ test("content.js EXIT_DETAIL_TO_LIST clicks ONLY page-level Close (ignoring PDF 
   assert.equal(h.storageData.verdokPendingDetailClose?.nik, nik);
 });
 
-test("content.js EXIT_DETAIL_TO_LIST confirms non-viewer exit dialog (Ya) while ignoring Batal and Submit", async () => {
+test("content.js EXIT_DETAIL_TO_LIST confirms non-viewer unlock dialog (Ya / Ya, Buka Kunci + OK) while ignoring Batal and Submit", async () => {
   const nik = "3317106207030102";
   const reg = "3038128475559102";
   const body = new StubEl("body", {
@@ -298,65 +301,79 @@ test("content.js EXIT_DETAIL_TO_LIST confirms non-viewer exit dialog (Ya) while 
   );
 
   const batalBtn = new StubEl("button", { innerText: "Batal" });
-  const yaBtn = new StubEl("button", {
-    innerText: "Ya",
+  const okBtn = new StubEl("button", {
+    innerText: "OK",
     onClick: () => {
       h.win.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
+    },
+  });
+  const successDialog = new StubEl("div", { className: "swal2-popup", role: "dialog" });
+  successDialog.appendChild(okBtn);
+
+  const yaBtn = new StubEl("button", {
+    innerText: "Ya, Buka Kunci",
+    onClick: () => {
+      confirmDialog.hidden = true;
+      body.appendChild(successDialog);
     },
   });
   const confirmDialog = new StubEl("div", { className: "swal2-popup", role: "dialog" });
   confirmDialog.appendChild(batalBtn);
   confirmDialog.appendChild(yaBtn);
 
-  const pageTutupBtn = new StubEl("button", {
-    innerText: "Tutup",
+  const pageTutupBtn = new StubEl("button", { innerText: "TUTUP" });
+  const pageUnlockBtn = new StubEl("button", {
     onClick: () => {
       body.appendChild(confirmDialog);
     },
   });
+  pageUnlockBtn.appendChild(new StubEl("i", { className: "fas fa-unlock" }));
+  pageUnlockBtn.appendChild(new StubEl("span", { innerText: "Buka Kunci Verifikasi" }));
+  body.appendChild(pageUnlockBtn);
   body.appendChild(pageTutupBtn);
 
-  const resp = await h.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", closeWaitMs: 150, confirmWaitMs: 150 });
+  const resp = await h.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", buttonWaitMs: 60, closeWaitMs: 150, confirmWaitMs: 150 });
   assert.equal(resp?.ok, true);
-  assert.equal(resp?.method, "close_confirm");
-  assert.equal(pageTutupBtn.clicks, 1);
+  assert.equal(resp?.method, "unlock_confirm");
+  assert.equal(pageUnlockBtn.clicks, 1);
+  assert.equal(pageTutupBtn.clicks, 0);
   assert.equal(yaBtn.clicks, 1);
+  assert.equal(okBtn.clicks, 1);
   assert.equal(batalBtn.clicks, 0);
   assert.equal(h.reloadCount, 0);
 });
 
-test("content.js EXIT_DETAIL_TO_LIST falls back to window.location.reload() when Close button is missing or does not navigate away", async () => {
+test("content.js EXIT_DETAIL_TO_LIST fails cleanly (NEVER clicking TUTUP or reload) when 'Buka Kunci Verifikasi' is missing or does not navigate away", async () => {
   const nik = "3317106207030103";
   const reg = "3038128475559103";
   const body = new StubEl("body", {
     innerText: `RINA\n${nik}\nNomor Registrasi: ${reg}\nTgl Lahir Ijazah: 10-05-1998`,
   });
 
-  // Case A: no Close button on page
+  // Case A: only TUTUP exists (no Buka Kunci Verifikasi) -> must refuse to click TUTUP and refuse to reload
+  const tutupOnlyBtn = new StubEl("button", { innerText: "TUTUP" });
+  body.appendChild(tutupOnlyBtn);
   const h1 = createContentHarness(
     body,
     "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail"
   );
-  const resp1 = await h1.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", closeWaitMs: 60, reloadDelayMs: 5 });
-  assert.equal(resp1?.ok, true);
-  assert.equal(resp1?.method, "reload");
-  assert.equal(resp1?.nik, nik);
-  await new Promise((r) => setTimeout(r, 25));
-  assert.equal(h1.reloadCount, 1);
+  const resp1 = await h1.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", buttonWaitMs: 40, closeWaitMs: 60 });
+  assert.equal(resp1?.ok, false);
+  assert.equal(tutupOnlyBtn.clicks, 0, "must NEVER click TUTUP");
+  assert.equal(h1.reloadCount, 0, "must NEVER silently reload without unlocking");
 
-  // Case B: Close button exists but clicking does not leave /detail
-  const stuckBtn = new StubEl("button", { innerText: "Close" });
-  body.appendChild(stuckBtn);
+  // Case B: Buka Kunci Verifikasi exists but clicking does not leave /detail -> fails cleanly without reload
+  const stuckUnlockBtn = new StubEl("button", { innerText: "Buka Kunci Verifikasi" });
+  body.appendChild(stuckUnlockBtn);
   const h2 = createContentHarness(
     body,
     "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail"
   );
-  const resp2 = await h2.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", closeWaitMs: 60, reloadDelayMs: 5 });
-  assert.equal(resp2?.ok, true);
-  assert.equal(resp2?.method, "reload");
-  assert.equal(stuckBtn.clicks, 1);
-  await new Promise((r) => setTimeout(r, 25));
-  assert.equal(h2.reloadCount, 1);
+  const resp2 = await h2.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", buttonWaitMs: 40, closeWaitMs: 60 });
+  assert.equal(resp2?.ok, false);
+  assert.equal(stuckUnlockBtn.clicks, 1);
+  assert.equal(tutupOnlyBtn.clicks, 0);
+  assert.equal(h2.reloadCount, 0);
 });
 
 // ============================================================================
@@ -1149,28 +1166,28 @@ test("Audit C2: evaluateS1BiodataInstantTms catches Usia TMS even with KTP/Ijaza
   assert.equal(noHit.hit, false);
 });
 
-test("Audit C3: EXIT_DETAIL_TO_LIST guards late reload timer after SPA exit, and sidepanel pauses cleanly on exit failure or same-detail reload", async () => {
-  // Part A: content.js reload timer MUST NOT fire if SPA navigated to list before reloadDelayMs elapsed
+test("Audit C3: EXIT_DETAIL_TO_LIST waits for delayed Buka Kunci Verifikasi without reload, and sidepanel pauses cleanly on exit failure or same-detail stall", async () => {
+  // Part A: content.js waits for delayed Buka Kunci Verifikasi button and never triggers reload()
   const body = new StubEl("body", { innerText: "SITI\n3317106207030201\nNomor Registrasi: 3038128475559201" });
   const h = createContentHarness(
     body,
     "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail"
   );
-  const lateCloseBtn = new StubEl("button", {
-    innerText: "Close",
+  const delayedUnlockBtn = new StubEl("button", {
+    innerText: "Buka Kunci Verifikasi",
     onClick: () => {
-      // Simulates slow SPA navigation finishing 20ms AFTER closeWaitMs expires, BEFORE reloadDelayMs
       setTimeout(() => {
         h.win.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
-      }, 65);
+      }, 25);
     },
   });
-  body.appendChild(lateCloseBtn);
+  setTimeout(() => body.appendChild(delayedUnlockBtn), 30);
 
-  const resp = await h.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", closeWaitMs: 40, reloadDelayMs: 60 });
+  const resp = await h.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", buttonWaitMs: 150, closeWaitMs: 150 });
   assert.equal(resp?.ok, true);
-  await new Promise((r) => setTimeout(r, 100));
-  assert.equal(h.reloadCount, 0, "reload() timer must abort when page already left /detail");
+  assert.equal(resp?.method, "unlock");
+  assert.equal(delayedUnlockBtn.clicks, 1);
+  assert.equal(h.reloadCount, 0, "must never call reload()");
 
   // Part B: sidepanel pauses cleanly when EXIT_DETAIL_TO_LIST fails
   const hFail = buildSidepanelHuntHarness({
@@ -1320,7 +1337,7 @@ test("Audit I5: stagnant Hunt list pauses cleanly after 5 unchanged refreshes wi
   assert.equal(h.getEl("btnToggleAutoSlta").className.includes("btn-auto-off"), true, "must auto-pause on stagnant batch");
 });
 
-test("Audit I6: content.js EXIT_DETAIL_TO_LIST handles 'Ya, Tutup' dialog, ignores <canvas> PDF viewer modal, and clicks position:fixed Close", async () => {
+test("Audit I6: content.js EXIT_DETAIL_TO_LIST handles 'Ya, Buka Kunci' dialog, ignores <canvas> PDF viewer modal, and clicks position:fixed Buka Kunci Verifikasi", async () => {
   const nik = "3317106207030401";
   const reg = "3038128475559401";
   const body = new StubEl("body", { innerText: `DINA\n${nik}\nNomor Registrasi: ${reg}` });
@@ -1340,16 +1357,16 @@ test("Audit I6: content.js EXIT_DETAIL_TO_LIST handles 'Ya, Tutup' dialog, ignor
   canvasModal.appendChild(canvasModalClose);
   body.appendChild(canvasModal);
 
-  // Sticky position:fixed page Close button (offsetParent === null in real Chromium!)
-  const fixedCloseBtn = new StubEl("button", {
-    innerText: "Close",
+  // Sticky position:fixed page Buka Kunci Verifikasi button (offsetParent === null in real Chromium!)
+  const fixedUnlockBtn = new StubEl("button", {
+    innerText: "Buka Kunci Verifikasi",
     hidden: true, // simulates offsetParent === null
     style: { position: "fixed", display: "inline-flex", visibility: "visible" },
     onClick: () => {
       const dlg = new StubEl("div", { className: "swal2-popup", role: "dialog" });
       dlg.appendChild(new StubEl("button", { innerText: "Batal" }));
       const confirmBtn = new StubEl("button", {
-        innerText: "Ya, Tutup",
+        innerText: "Ya, Buka Kunci",
         onClick: () => {
           h.win.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
         },
@@ -1358,12 +1375,12 @@ test("Audit I6: content.js EXIT_DETAIL_TO_LIST handles 'Ya, Tutup' dialog, ignor
       body.appendChild(dlg);
     },
   });
-  body.appendChild(fixedCloseBtn);
+  body.appendChild(fixedUnlockBtn);
 
-  const resp = await h.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", closeWaitMs: 120, confirmWaitMs: 120 });
+  const resp = await h.dispatchMsg({ type: "EXIT_DETAIL_TO_LIST", buttonWaitMs: 60, closeWaitMs: 120, confirmWaitMs: 120 });
   assert.equal(resp?.ok, true);
-  assert.equal(resp?.method, "close_confirm");
-  assert.equal(fixedCloseBtn.clicks, 1);
+  assert.equal(resp?.method, "unlock_confirm");
+  assert.equal(fixedUnlockBtn.clicks, 1);
   assert.equal(canvasModalClose.clicks, 0);
   assert.equal(h.reloadCount, 0);
 });

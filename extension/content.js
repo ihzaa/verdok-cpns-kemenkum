@@ -120,9 +120,13 @@
   let apiHookPongAt = 0;
   let apiHookPingSentAt = 0;
   const API_DIRECT_BATCH_MAX_MS = 12000;
+  const API_PRELOCK_WON_TTL_MS = 45000;
   let apiDirectStatusText = "";
   let apiDirectWonTarget = null;
   let apiDirectWonRetryTimer = null;
+  let lastCapturedSltaFilter = null;
+  const pendingPreLockResolvers = new Map();
+  let preLockReqSeq = 0;
   const LOCK_BADGE_CLASS = "verdok-lock-badge";
   const LOCKED_CARD_TTL_MS = 5 * 60 * 1000;
   const lockedCardInfoByKey = new Map(); // nik or noRegister -> { lockedBy, message, at }
@@ -7329,6 +7333,77 @@
       return true;
     }
 
+    if (msg?.type === "PRELOCK_ONE_SLTA_APPLICANT") {
+      try {
+        const requestId = `pl_${Date.now()}_${++preLockReqSeq}`;
+        const timeoutMs = Math.max(4000, Math.min(30000, Number(msg.timeoutMs) || 25000));
+        const timer = setTimeout(() => {
+          const entry = pendingPreLockResolvers.get(requestId);
+          if (!entry) return;
+          pendingPreLockResolvers.delete(requestId);
+          entry.resolve({ ok: false, code: "timeout", error: "Timeout pre-lock API SSCASN" });
+        }, timeoutMs);
+        pendingPreLockResolvers.set(requestId, {
+          timer,
+          resolve: (res) => {
+            try {
+              sendResponse(res);
+            } catch {
+              // channel already closed
+            }
+          },
+        });
+        window.postMessage(
+          {
+            source: "verdok-content",
+            type: "VERDOK_API_PRELOCK_RUN",
+            requestId,
+            filterReq: msg.filterReq || null,
+            apiBase: msg.apiBase || "",
+            mode: msg.mode || "slta",
+            targetJabatan: msg.targetJabatan || "ALL_S1",
+            pickOrder: normalizePickOrder(msg.pickOrder),
+            excludeNiks: Array.isArray(msg.excludeNiks) ? msg.excludeNiks : [],
+            excludeRegs: Array.isArray(msg.excludeRegs) ? msg.excludeRegs : [],
+            maxSweeps: Number(msg.maxSweeps) || 10,
+            pollDelayMs: Number.isFinite(Number(msg.pollDelayMs)) ? Number(msg.pollDelayMs) : 120,
+          },
+          "*"
+        );
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "CANCEL_PRELOCK_API") {
+      try {
+        window.postMessage({ source: "verdok-content", type: "VERDOK_API_PRELOCK_CANCEL" }, "*");
+        for (const [reqId, entry] of pendingPreLockResolvers.entries()) {
+          clearTimeout(entry.timer);
+          pendingPreLockResolvers.delete(reqId);
+          entry.resolve({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
+        }
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "INSTALL_PRELOCK_PAYLOAD") {
+      try {
+        window.postMessage(
+          { source: "verdok-content", type: "VERDOK_API_INSTALL_PRELOCK", payload: msg.payload || null },
+          "*"
+        );
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
     if (msg?.type === "CLEAR_PENDING_DETAIL_CLOSE") {
       try {
         stopRapidBurstSweep();
@@ -8123,12 +8198,53 @@
     rapidBurstRunId += 1;
   }
 
+  function getApiWonTargetTtlMs(target) {
+    return target?.preLocked ? API_PRELOCK_WON_TTL_MS : 10000;
+  }
+
+  function reportCapturedSltaFilter(data, allowDeferredRecheck = true) {
+    if (!data || !data.filterReq || !data.filterReq.url || !data.filterReq.bodyText) return;
+    const emitNow = () => {
+      if (!isListPageUrl() || !isSltaUmumFilterActive()) return false;
+      const captured = {
+        filterReq: {
+          url: String(data.filterReq.url),
+          bodyText: String(data.filterReq.bodyText),
+          contentType: String(data.filterReq.contentType || "application/json"),
+          capturedAt: Date.now(),
+        },
+        apiBase: String(data.apiBase || ""),
+        filterResponseTemplate: String(data.filterResponseTemplate || "[]"),
+        listUrl: String(window.location.href || "").split(/[?#]/)[0].replace(/\/+$/, ""),
+        capturedAt: Date.now(),
+      };
+      lastCapturedSltaFilter = captured;
+      try {
+        Promise.resolve(
+          chrome?.runtime?.sendMessage?.({
+            type: "SSCASN_API_FILTER_CAPTURED",
+            mode: "slta",
+            ...captured,
+          })
+        ).catch(() => {});
+      } catch {
+        // ignore in isolated test harnesses
+      }
+      return true;
+    };
+    if (!emitNow() && allowDeferredRecheck) {
+      setTimeout(() => {
+        emitNow();
+      }, 260);
+    }
+  }
+
   function isApiDirectBusy() {
     if (apiDirectBatchInFlight && Date.now() - apiDirectBatchStartedAt >= API_DIRECT_BATCH_MAX_MS) {
       apiDirectBatchInFlight = false;
       apiDirectBatchStartedAt = 0;
     }
-    if (apiDirectWonTarget && Date.now() - (apiDirectWonTarget.wonAt || 0) > 10000) {
+    if (apiDirectWonTarget && Date.now() - (apiDirectWonTarget.wonAt || 0) > getApiWonTargetTtlMs(apiDirectWonTarget)) {
       apiDirectWonTarget = null;
     }
     return Boolean(apiDirectBatchInFlight || apiDirectWonTarget);
@@ -8155,8 +8271,8 @@
     }
   }
 
-  function pingApiHook() {
-    if (apiHookPongAt > 0) return;
+  function pingApiHook(force = false) {
+    if (!force && apiHookPongAt > 0) return;
     if (Date.now() - apiHookPingSentAt < 250) return;
     apiHookPingSentAt = Date.now();
     try {
@@ -8194,11 +8310,14 @@
       pickOrder: normalizePickOrder(cfg?.pickOrder),
       rapidBurst: false,
       allowAutoRefresh: cfg?.allowAutoRefresh !== false,
+      sharedFilterReq: cfg?.sharedFilterReq || null,
+      sharedApiBase: cfg?.sharedApiBase || "",
+      sharedFilterResponseTemplate: cfg?.sharedFilterResponseTemplate || "",
     };
     if (nextEnabled) {
       stopRapidBurstSweep();
       pingApiHook();
-    } else {
+    } else if (!apiDirectWonTarget?.preLocked) {
       apiDirectBatchInFlight = false;
       apiDirectStatusText = "";
       apiDirectWonTarget = null;
@@ -8220,7 +8339,8 @@
   function tryClickApiWonCard() {
     const target = apiDirectWonTarget;
     if (!target) return false;
-    if (!isListPageUrl() || Date.now() - (target.wonAt || 0) > 10000) {
+    const wonTtl = getApiWonTargetTtlMs(target);
+    if (!isListPageUrl() || Date.now() - (target.wonAt || 0) > wonTtl) {
       apiDirectWonTarget = null;
       if (apiDirectWonRetryTimer) {
         clearTimeout(apiDirectWonRetryTimer);
@@ -8236,10 +8356,26 @@
       if (target.noRegister && c.noRegister && String(c.noRegister) === String(target.noRegister)) return true;
       return false;
     });
+    // For Standby Pre-Lock tabs: if Angular already finished rendering an unfiltered list
+    // before our payload arrived (allCards.length > 0), or if DOM is still empty after 1.2s,
+    // click Refresh ONCE so api_hook.js intercepts POST /filter at 0ms and renders ONLY the winning SLTA UMUM card.
+    if (
+      !match &&
+      target.preLocked &&
+      !target.refreshedForCarrier &&
+      (allCards.length > 0 || Date.now() - (target.wonAt || 0) >= 1200)
+    ) {
+      const refreshAttempt = clickSscasnRefreshButton();
+      if (refreshAttempt?.ok) {
+        target.refreshedForCarrier = true;
+        return false;
+      }
+    }
     // Direct API Loop may win a newly fetched applicant whose card isn't in Angular's current DOM.
     // Click any visible UMUM VERIFIKASI button as a carrier while well inside WON_LOCK_TTL_MS:
     // api_hook.js intercepts GET /take-detail/* BEFORE it leaves the browser and replays the winning 200 payload.
-    if (!match && target.viaDirectLoop && Date.now() - (target.wonAt || 0) < 8000) {
+    const carrierTtl = target.preLocked ? API_PRELOCK_WON_TTL_MS - 3000 : 8000;
+    if (!match && target.viaDirectLoop && Date.now() - (target.wonAt || 0) < carrierTtl) {
       match = allCards.find((c) => {
         if (!c?.el || c.el.offsetParent === null) return false;
         if (c.el.classList.contains("verdok-card-khusus") || c.el.dataset?.verdokIsUmum === "0") return false;
@@ -8304,8 +8440,10 @@
       if (!apiDirectWonTarget) return;
       if (tryClickApiWonCard()) return;
       tries += 1;
-      if (tries < 60 && apiDirectWonTarget && isListPageUrl()) {
-        apiDirectWonRetryTimer = setTimeout(tick, 25);
+      const maxTries = apiDirectWonTarget?.preLocked ? 400 : 60;
+      const delayMs = apiDirectWonTarget?.preLocked && tries > 60 ? 80 : 25;
+      if (tries < maxTries && apiDirectWonTarget && isListPageUrl()) {
+        apiDirectWonRetryTimer = setTimeout(tick, delayMs);
       }
     };
     apiDirectWonRetryTimer = setTimeout(tick, 20);
@@ -8316,6 +8454,40 @@
       if (ev.source !== window || !ev.data || ev.data.source !== "verdok-api-hook") return;
       if (ev.data.type === "VERDOK_API_PONG") {
         apiHookPongAt = Date.now();
+        if (ev.data.filterReq) {
+          reportCapturedSltaFilter(ev.data, false);
+        }
+        if (ev.data.wonLockTarget && !apiDirectWonTarget && isListPageUrl()) {
+          apiDirectWonTarget = {
+            id: ev.data.wonLockTarget.id || "",
+            nik: ev.data.wonLockTarget.nik || "",
+            noRegister: ev.data.wonLockTarget.noRegister || "",
+            nama: ev.data.wonLockTarget.nama || "",
+            viaDirectLoop: Boolean(ev.data.wonLockTarget.viaDirectLoop),
+            preLocked: Boolean(ev.data.wonLockTarget.preLocked),
+            wonAt: Number(ev.data.wonLockTarget.wonAt) || Date.now(),
+          };
+          apiDirectStatusText = `⚡ [Pre-Lock 0ms] NIK ${apiDirectWonTarget.nik || apiDirectWonTarget.id || ""} — membuka detail...`;
+          if (!tryClickApiWonCard()) {
+            scheduleApiWonCardRetries();
+          }
+        }
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_FILTER_CAPTURED") {
+        apiHookPongAt = Date.now();
+        reportCapturedSltaFilter(ev.data, true);
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_PRELOCK_RESULT") {
+        apiHookPongAt = Date.now();
+        const reqId = String(ev.data.requestId || "");
+        const entry = pendingPreLockResolvers.get(reqId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingPreLockResolvers.delete(reqId);
+          entry.resolve(ev.data);
+        }
         return;
       }
       if (ev.data.type === "VERDOK_API_DIAG") {
@@ -8389,13 +8561,16 @@
         apiHookPongAt = Date.now();
         apiDirectBatchInFlight = false;
         apiDirectBatchStartedAt = 0;
-        apiDirectStatusText = `⚡ [API 0ms] Menang lock NIK ${ev.data.nik || ev.data.id || ""} (Sweep #${ev.data.sweep || 1}) — membuka detail...`;
+        apiDirectStatusText = ev.data.preLocked
+          ? `⚡ [Pre-Lock 0ms] NIK ${ev.data.nik || ev.data.id || ""} — membuka detail...`
+          : `⚡ [API 0ms] Menang lock NIK ${ev.data.nik || ev.data.id || ""} (Sweep #${ev.data.sweep || 1}) — membuka detail...`;
         apiDirectWonTarget = {
           id: ev.data.id || "",
           nik: ev.data.nik || "",
           noRegister: ev.data.noRegister || "",
           nama: ev.data.nama || "",
           viaDirectLoop: Boolean(ev.data.viaDirectLoop),
+          preLocked: Boolean(ev.data.preLocked),
           wonAt: Date.now(),
         };
         if (!tryClickApiWonCard()) {
@@ -9000,6 +9175,9 @@
         };
       }
       const filterActive = isSltaUmumFilterActive();
+      if (filterActive && !lastCapturedSltaFilter) {
+        pingApiHook(true);
+      }
       if (opts?.armFastRoam && !activePendingClose && opts.armFastRoam.enabled !== false && fastRoamEvents.length === 0) {
         syncApiDirectBridge({
           ...opts.armFastRoam,
@@ -9052,6 +9230,7 @@
         pendingDetailClose: activePendingClose,
         apiDirectBusy: isApiDirectBusy(),
         apiDirectStatus: apiDirectStatusText,
+        capturedSltaFilter: lastCapturedSltaFilter,
         autoClaimed,
         fastRoamEvents,
         ...refreshSnap,
@@ -9222,5 +9401,11 @@
       });
     }
     return clickTopApplicantCard(cards, "Tombol VERIFIKASI pada kartu S-1 teratas tidak ditemukan.", opts);
+  }
+
+  // Immediately ping MAIN-world api_hook.js on list page startup so any pre-locked
+  // applicant handed off at document_start is clicked at 0ms as soon as content.js loads.
+  if (typeof window !== "undefined" && isListPageUrl()) {
+    pingApiHook();
   }
 })();

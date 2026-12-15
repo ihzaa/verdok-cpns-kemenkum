@@ -49,14 +49,19 @@
   let lastAuthHeader = "";
   let lastApiBase = "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi";
   let lastFilterReq = null; // { url, bodyText, contentType, capturedAt }
+  let lastFilterResponseTemplate = ""; // compact JSON wrapper template with empty list []
   let itemById = Object.create(null); // id -> { id, nik, noRegister, nama }
   let activeBatchId = 0;
   let batchRunning = false;
-  let wonLockCache = null; // { id, nik, noRegister, nama, responseText, winningItem, allowCarrierReplay, wonAt }
+  let activePreLockRunId = 0;
+  let installedPreLockHandoffId = "";
+  let wonLockCache = null; // { id, nik, noRegister, nama, responseText, winningItem, filterResponseSample, allowCarrierReplay, preLocked, handoffId, ttlMs, wonAt }
   const WON_LOCK_TTL_MS = 12000;
+  const PRELOCK_WON_TTL_MS = 45000;
   const API_STEP_DELAY_MS = 0;
   const DEFAULT_API_POLL_DELAY_MS = 120;
   const DEFAULT_MAX_API_LOOP_SWEEPS = 25;
+  const DEFAULT_PRELOCK_MAX_SWEEPS = 10;
   const MAX_CONSECUTIVE_EMPTY_SWEEPS = 3;
 
   function sleepMs(ms) {
@@ -129,6 +134,58 @@
       if (Array.isArray(parsed.data.list)) return parsed.data.list;
     }
     return null;
+  }
+
+  function extractFilterResponseTemplate(parsed) {
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") return "[]";
+    try {
+      if (Array.isArray(parsed.data)) return JSON.stringify({ ...parsed, data: [] });
+      if (Array.isArray(parsed.content)) return JSON.stringify({ ...parsed, content: [] });
+      if (Array.isArray(parsed.rows)) return JSON.stringify({ ...parsed, rows: [] });
+      if (Array.isArray(parsed.items)) return JSON.stringify({ ...parsed, items: [] });
+      if (Array.isArray(parsed.list)) return JSON.stringify({ ...parsed, list: [] });
+      if (parsed.data && typeof parsed.data === "object") {
+        if (Array.isArray(parsed.data.content)) return JSON.stringify({ ...parsed, data: { ...parsed.data, content: [] } });
+        if (Array.isArray(parsed.data.rows)) return JSON.stringify({ ...parsed, data: { ...parsed.data, rows: [] } });
+        if (Array.isArray(parsed.data.items)) return JSON.stringify({ ...parsed, data: { ...parsed.data, items: [] } });
+        if (Array.isArray(parsed.data.list)) return JSON.stringify({ ...parsed, data: { ...parsed.data, list: [] } });
+      }
+    } catch {
+      // ignore serialization edge cases
+    }
+    return "[]";
+  }
+
+  function buildSingleItemFilterResponse(winningItem, templateText) {
+    const parsed = parseJsonSafe(templateText);
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
+      return JSON.stringify([winningItem]);
+    }
+    try {
+      if (Array.isArray(parsed.data)) return JSON.stringify({ ...parsed, data: [winningItem] });
+      if (Array.isArray(parsed.content)) return JSON.stringify({ ...parsed, content: [winningItem] });
+      if (Array.isArray(parsed.rows)) return JSON.stringify({ ...parsed, rows: [winningItem] });
+      if (Array.isArray(parsed.items)) return JSON.stringify({ ...parsed, items: [winningItem] });
+      if (Array.isArray(parsed.list)) return JSON.stringify({ ...parsed, list: [winningItem] });
+      if (parsed.data && typeof parsed.data === "object") {
+        if (Array.isArray(parsed.data.content)) return JSON.stringify({ ...parsed, data: { ...parsed.data, content: [winningItem] } });
+        if (Array.isArray(parsed.data.rows)) return JSON.stringify({ ...parsed, data: { ...parsed.data, rows: [winningItem] } });
+        if (Array.isArray(parsed.data.items)) return JSON.stringify({ ...parsed, data: { ...parsed.data, items: [winningItem] } });
+        if (Array.isArray(parsed.data.list)) return JSON.stringify({ ...parsed, data: { ...parsed.data, list: [winningItem] } });
+      }
+    } catch {
+      // fallback to bare array
+    }
+    return JSON.stringify([winningItem]);
+  }
+
+  function isValidUmumFilterReq(req) {
+    if (!req || typeof req !== "object" || !req.url || typeof req.bodyText !== "string") return false;
+    if (!FILTER_URL_RE.test(String(req.url))) return false;
+    const reqBody = parseJsonSafe(req.bodyText);
+    if (!reqBody || typeof reqBody !== "object") return false;
+    const jfRaw = reqBody.byJenisFormasiId ?? reqBody.jenisFormasiId ?? "";
+    return /^(?:1|UMUM)$/i.test(String(jfRaw || "").trim());
   }
 
   function getItemId(item) {
@@ -269,10 +326,11 @@
     }
   }
 
-  async function tryLockOne(item, authHeader, signal) {
+  async function tryLockOne(item, authHeader, signal, apiBaseOverride = "") {
     if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia", item };
     const id = getItemId(item);
-    const url = `${lastApiBase}/take-detail/${encodeURIComponent(id)}`;
+    const base = String(apiBaseOverride || lastApiBase || "").replace(/\/+$/, "");
+    const url = `${base}/take-detail/${encodeURIComponent(id)}`;
     const resp = await origFetch(url, {
       method: "GET",
       headers: {
@@ -296,19 +354,20 @@
     return { ok: false, status: resp.status, message: msg || `HTTP ${resp.status}`, item };
   }
 
-  async function fetchNextFilterList(authHeader) {
+  async function fetchNextFilterList(authHeader, filterReqOverride = null) {
     if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia" };
-    if (!lastFilterReq || !lastFilterReq.url || !lastFilterReq.bodyText) {
+    const req = filterReqOverride || lastFilterReq;
+    if (!req || !req.url || !req.bodyText) {
       return { ok: false, status: 0, message: "Belum ada request filter UMUM yang terekam." };
     }
-    const resp = await origFetch(lastFilterReq.url, {
+    const resp = await origFetch(req.url, {
       method: "POST",
       headers: {
         Authorization: authHeader,
-        "Content-Type": lastFilterReq.contentType || "application/json",
+        "Content-Type": req.contentType || "application/json",
         Accept: "application/json, text/plain, */*",
       },
-      body: lastFilterReq.bodyText,
+      body: req.bodyText,
       credentials: "omit",
     });
     const text = await resp.text();
@@ -327,11 +386,249 @@
     if (!list) {
       return { ok: false, status: resp.status, message: "Response filter bukan array JSON." };
     }
-    return { ok: true, status: resp.status, data: list, responseText: text };
+    const template = extractFilterResponseTemplate(parsed);
+    if (!filterReqOverride) {
+      lastFilterResponseTemplate = template;
+    }
+    return { ok: true, status: resp.status, data: list, responseText: text, template };
   }
 
   function hasActiveWonLock() {
-    return Boolean(wonLockCache && Date.now() - (wonLockCache.wonAt || 0) < WON_LOCK_TTL_MS);
+    if (!wonLockCache) return false;
+    const ttl = Number(wonLockCache.ttlMs) > 0 ? Number(wonLockCache.ttlMs) : WON_LOCK_TTL_MS;
+    return Date.now() - (wonLockCache.wonAt || 0) < ttl;
+  }
+
+  function installPreLockPayload(payload) {
+    if (!payload || typeof payload !== "object") return false;
+    const id = String(payload.id || "").trim();
+    const responseText = typeof payload.responseText === "string" ? payload.responseText : "";
+    const winningItem = payload.winningItem && typeof payload.winningItem === "object" ? payload.winningItem : null;
+    if (!id || !responseText || !winningItem) return false;
+
+    const handoffId = String(payload.handoffId || "").trim();
+    if (handoffId && handoffId === installedPreLockHandoffId) {
+      if (hasActiveWonLock()) {
+        emitToContent("VERDOK_API_LOCK_WON", {
+          id: wonLockCache.id,
+          nik: wonLockCache.nik,
+          noRegister: wonLockCache.noRegister,
+          nama: wonLockCache.nama,
+          attemptedCount: 1,
+          total: 1,
+          sweep: 1,
+          viaDirectLoop: true,
+          preLocked: true,
+        });
+      }
+      return true;
+    }
+
+    if (handoffId) installedPreLockHandoffId = handoffId;
+    cancelActiveBatch();
+    if (payload.filterReq && isValidUmumFilterReq(payload.filterReq)) {
+      lastFilterReq = {
+        url: String(payload.filterReq.url),
+        bodyText: String(payload.filterReq.bodyText),
+        contentType: String(payload.filterReq.contentType || "application/json"),
+        capturedAt: Date.now(),
+      };
+    }
+    if (payload.apiBase) {
+      lastApiBase = String(payload.apiBase).replace(/\/+$/, "");
+    }
+    if (payload.filterResponseTemplate) {
+      lastFilterResponseTemplate = String(payload.filterResponseTemplate);
+    }
+
+    wonLockCache = {
+      id,
+      nik: String(payload.nik || getItemNik(winningItem) || "").trim(),
+      noRegister: String(payload.noRegister || getItemNoRegister(winningItem) || "").trim(),
+      nama: String(payload.nama || getItemNama(winningItem) || "").trim(),
+      responseText,
+      winningItem,
+      filterResponseSample: String(payload.filterResponseTemplate || lastFilterResponseTemplate || "[]"),
+      allowCarrierReplay: true,
+      preLocked: true,
+      handoffId,
+      ttlMs: Number(payload.ttlMs) > 0 ? Number(payload.ttlMs) : PRELOCK_WON_TTL_MS,
+      wonAt: Date.now(),
+    };
+
+    emitToContent("VERDOK_API_LOCK_WON", {
+      id: wonLockCache.id,
+      nik: wonLockCache.nik,
+      noRegister: wonLockCache.noRegister,
+      nama: wonLockCache.nama,
+      attemptedCount: 1,
+      total: 1,
+      sweep: 1,
+      viaDirectLoop: true,
+      preLocked: true,
+    });
+    return true;
+  }
+
+  async function runBackgroundPreLock(req = {}) {
+    const requestId = String(req.requestId || "");
+    const runId = ++activePreLockRunId;
+
+    const reply = (payload) => {
+      emitToContent("VERDOK_API_PRELOCK_RESULT", { requestId, ...payload });
+    };
+
+    const authHeader = getAuthHeader();
+    if (!authHeader) {
+      reply({ ok: false, code: "no_auth", error: "Token Authorization belum tersedia." });
+      return;
+    }
+
+    const filterReq = req.filterReq && isValidUmumFilterReq(req.filterReq)
+      ? {
+          url: String(req.filterReq.url),
+          bodyText: String(req.filterReq.bodyText),
+          contentType: String(req.filterReq.contentType || "application/json"),
+        }
+      : isValidUmumFilterReq(lastFilterReq)
+        ? { ...lastFilterReq }
+        : null;
+
+    if (!filterReq) {
+      reply({ ok: false, code: "no_filter_req", error: "Payload filter SLTA UMUM belum terekam." });
+      return;
+    }
+
+    const apiBase = String(req.apiBase || lastApiBase || "").replace(/\/+$/, "");
+    const mode = req.mode === "s1" ? "s1" : "slta";
+    const targetJabatan = req.targetJabatan || "ALL_S1";
+    const pickOrder = req.pickOrder || "random";
+    const maxSweeps =
+      Number.isFinite(Number(req.maxSweeps)) && Number(req.maxSweeps) >= 1
+        ? Math.min(25, Math.floor(Number(req.maxSweeps)))
+        : DEFAULT_PRELOCK_MAX_SWEEPS;
+    const pollDelayMs =
+      Number.isFinite(Number(req.pollDelayMs)) && Number(req.pollDelayMs) >= 0
+        ? Number(req.pollDelayMs)
+        : DEFAULT_API_POLL_DELAY_MS;
+    const excludeNikSet = new Set((req.excludeNiks || []).map((x) => String(x || "").trim()).filter(Boolean));
+    const excludeRegSet = new Set((req.excludeRegs || []).map((x) => String(x || "").trim()).filter(Boolean));
+
+    const cfgSnapshot = {
+      mode,
+      targetJabatan,
+      pickOrder,
+      excludeNikSet,
+      excludeRegSet,
+    };
+
+    let lastError = "Semua kartu di halaman ini terkunci";
+    let emptySweeps = 0;
+
+    for (let sweep = 1; sweep <= maxSweeps; sweep += 1) {
+      if (runId !== activePreLockRunId) {
+        reply({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
+        return;
+      }
+
+      let listRes;
+      try {
+        listRes = await fetchNextFilterList(authHeader, filterReq);
+      } catch (err) {
+        if (runId !== activePreLockRunId) return;
+        reply({ ok: false, error: String(err?.message || err || "Gagal mengambil daftar filter SSCASN") });
+        return;
+      }
+      if (runId !== activePreLockRunId) {
+        reply({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
+        return;
+      }
+
+      if (!listRes.ok) {
+        const st = Number(listRes.status) || 0;
+        const fatal = st === 401 || st === 403 || st === 429;
+        const invalidFilter = st === 400 || st === 404;
+        reply({
+          ok: false,
+          fatal,
+          invalidFilter,
+          status: st,
+          error: listRes.message || `HTTP ${st}`,
+        });
+        return;
+      }
+
+      const eligible = listRes.data.filter((item) => isEligibleItem(item, cfgSnapshot));
+      const ordered = orderItems(eligible, pickOrder);
+
+      if (ordered.length === 0) {
+        emptySweeps += 1;
+        if (emptySweeps >= MAX_CONSECUTIVE_EMPTY_SWEEPS) {
+          reply({
+            ok: false,
+            code: "empty",
+            error: listRes.data.length === 0 ? "Daftar pelamar kosong" : "0 pelamar SLTA UMUM bebas",
+          });
+          return;
+        }
+      } else {
+        emptySweeps = 0;
+        for (let i = 0; i < ordered.length; i += 1) {
+          if (runId !== activePreLockRunId) {
+            reply({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
+            return;
+          }
+          const item = ordered[i];
+          const id = getItemId(item);
+          const nik = getItemNik(item);
+          const noRegister = getItemNoRegister(item);
+          const nama = getItemNama(item);
+          try {
+            const res = await tryLockOne(item, authHeader, undefined, apiBase);
+            if (runId !== activePreLockRunId) {
+              reply({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
+              return;
+            }
+            if (res.ok) {
+              reply({
+                ok: true,
+                id,
+                nik,
+                noRegister,
+                nama,
+                winningItem: item,
+                responseText: res.text,
+                filterResponseTemplate: listRes.template || lastFilterResponseTemplate || "[]",
+                filterReq,
+                apiBase,
+                sweep,
+              });
+              return;
+            }
+            lastError = res.message || lastError;
+            if (res.status === 401 || res.status === 403 || res.status === 429) {
+              reply({
+                ok: false,
+                fatal: true,
+                status: res.status,
+                error: res.message || `HTTP ${res.status}`,
+              });
+              return;
+            }
+          } catch (err) {
+            if (runId !== activePreLockRunId) return;
+            lastError = String(err?.message || err || "Gagal menghubungi API SSCASN");
+          }
+        }
+      }
+
+      if (sweep < maxSweeps && pollDelayMs > 0) {
+        await sleepMs(pollDelayMs);
+      }
+    }
+
+    if (runId !== activePreLockRunId) return;
+    reply({ ok: false, code: "exhausted", error: lastError });
   }
 
   async function runDirectLockBatch(initialList) {
@@ -472,7 +769,10 @@
                 nama,
                 responseText: res.text,
                 winningItem: item,
+                filterResponseSample: lastFilterResponseTemplate || "[]",
                 allowCarrierReplay: Boolean(isDirectLoopSweep),
+                preLocked: false,
+                ttlMs: WON_LOCK_TTL_MS,
                 wonAt: Date.now(),
               };
               emitToContent("VERDOK_API_LOCK_WON", {
@@ -611,8 +911,7 @@
     const tdMatch = url.match(TAKE_DETAIL_URL_RE);
     if (
       tdMatch &&
-      wonLockCache &&
-      Date.now() - wonLockCache.wonAt < WON_LOCK_TTL_MS &&
+      hasActiveWonLock() &&
       (String(tdMatch[1]) === String(wonLockCache.id) || wonLockCache.allowCarrierReplay)
     ) {
       const cached = wonLockCache;
@@ -653,23 +952,30 @@
     }
 
     if (FILTER_URL_RE.test(url)) {
-      // If we already won a lock (e.g., from Direct API Loop on an empty DOM) and content.js
-      // clicked Refresh to materialize a card, replay just the winning item so Angular renders it at 0ms!
+      // If we already won a lock (e.g., from Direct API Loop or Standby Pre-Lock) and Angular
+      // requests POST /filter, replay just the winning item so Angular renders it at 0ms!
       if (hasActiveWonLock() && wonLockCache.winningItem) {
-        replayCachedXhr(this, { responseText: JSON.stringify([wonLockCache.winningItem]) });
+        const singleBody = buildSingleItemFilterResponse(
+          wonLockCache.winningItem,
+          wonLockCache.filterResponseSample || lastFilterResponseTemplate
+        );
+        replayCachedXhr(this, { responseText: singleBody });
         return;
       }
 
       const reqBody = typeof body === "string" ? parseJsonSafe(body) : null;
       const jfRaw = reqBody ? (reqBody.byJenisFormasiId ?? reqBody.jenisFormasiId ?? "") : "";
       const isUmumFilterReq = Boolean(reqBody && /^(?:1|UMUM)$/i.test(String(jfRaw || "").trim()));
+      const capturedReq = isUmumFilterReq
+        ? {
+            url,
+            bodyText: body,
+            contentType: this.__verdokContentType || "application/json",
+            capturedAt: Date.now(),
+          }
+        : null;
       if (isUmumFilterReq) {
-        lastFilterReq = {
-          url,
-          bodyText: body,
-          contentType: this.__verdokContentType || "application/json",
-          capturedAt: Date.now(),
-        };
+        lastFilterReq = capturedReq;
       } else {
         // Clear cached filter request whenever user switches away from Formasi UMUM
         lastFilterReq = null;
@@ -690,9 +996,19 @@
               ? this.response
               : JSON.parse(this.responseText || "null");
           list = extractListArray(raw);
-          if (list) rememberFilterItems(list);
+          if (list) {
+            lastFilterResponseTemplate = extractFilterResponseTemplate(raw);
+            rememberFilterItems(list);
+          }
         } catch {
           // ignore malformed response
+        }
+        if (isUmumFilterReq && capturedReq && list !== null) {
+          emitToContent("VERDOK_API_FILTER_CAPTURED", {
+            filterReq: capturedReq,
+            apiBase: lastApiBase,
+            filterResponseTemplate: lastFilterResponseTemplate,
+          });
         }
         if (!config.enabled || !isListUrl() || hasActiveWonLock()) return;
         // STRICT SAFETY GUARD: only auto-lock when the filter request explicitly targets Formasi UMUM ("1")
@@ -757,8 +1073,12 @@
 
       const isFilter = FILTER_URL_RE.test(url);
       if (isFilter && hasActiveWonLock() && wonLockCache.winningItem && typeof Response === "function") {
+        const singleBody = buildSingleItemFilterResponse(
+          wonLockCache.winningItem,
+          wonLockCache.filterResponseSample || lastFilterResponseTemplate
+        );
         return Promise.resolve(
-          new Response(JSON.stringify([wonLockCache.winningItem]), {
+          new Response(singleBody, {
             status: 200,
             statusText: "OK",
             headers: { "Content-Type": "application/json;charset=UTF-8" },
@@ -766,18 +1086,20 @@
         );
       }
       let isUmumFilterReq = false;
+      let capturedFetchReq = null;
       if (isFilter) {
         const bodyStr = typeof init?.body === "string" ? init.body : "";
         const reqBody = bodyStr ? parseJsonSafe(bodyStr) : null;
         const jfRaw = reqBody ? (reqBody.byJenisFormasiId ?? reqBody.jenisFormasiId ?? "") : "";
         isUmumFilterReq = Boolean(reqBody && /^(?:1|UMUM)$/i.test(String(jfRaw || "").trim()));
         if (isUmumFilterReq) {
-          lastFilterReq = {
+          capturedFetchReq = {
             url,
             bodyText: bodyStr,
             contentType: "application/json",
             capturedAt: Date.now(),
           };
+          lastFilterReq = capturedFetchReq;
         } else {
           lastFilterReq = null;
         }
@@ -797,8 +1119,19 @@
             const cloned = resp.clone();
             if (isFilter && resp.ok) {
               cloned.text().then((txt) => {
-                const list = extractListArray(parseJsonSafe(txt));
-                if (list) rememberFilterItems(list);
+                const parsed = parseJsonSafe(txt);
+                const list = extractListArray(parsed);
+                if (list) {
+                  lastFilterResponseTemplate = extractFilterResponseTemplate(parsed);
+                  rememberFilterItems(list);
+                }
+                if (isUmumFilterReq && capturedFetchReq && list !== null) {
+                  emitToContent("VERDOK_API_FILTER_CAPTURED", {
+                    filterReq: capturedFetchReq,
+                    apiBase: lastApiBase,
+                    filterResponseTemplate: lastFilterResponseTemplate,
+                  });
+                }
                 if (config.enabled && isListUrl() && !hasActiveWonLock() && isUmumFilterReq && list && list.length > 0) {
                   void runDirectLockBatch(list);
                 }
@@ -834,15 +1167,43 @@
     if (ev.data.type === "VERDOK_API_PING") {
       emitToContent("VERDOK_API_PONG", {
         hasFilterReq: Boolean(lastFilterReq),
+        filterReq: isValidUmumFilterReq(lastFilterReq) ? { ...lastFilterReq } : null,
+        apiBase: lastApiBase,
+        filterResponseTemplate: lastFilterResponseTemplate,
         hasAuth: Boolean(getAuthHeader()),
         batchRunning: Boolean(batchRunning),
         hasWonLock: hasActiveWonLock(),
+        wonLockTarget: hasActiveWonLock()
+          ? {
+              id: wonLockCache.id,
+              nik: wonLockCache.nik,
+              noRegister: wonLockCache.noRegister,
+              nama: wonLockCache.nama,
+              viaDirectLoop: Boolean(wonLockCache.allowCarrierReplay),
+              preLocked: Boolean(wonLockCache.preLocked),
+              wonAt: wonLockCache.wonAt,
+            }
+          : null,
       });
       return;
     }
     if (ev.data.type === "VERDOK_API_SYNC_CONFIG") {
       const next = ev.data.config || {};
       const wasEnabled = config.enabled;
+      if (next.sharedFilterReq && !lastFilterReq && isValidUmumFilterReq(next.sharedFilterReq)) {
+        lastFilterReq = {
+          url: String(next.sharedFilterReq.url),
+          bodyText: String(next.sharedFilterReq.bodyText),
+          contentType: String(next.sharedFilterReq.contentType || "application/json"),
+          capturedAt: Date.now(),
+        };
+      }
+      if (next.sharedApiBase) {
+        lastApiBase = String(next.sharedApiBase).replace(/\/+$/, "");
+      }
+      if (next.sharedFilterResponseTemplate && !lastFilterResponseTemplate) {
+        lastFilterResponseTemplate = String(next.sharedFilterResponseTemplate);
+      }
       config = {
         enabled: Boolean(next.enabled),
         mode: next.mode === "s1" ? "s1" : "slta",
@@ -874,8 +1235,23 @@
           hasAuth: Boolean(getAuthHeader()),
         });
       }
+    } else if (ev.data.type === "VERDOK_API_PRELOCK_RUN") {
+      void runBackgroundPreLock(ev.data);
+    } else if (ev.data.type === "VERDOK_API_PRELOCK_CANCEL") {
+      activePreLockRunId += 1;
+    } else if (ev.data.type === "VERDOK_API_INSTALL_PRELOCK") {
+      installPreLockPayload(ev.data.payload);
     } else if (ev.data.type === "VERDOK_API_CANCEL") {
       cancelActiveBatch();
     }
   });
+
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("verdok-prelock-inject", (ev) => {
+      installPreLockPayload(ev?.detail || window.__verdokPreLockPayload);
+    });
+  }
+  if (window.__verdokPreLockPayload) {
+    installPreLockPayload(window.__verdokPreLockPayload);
+  }
 })();

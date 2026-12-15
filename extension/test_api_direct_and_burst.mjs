@@ -384,3 +384,116 @@ test("api_hook.js emits VERDOK_API_CARD_LOCKED with verifier name and responds t
   assert.equal(lockEv.nik, "9999999999999999");
   assert.equal(lockEv.lockedBy, "FRANSISKUS KARBIYA ANOT PUTRA");
 });
+
+test("api_hook.js runs isolated VERDOK_API_PRELOCK_RUN from a /detail tab without disturbing relay state", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-pre-2", noRegister: "5002" }, persyaratanDokumen: [] });
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        assert.equal(init.method, "POST");
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              status: "OK",
+              data: [
+                { id: "id-pre-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "5001", pendaftarId: { nik: "1111111111111111", nama: "EXCLUDED" } },
+                { id: "id-pre-2", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "5002", pendaftarId: { nik: "2222222222222222", nama: "WINNER" } },
+              ],
+            }),
+        };
+      }
+      if (url.includes("/take-detail/id-pre-2")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-1",
+    filterReq: {
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+      bodyText: JSON.stringify({ byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
+      contentType: "application/json",
+    },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    excludeNiks: ["1111111111111111"],
+    excludeRegs: [],
+    maxSweeps: 2,
+    pollDelayMs: 5,
+  });
+
+  await new Promise((r) => setTimeout(r, 60));
+  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-1");
+  assert.ok(res, "Must emit VERDOK_API_PRELOCK_RESULT");
+  assert.equal(res.ok, true);
+  assert.equal(res.id, "id-pre-2");
+  assert.equal(res.nik, "2222222222222222");
+  assert.equal(res.responseText, detailPayload);
+  assert.deepEqual(JSON.parse(res.filterResponseTemplate), { status: "OK", data: [] });
+});
+
+test("api_hook.js installs pre-lock payload on new tab, replays wrapped single-item filter & 200 take-detail at 0ms, and deduplicates handoffId", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-win-99", noRegister: "9900" }, persyaratanDokumen: [] });
+  const winItem = { id: "id-win-99", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9900", pendaftarId: { nik: "8888888888888888", nama: "PRELOCKED" } };
+  const h = createApiHookHarness();
+
+  const payload = {
+    handoffId: "handoff-42",
+    id: "id-win-99",
+    nik: "8888888888888888",
+    noRegister: "9900",
+    nama: "PRELOCKED",
+    winningItem: winItem,
+    responseText: detailPayload,
+    filterResponseTemplate: JSON.stringify({ status: "OK", data: [] }),
+    ttlMs: 45000,
+  };
+
+  h.sendContentMsg({ type: "VERDOK_API_INSTALL_PRELOCK", payload });
+  const winMsg = h.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON" && m.preLocked === true);
+  assert.ok(winMsg, "Must emit VERDOK_API_LOCK_WON with preLocked=true");
+
+  // Ping exposes wonLockTarget for content.js startup recovery
+  h.sendContentMsg({ type: "VERDOK_API_PING" });
+  const pong = h.postedMessages.find((m) => m.type === "VERDOK_API_PONG");
+  assert.equal(pong?.hasWonLock, true);
+  assert.equal(pong?.wonLockTarget?.id, "id-win-99");
+  assert.equal(pong?.wonLockTarget?.preLocked, true);
+
+  // Angular's initial unfiltered POST /verifikator/filter is intercepted at 0ms and wrapped using filterResponseTemplate
+  const initFilterXhr = new h.FakeXHR();
+  initFilterXhr.responseType = "text";
+  initFilterXhr.open("POST", "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter");
+  initFilterXhr.send(JSON.stringify({ byJabatanId: "", byJenisFormasiId: "" }));
+  assert.equal(initFilterXhr._sent, false, "Initial POST /filter on pre-locked tab must not hit BKN server");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(initFilterXhr.status, 200);
+  assert.deepEqual(JSON.parse(initFilterXhr.responseText), { status: "OK", data: [winItem] });
+
+  // Clicking VERIFIKASI replays 200 take-detail at 0ms
+  const tdXhr = new h.FakeXHR();
+  tdXhr.responseType = "text";
+  tdXhr.open("GET", "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/take-detail/id-win-99");
+  tdXhr.send();
+  assert.equal(tdXhr._sent, false, "take-detail on pre-locked tab must replay from cache");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(tdXhr.status, 200);
+  assert.equal(tdXhr.responseText, detailPayload);
+
+  // Re-sending same handoffId after consumption must NOT re-arm wonLockCache
+  h.sendContentMsg({ type: "VERDOK_API_INSTALL_PRELOCK", payload });
+  const pong2 = h.postedMessages.filter((m) => m.type === "VERDOK_API_PONG");
+  h.sendContentMsg({ type: "VERDOK_API_PING" });
+  const lastPong = h.postedMessages.filter((m) => m.type === "VERDOK_API_PONG").at(-1);
+  assert.equal(pong2.length, 1);
+  assert.equal(lastPong?.hasWonLock, false, "Consumed handoffId must never re-arm");
+});

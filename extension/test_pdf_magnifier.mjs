@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const contentCode = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+const sidepanelHtml = fs.readFileSync(path.join(__dirname, "sidepanel.html"), "utf8");
+const sidepanelCode = fs.readFileSync(path.join(__dirname, "sidepanel.js"), "utf8");
 
 class StubElement {
   constructor(tagName, attrs = {}) {
@@ -224,9 +226,13 @@ function matchesSimpleSelector(el, sel) {
   return el.tagName === sel.toUpperCase();
 }
 
-function createHarness(body, { blobMap = {}, renderHandler = null } = {}) {
+function createHarness(
+  body,
+  { blobMap = {}, renderHandler = null, storage = { autoPdfMagnifier: false } } = {}
+) {
   const head = new StubElement("head");
   let messageListener = null;
+  const storageChangeListeners = [];
   const observers = [];
   const winListeners = {};
   const docListeners = {};
@@ -345,7 +351,14 @@ function createHarness(body, { blobMap = {}, renderHandler = null } = {}) {
       };
     },
     chrome: {
-      storage: { local: { get: (_k, cb) => cb?.({}), set: () => {}, remove: () => {} } },
+      storage: {
+        local: { get: (_k, cb) => cb?.({ ...storage }), set: () => {}, remove: () => {} },
+        onChanged: {
+          addListener(fn) {
+            storageChangeListeners.push(fn);
+          },
+        },
+      },
       runtime: {
         lastError: null,
         onMessage: {
@@ -408,7 +421,11 @@ function createHarness(body, { blobMap = {}, renderHandler = null } = {}) {
     });
   }
 
-  return { emitMutation, emitKeydown, dispatch, renderCalls, fakeDoc, fakeWin };
+  function emitStorageChange(changes, area = "local") {
+    for (const fn of storageChangeListeners) fn(changes, area);
+  }
+
+  return { emitMutation, emitKeydown, emitStorageChange, dispatch, renderCalls, fakeDoc, fakeWin };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1037,4 +1054,157 @@ test("Surat Lamaran magnifier floors fractional/zoomed widths (never rounds up) 
   const zoomedStage = wrap.querySelector(".verdok-mag-stage");
   assert.equal(zoomedStage.style.width, "463px", "CSS-zoomed viewer must lock to unscaled offsetWidth - 1 (463px, not 512px)");
   assert.equal(bar.style.width, "425px", "CSS-zoomed bar width must lock to 425px");
+});
+
+test("Auto-magnifier is ON by default, activates simultaneously on multiple PDFs, respects user dismiss, and toggles via checkbox", async () => {
+  const body = new StubElement("body");
+
+  const card1 = new StubElement("div");
+  card1.appendChild(new StubElement("input", { type: "checkbox" }));
+  card1.appendChild(new StubElement("button", { innerText: "Transkrip atau Daftar Nilai Asli" }));
+  const wrap1 = new StubElement("div");
+  const trUrl = "blob:https://verifikasi-sscasn.bkn.go.id/auto-tr-1";
+  const iframe1 = new StubElement("iframe", { src: trUrl });
+  wrap1.appendChild(iframe1);
+  card1.appendChild(wrap1);
+  body.appendChild(card1);
+
+  const card2 = new StubElement("div");
+  card2.appendChild(new StubElement("input", { type: "checkbox" }));
+  card2.appendChild(new StubElement("button", { innerText: "Surat Lamaran sesuai format SSCASN" }));
+  const wrap2 = new StubElement("div");
+  const slUrl = "blob:https://verifikasi-sscasn.bkn.go.id/auto-sl-1";
+  const iframe2 = new StubElement("iframe", { src: slUrl });
+  wrap2.appendChild(iframe2);
+  card2.appendChild(wrap2);
+  body.appendChild(card2);
+
+  // Empty storage ({}) simulates fresh install -> autoPdfMagnifier defaults to ON (true)
+  const { emitMutation, emitStorageChange, dispatch, renderCalls } = createHarness(body, {
+    storage: {},
+    blobMap: {
+      [trUrl]: { type: "application/pdf", bytes: "%PDF-1.4 AUTO_TR" },
+      [slUrl]: { type: "application/pdf", bytes: "%PDF-1.4 AUTO_SL" },
+    },
+  });
+
+  // Initial scan (120ms debounce) auto-opens magnifier on BOTH PDF viewers simultaneously
+  await sleep(220);
+  assert.ok(wrap1.querySelector(".verdok-mag-stage"), "Transkrip magnifier must auto-open by default");
+  assert.ok(wrap2.querySelector(".verdok-mag-stage"), "Surat Lamaran magnifier must stay open simultaneously");
+  assert.equal(iframe1.classList.contains("verdok-mag-iframe-hidden"), true);
+  assert.equal(iframe2.classList.contains("verdok-mag-iframe-hidden"), true);
+  assert.equal(renderCalls.length, 2, "must render both distinct PDFs");
+
+  // Dismissing Transkrip manually must stay dismissed on subsequent DOM mutations for same URL
+  const toggleBtn1 = wrap1.querySelector('[data-verdok-mag-toggle="1"]');
+  toggleBtn1.click();
+  assert.equal(wrap1.querySelector(".verdok-mag-stage"), null);
+  assert.ok(wrap2.querySelector(".verdok-mag-stage"), "dismissing viewer 1 must keep viewer 2 open");
+  emitMutation({ type: "childList", addedNodes: [wrap1] });
+  await sleep(180);
+  assert.equal(wrap1.querySelector(".verdok-mag-stage"), null, "user-dismissed viewer must NOT auto-reopen for same URL");
+
+  // Unchecking sidepanel checkbox via SET_AUTO_PDF_MAGNIFIER closes remaining active magnifiers immediately
+  const offResp = await dispatch({ type: "SET_AUTO_PDF_MAGNIFIER", enabled: false });
+  assert.equal(offResp?.ok, true);
+  assert.equal(offResp?.enabled, false);
+  assert.equal(wrap2.querySelector(".verdok-mag-stage"), null, "disabling checkbox must close active magnifiers");
+
+  // Re-enabling via chrome.storage.onChanged clears dismissal and re-opens magnifiers on visible PDFs
+  emitStorageChange({ autoPdfMagnifier: { oldValue: false, newValue: true } }, "local");
+  await sleep(80);
+  assert.ok(wrap1.querySelector(".verdok-mag-stage"), "re-enabling checkbox must re-open viewer 1");
+  assert.ok(wrap2.querySelector(".verdok-mag-stage"), "re-enabling checkbox must re-open viewer 2");
+});
+
+test("Sidepanel exposes #chkAutoPdfMagnifier checked by default and persists autoPdfMagnifier", () => {
+  assert.match(sidepanelHtml, /id="chkAutoPdfMagnifier"[^>]*checked/, "sidepanel must render #chkAutoPdfMagnifier checked by default");
+  assert.match(sidepanelCode, /"autoPdfMagnifier"/, "sidepanel.js must load autoPdfMagnifier from chrome.storage.local");
+  assert.match(sidepanelCode, /SET_AUTO_PDF_MAGNIFIER/, "sidepanel.js must sync checkbox changes via SET_AUTO_PDF_MAGNIFIER");
+});
+
+test("Audit edge cases: offline auto-magnifier fails silently once, checkbox OFF aborts in-flight auto-load, and SPA exit hides lens", async () => {
+  // 1. Offline auto-magnifier fails silently without red error spam and does not retry on repeated mutations
+  const body1 = new StubElement("body");
+  const card1 = new StubElement("div");
+  card1.appendChild(new StubElement("input", { type: "checkbox" }));
+  const wrap1 = new StubElement("div");
+  const url1 = "blob:https://verifikasi-sscasn.bkn.go.id/offline-auto";
+  const iframe1 = new StubElement("iframe", { src: url1 });
+  wrap1.appendChild(iframe1);
+  card1.appendChild(wrap1);
+  body1.appendChild(card1);
+
+  const h1 = createHarness(body1, {
+    storage: {},
+    blobMap: { [url1]: { type: "application/pdf", bytes: "%PDF-1.4 OFF" } },
+    renderHandler: () => ({ ok: false, error: "Failed to fetch" }),
+  });
+  await sleep(200);
+  assert.equal(h1.renderCalls.length, 1, "auto-magnifier must attempt render once");
+  assert.equal(iframe1.classList.contains("verdok-mag-iframe-hidden"), false, "iframe stays visible on offline error");
+  assert.equal(wrap1.querySelector('[data-verdok-mag-status="1"]')?.textContent || "", "", "auto failure must stay silent");
+  h1.emitMutation({ type: "childList", addedNodes: [wrap1] });
+  await sleep(180);
+  assert.equal(h1.renderCalls.length, 1, "must NOT retry failed auto-magnifier on subsequent DOM mutations");
+
+  // Manual click after silent auto-failure retries and surfaces error status
+  wrap1.querySelector('[data-verdok-mag-toggle="1"]').click();
+  await sleep(50);
+  assert.equal(h1.renderCalls.length, 2, "manual click must retry even after auto-failure");
+  assert.ok((wrap1.querySelector('[data-verdok-mag-status="1"]')?.textContent || "").length > 0, "manual failure shows concise status");
+
+  // 2. Unchecking checkbox while auto-magnifier render is still in-flight aborts cleanly (even if iframe hidden)
+  const body2 = new StubElement("body");
+  const card2 = new StubElement("div");
+  card2.appendChild(new StubElement("input", { type: "checkbox" }));
+  const wrap2 = new StubElement("div");
+  const url2 = "blob:https://verifikasi-sscasn.bkn.go.id/inflight-auto";
+  const iframe2 = new StubElement("iframe", { src: url2 });
+  wrap2.appendChild(iframe2);
+  card2.appendChild(wrap2);
+  body2.appendChild(card2);
+
+  let finishRender = null;
+  const h2 = createHarness(body2, {
+    storage: {},
+    blobMap: { [url2]: { type: "application/pdf", bytes: "%PDF-1.4 INFLIGHT" } },
+    renderHandler: () =>
+      new Promise((resolve) => {
+        finishRender = () =>
+          resolve({
+            ok: true,
+            page_count: 1,
+            rendered_count: 1,
+            truncated: false,
+            dpi: 180,
+            pages: [{ page: 1, width: 1000, height: 1400, mime: "image/jpeg", base64: "UEFHRTE=" }],
+          });
+      }),
+  });
+  await sleep(180);
+  assert.equal(h2.renderCalls.length, 1, "auto-magnifier render must be in-flight");
+  // Simulate viewer temporarily hidden + user unchecks checkbox
+  iframe2.hidden = true;
+  await h2.dispatch({ type: "SET_AUTO_PDF_MAGNIFIER", enabled: false });
+  iframe2.hidden = false;
+  finishRender();
+  await sleep(40);
+  assert.equal(wrap2.querySelector(".verdok-mag-stage"), null, "in-flight auto render must NOT mount after checkbox disabled");
+  assert.equal(iframe2.classList.contains("verdok-mag-iframe-hidden"), false);
+
+  // 3. Re-enable, hover lens visible, then SPA pushState back to /list hides lens on mutation
+  await h2.dispatch({ type: "SET_AUTO_PDF_MAGNIFIER", enabled: true });
+  await sleep(40);
+  const stage2 = wrap2.querySelector(".verdok-mag-stage");
+  assert.ok(stage2, "stage must mount after re-enabling");
+  const img2 = stage2.querySelector("img");
+  assert.ok(img2, "stage must contain rendered page image");
+  img2.dispatchEvent("mousemove", { clientX: 400, clientY: 500 });
+  const lens2 = h2.fakeDoc.getElementById("verdok-mag-lens");
+  assert.equal(lens2?.style?.display, "block", "lens must be visible on hover");
+  h2.fakeWin.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/123";
+  h2.emitMutation({ type: "childList", addedNodes: [new StubElement("div")] });
+  assert.equal(lens2?.style?.display, "none", "SPA navigation away from /detail must hide floating lens");
 });

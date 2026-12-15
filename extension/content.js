@@ -52,6 +52,8 @@
   const magnifierInFlight = new Map();
   const viewerAnnotatedBase64 = new WeakMap();
   const magnifierStates = new WeakMap();
+  let autoPdfMagnifierEnabled = true;
+  const activeMagnifierViewers = new Set();
   let activeMagnifierViewer = null;
   let magnifierKeyListenerAttached = false;
   let viewerLoadSeqCounter = 0;
@@ -197,15 +199,27 @@
       createdHighlightBlobUrls.clear();
       magnifierRenderCache.clear();
       magnifierInFlight.clear();
+      activeMagnifierViewers.clear();
+      activeMagnifierViewer = null;
     });
     window.addEventListener("pagehide", markPendingDetailCloseExitIfActive);
     window.addEventListener("popstate", () => {
       checkDetailCloseNavigation();
-      if (!isDetailPageUrl()) resetFloatingInspector();
+      if (!isDetailPageUrl()) {
+        resetFloatingInspector();
+        hideMagnifierLens();
+        activeMagnifierViewers.clear();
+        activeMagnifierViewer = null;
+      }
     });
     window.addEventListener("hashchange", () => {
       checkDetailCloseNavigation();
-      if (!isDetailPageUrl()) resetFloatingInspector();
+      if (!isDetailPageUrl()) {
+        resetFloatingInspector();
+        hideMagnifierLens();
+        activeMagnifierViewers.clear();
+        activeMagnifierViewer = null;
+      }
     });
     window.addEventListener("resize", () => {
       const card = document.getElementById?.(FLOATING_INSPECTOR_ID);
@@ -1444,10 +1458,27 @@
     badgeTimer = setTimeout(() => badgeDashboardCards(false), 180);
   }
 
-  // Load saved toggle preference
-  chrome.storage?.local?.get(["hideKhusus"], (res) => {
+  // Load saved toggle preferences
+  chrome.storage?.local?.get(["hideKhusus", "autoPdfMagnifier"], (res) => {
     hideKhusus = Boolean(res?.hideKhusus);
+    if (typeof res?.autoPdfMagnifier === "boolean") {
+      autoPdfMagnifierEnabled = res.autoPdfMagnifier;
+    }
+    if (/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) {
+      if (autoPdfMagnifierEnabled) {
+        schedulePdfViewerScan();
+      } else {
+        setTimeout(() => applyAutoPdfMagnifierToVisibleViewers(), 0);
+      }
+    }
     scheduleBadgeScan();
+  });
+
+  chrome.storage?.onChanged?.addListener?.((changes, area) => {
+    if (area !== "local") return;
+    if (changes?.autoPdfMagnifier && typeof changes.autoPdfMagnifier.newValue === "boolean") {
+      setAutoPdfMagnifierEnabled(changes.autoPdfMagnifier.newValue);
+    }
   });
 
   // Re-badge when SSCASN renders new cards (pagination / filter / SPA navigation)
@@ -1492,6 +1523,11 @@
     }
     if (hasViewerMutation) schedulePdfViewerScan();
     checkDetailCloseNavigation();
+    if (!isDetailPageUrl() && (activeMagnifierViewers.size > 0 || activeMagnifierViewer)) {
+      hideMagnifierLens();
+      activeMagnifierViewers.clear();
+      activeMagnifierViewer = null;
+    }
     if (isListPageUrl()) {
       updateRefreshTrackState(hasAddedElement);
       if (hasAddedElement && lockedCardInfoByKey.size > 0) {
@@ -2107,6 +2143,7 @@
     viewerEl.dataset.verdokOriginalUrl = baseUrl;
     viewerEl.dataset.verdokPdfApplied = appliedKey;
     viewerEl.dataset.verdokDocType = docType;
+    viewerEl.dataset.verdokCurrentHash = preset.hash || "";
 
     if (preset.expandHeight) {
       applyPdfViewerHeight(viewerEl, docType);
@@ -2142,9 +2179,11 @@
     if (activeDocFetchCount > 0) return;
     if (!/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) {
       pruneOrphanHighlightBlobUrls();
+      pruneDetachedMagnifierViewers();
       return;
     }
     pruneOrphanHighlightBlobUrls();
+    pruneDetachedMagnifierViewers();
     const viewers = document.querySelectorAll("iframe[src], embed[src], object[data]");
     for (let i = 0; i < viewers.length; i++) {
       const el = viewers[i];
@@ -2159,9 +2198,15 @@
         cleanupViewerHighlight(el, false);
       } else {
         const magState = magnifierStates.get(el);
-        if (magState?.active) {
+        if (magState) {
           const curBase = getViewerBaseUrl(el);
-          if (curBase && magState.url && curBase !== magState.url) {
+          if (magState.dismissedBaseUrl && curBase && curBase !== magState.dismissedBaseUrl) {
+            magState.dismissedBaseUrl = "";
+          }
+          if (magState.autoFailedUrl && curBase && curBase !== stripUrlHash(magState.autoFailedUrl)) {
+            magState.autoFailedUrl = "";
+          }
+          if (magState.active && curBase && magState.url && curBase !== magState.url) {
             closePdfMagnifier(el);
           }
         }
@@ -2317,6 +2362,9 @@
       return result;
     } finally {
       activeDocFetchCount = Math.max(0, activeDocFetchCount - 1);
+      if (activeDocFetchCount === 0 && !autoClose) {
+        schedulePdfViewerScan();
+      }
     }
   }
 
@@ -5576,6 +5624,10 @@
         controls: null,
         lastPointer: null,
         reqSeq: 0,
+        lockedWidth: 0,
+        lockedHeight: 0,
+        dismissedBaseUrl: "",
+        autoFailedUrl: "",
       };
       magnifierStates.set(viewerEl, state);
     }
@@ -5618,7 +5670,7 @@
         timerId = setTimeout(() => {
           done({ ok: false, error: "Timeout: server lokal sibuk" });
         }, effTimeout);
-        chrome.runtime.sendMessage({ type: "RENDER_PDF_PAGES", ...payload }, (resp) => {
+        const maybePromise = chrome.runtime.sendMessage({ type: "RENDER_PDF_PAGES", ...payload }, (resp) => {
           const lastErr = chrome?.runtime?.lastError;
           if (lastErr) {
             done({ ok: false, error: lastErr.message || "Gagal menghubungi background" });
@@ -5626,6 +5678,12 @@
           }
           done(resp || { ok: false, error: "Server lokal tidak merespons" });
         });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(
+            (resp) => done(resp || { ok: false, error: "Server lokal tidak merespons" }),
+            (err) => done({ ok: false, error: String(err) })
+          );
+        }
       } catch (err) {
         done({ ok: false, error: String(err) });
       }
@@ -5878,7 +5936,7 @@
       const key = ev?.key;
       if (key === "Escape") {
         ev?.preventDefault?.();
-        closePdfMagnifier(activeMagnifierViewer);
+        closePdfMagnifier(activeMagnifierViewer, { userInitiated: true });
       } else if (key === "+" || key === "=") {
         ev?.preventDefault?.();
         setMagnifierZoom(activeMagnifierViewer, state.zoom + 0.5);
@@ -5889,10 +5947,14 @@
     });
   }
 
-  function closePdfMagnifier(viewerEl, { clearStatus = true } = {}) {
+  function closePdfMagnifier(viewerEl, { clearStatus = true, userInitiated = false } = {}) {
     if (!viewerEl) return;
     const state = magnifierStates.get(viewerEl);
     if (!state) return;
+    if (userInitiated) {
+      const baseUrl = getViewerBaseUrl(viewerEl);
+      if (baseUrl) state.dismissedBaseUrl = baseUrl;
+    }
     state.reqSeq += 1;
     state.active = false;
     state.loading = false;
@@ -5900,6 +5962,7 @@
     state.pageEls = [];
     state.lockedWidth = 0;
     state.lockedHeight = 0;
+    activeMagnifierViewers.delete(viewerEl);
     if (state.stageEl) {
       if (typeof state.stageEl.remove === "function") state.stageEl.remove();
       else if (state.stageEl.parentElement) state.stageEl.parentElement.removeChild(state.stageEl);
@@ -5912,8 +5975,17 @@
     }
     viewerEl.classList?.remove("verdok-mag-iframe-hidden");
     if (activeMagnifierViewer === viewerEl) {
-      activeMagnifierViewer = null;
       hideMagnifierLens();
+      let nextActive = null;
+      for (const v of activeMagnifierViewers) {
+        const s = magnifierStates.get(v);
+        if (s?.active && (typeof document.contains !== "function" || document.contains(v))) {
+          nextActive = v;
+        } else {
+          activeMagnifierViewers.delete(v);
+        }
+      }
+      activeMagnifierViewer = nextActive;
     }
     syncMagnifierControlsUi(viewerEl, clearStatus ? "" : state.controls?.statusEl?.textContent || "", false);
   }
@@ -5950,14 +6022,18 @@
     return Math.max(100, mayHaveRoundedUp ? floored - 1 : floored);
   }
 
-  async function openPdfMagnifier(viewerEl) {
+  async function openPdfMagnifier(viewerEl, { auto = false } = {}) {
     if (!viewerEl || !viewerEl.parentElement) return false;
     injectStyles();
     attachMagnifierGlobalKeyListener();
     const state = getMagnifierState(viewerEl);
+    if (!auto) {
+      state.dismissedBaseUrl = "";
+      state.autoFailedUrl = "";
+    }
     const activeUrl = getActiveMagnifierSourceUrl(viewerEl);
     if (!activeUrl || activeUrl === "about:blank") {
-      syncMagnifierControlsUi(viewerEl, "URL PDF tidak ditemukan", true);
+      if (!auto) syncMagnifierControlsUi(viewerEl, "URL PDF tidak ditemukan", true);
       return false;
     }
 
@@ -6002,23 +6078,33 @@
       if (!res?.ok || !res.rendered) {
         state.loading = false;
         unlockBarWidthIfInactive();
-        syncMagnifierControlsUi(viewerEl, res?.error || "Server lokal tidak aktif", true);
+        if (auto) {
+          state.autoFailedUrl = activeUrl;
+          syncMagnifierControlsUi(viewerEl, "", false);
+        } else {
+          syncMagnifierControlsUi(viewerEl, res?.error || "Server lokal tidak aktif", true);
+        }
         return false;
       }
       rendered = res.rendered;
     }
 
     if (state.reqSeq !== reqSeq) return false;
+    if (auto && !autoPdfMagnifierEnabled) {
+      state.loading = false;
+      unlockBarWidthIfInactive();
+      syncMagnifierControlsUi(viewerEl, "", false);
+      return false;
+    }
     if (typeof document.contains === "function" && !document.contains(viewerEl)) {
       state.loading = false;
       return false;
     }
+    pruneDetachedMagnifierViewers();
 
     try {
-      // Close any other open magnifier first so only one lens/stage is active at a time
-      if (activeMagnifierViewer && activeMagnifierViewer !== viewerEl) {
-        closePdfMagnifier(activeMagnifierViewer);
-      }
+      // Allow multiple PDF magnifiers open simultaneously (e.g. Transkrip + Surat Lamaran)
+      // while sharing one floating lens that follows whichever stage is hovered.
 
       if (state.stageEl) {
         if (typeof state.stageEl.remove === "function") state.stageEl.remove();
@@ -6076,10 +6162,12 @@
 
         imgEl.addEventListener?.("mousemove", (ev) => {
           if (!state.active) return;
+          activeMagnifierViewer = viewerEl;
           updateMagnifierLens(state, imgEl, ev.clientX, ev.clientY, p.page);
         });
         imgEl.addEventListener?.("mouseenter", (ev) => {
           if (!state.active) return;
+          activeMagnifierViewer = viewerEl;
           updateMagnifierLens(state, imgEl, ev.clientX, ev.clientY, p.page);
         });
 
@@ -6090,10 +6178,13 @@
 
       stage.addEventListener?.("mouseleave", () => {
         state.lastPointer = null;
-        hideMagnifierLens();
+        if (activeMagnifierViewer === viewerEl) {
+          hideMagnifierLens();
+        }
       });
       stage.addEventListener?.("wheel", (ev) => {
         if (!state.active) return;
+        activeMagnifierViewer = viewerEl;
         if (ev?.shiftKey || ev?.ctrlKey) {
           ev?.preventDefault?.();
           const delta = (ev.deltaY || 0) < 0 ? 0.5 : -0.5;
@@ -6122,8 +6213,10 @@
       state.active = true;
       state.loading = false;
       state.url = activeUrl;
+      state.autoFailedUrl = "";
       state.stageEl = stage;
       state.pageEls = pageEls;
+      activeMagnifierViewers.add(viewerEl);
       activeMagnifierViewer = viewerEl;
 
       const statusInfo = rendered.truncated
@@ -6140,15 +6233,110 @@
     } catch (err) {
       state.loading = false;
       unlockBarWidthIfInactive();
-      syncMagnifierControlsUi(viewerEl, `Gagal: ${String(err?.message || err).slice(0, 48)}`, true);
+      if (auto) {
+        state.autoFailedUrl = activeUrl;
+        syncMagnifierControlsUi(viewerEl, "", false);
+      } else {
+        syncMagnifierControlsUi(viewerEl, `Gagal: ${String(err?.message || err).slice(0, 48)}`, true);
+      }
       return false;
     }
+  }
+
+  function shouldAutoOpenPdfMagnifier(viewerEl) {
+    if (!autoPdfMagnifierEnabled) return false;
+    if (!viewerEl || !viewerEl.parentElement) return false;
+    if (viewerEl.offsetParent === null) return false;
+    if (!/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) return false;
+    const activeUrl = getActiveMagnifierSourceUrl(viewerEl);
+    if (!activeUrl || activeUrl === "about:blank") return false;
+    const baseUrl = getViewerBaseUrl(viewerEl);
+    const state = getMagnifierState(viewerEl);
+    if (state.active || state.loading) return false;
+    if (state.dismissedBaseUrl && baseUrl && state.dismissedBaseUrl === baseUrl) return false;
+    if (state.autoFailedUrl && state.autoFailedUrl === activeUrl) return false;
+    return true;
+  }
+
+  function maybeAutoOpenPdfMagnifier(viewerEl) {
+    if (!shouldAutoOpenPdfMagnifier(viewerEl)) return false;
+    openPdfMagnifier(viewerEl, { auto: true });
+    return true;
+  }
+
+  function pruneDetachedMagnifierViewers() {
+    if (activeMagnifierViewers.size === 0 && !activeMagnifierViewer) return;
+    let activeDetached = false;
+    for (const v of Array.from(activeMagnifierViewers)) {
+      const s = magnifierStates.get(v);
+      const detached = typeof document.contains === "function" && !document.contains(v);
+      if (!s?.active || detached) {
+        activeMagnifierViewers.delete(v);
+        if (v === activeMagnifierViewer) activeDetached = true;
+      }
+    }
+    if (
+      activeDetached ||
+      (activeMagnifierViewer &&
+        typeof document.contains === "function" &&
+        !document.contains(activeMagnifierViewer))
+    ) {
+      hideMagnifierLens();
+      let nextActive = null;
+      for (const v of activeMagnifierViewers) nextActive = v;
+      activeMagnifierViewer = nextActive;
+    }
+  }
+
+  function applyAutoPdfMagnifierToVisibleViewers({ clearDismissed = false } = {}) {
+    if (!autoPdfMagnifierEnabled) {
+      const viewers = document.querySelectorAll("iframe[src], embed[src], object[data]");
+      for (let i = 0; i < viewers.length; i++) {
+        const el = viewers[i];
+        const state = magnifierStates.get(el);
+        if (state?.active || state?.loading) {
+          closePdfMagnifier(el);
+        }
+      }
+      for (const v of Array.from(activeMagnifierViewers)) {
+        closePdfMagnifier(v);
+      }
+      hideMagnifierLens();
+      return;
+    }
+    if (!/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) return;
+    pruneDetachedMagnifierViewers();
+    const viewers = document.querySelectorAll("iframe[src], embed[src], object[data]");
+    for (let i = 0; i < viewers.length; i++) {
+      const el = viewers[i];
+      if (el.offsetParent === null) continue;
+      const docType = el.dataset?.verdokDocType || inferViewerDocType(el);
+      if (!isLikelyPdfViewer(el, docType)) continue;
+      const state = getMagnifierState(el);
+      if (clearDismissed) {
+        state.dismissedBaseUrl = "";
+        state.autoFailedUrl = "";
+      }
+      ensurePdfViewerToolbar(el, docType);
+    }
+  }
+
+  function setAutoPdfMagnifierEnabled(enabled) {
+    const next = Boolean(enabled);
+    const changed = next !== autoPdfMagnifierEnabled;
+    autoPdfMagnifierEnabled = next;
+    if (changed || !next) {
+      applyAutoPdfMagnifierToVisibleViewers({ clearDismissed: next });
+    } else if (next) {
+      applyAutoPdfMagnifierToVisibleViewers({ clearDismissed: false });
+    }
+    return { ok: true, enabled: autoPdfMagnifierEnabled };
   }
 
   function refreshMagnifierIfActive(viewerEl) {
     const state = magnifierStates.get(viewerEl);
     if (!state?.active) return;
-    openPdfMagnifier(viewerEl);
+    openPdfMagnifier(viewerEl, { auto: false });
   }
 
   function attachMagnifierControlsToBar(bar, viewerEl) {
@@ -6169,9 +6357,9 @@
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
       if (state.active || state.loading) {
-        closePdfMagnifier(viewerEl);
+        closePdfMagnifier(viewerEl, { userInitiated: true });
       } else {
-        openPdfMagnifier(viewerEl);
+        openPdfMagnifier(viewerEl, { auto: false });
       }
     });
     const triggerHoverPrefetch = () => {
@@ -6277,6 +6465,7 @@
     }
 
     attachMagnifierControlsToBar(bar, viewerEl);
+    maybeAutoOpenPdfMagnifier(viewerEl);
     return bar;
   }
 
@@ -6600,7 +6789,9 @@
 
     loadViewerWithHash(viewerEl, annotatedUrl, initialHash);
     if (wasMagActive) {
-      openPdfMagnifier(viewerEl);
+      openPdfMagnifier(viewerEl, { auto: false });
+    } else {
+      maybeAutoOpenPdfMagnifier(viewerEl);
     }
     return { ok: true, initialHash, annotatedUrl };
   }
@@ -6840,6 +7031,8 @@
     }
     magnifierRenderCache.clear();
     magnifierInFlight.clear();
+    activeMagnifierViewers.clear();
+    activeMagnifierViewer = null;
     return { ok: true };
   }
 
@@ -6942,6 +7135,15 @@
     if (msg?.type === "CLEAR_DOC_HIGHLIGHTS") {
       try {
         sendResponse(clearDocHighlights());
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "SET_AUTO_PDF_MAGNIFIER") {
+      try {
+        sendResponse(setAutoPdfMagnifierEnabled(Boolean(msg.enabled)));
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });
       }

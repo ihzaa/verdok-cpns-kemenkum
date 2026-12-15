@@ -3670,6 +3670,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let s1NonTargetSkippedRegs = new Set();
   let autoS1OpenedDetailFromList = false;
   let s1HuntSkippedCount = 0;
+  let s1HuntLastSkipReason = "";
+  let s1HuntSkipReasonCounts = new Map();
   let s1HuntPendingExit = null; // { key, since }
   let s1HuntUnchangedRefreshCount = 0;
   let s1HuntLastExhaustedSig = "";
@@ -3871,10 +3873,50 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return { strictProdiIpk, strictLamaran };
   }
 
+  function summarizeS1HuntSkipBucket(reason) {
+    const s = String(reason || "").trim();
+    if (!s) return "Lainnya";
+    if (/stempel|cap|tte/i.test(s)) return "Cap/TTE Transkrip";
+    if (/tanggal\s+(?:kelulusan|lulus|ijazah)|tahun\s+kelulusan/i.test(s)) return "Tgl Lulus";
+    if (/perguruan\s+tinggi|nama\s+kampus/i.test(s)) return "Nama PT/Kampus";
+    if (/multi-baris|masa\s+berlaku|sumber\s+resmi|akreditasi|4a|4b|4c|4d/i.test(s)) return "Akreditasi/SS";
+    if (/program\s+studi.*(?:transkrip|ocr)|beda\s+prodi/i.test(s)) return "Prodi OCR";
+    if (/kualifikasi\s+program\s+studi|kompulir/i.test(s)) return "Prodi SSCASN";
+    if (/\bipk\b/i.test(s)) return "IPK";
+    if (/usia|tanggal\s+lahir/i.test(s)) return "Usia/TTL";
+    if (/e-ktp|ktp/i.test(s)) return "e-KTP";
+    if (/surat\s+lamaran|pernyataan|meterai/i.test(s)) return "Surat Lamaran";
+    if (/nama\s+pada\s+transkrip|identitas/i.test(s)) return "Identitas Transkrip";
+    if (/judul\s+['"]?transkrip/i.test(s)) return "Judul Transkrip";
+    if (/dokumen\s+tambahan/i.test(s)) return "Dokumen Ekstra";
+    if (/hitam-putih|fotokopi|legalisir/i.test(s)) return "B&W/Legalisir";
+    if (/buram/i.test(s)) return "Dokumen Buram";
+    return s.length > 36 ? `${s.slice(0, 35).trim()}…` : s;
+  }
+
+  function recordS1HuntSkipReason(reason) {
+    const clean = String(reason || "").replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    s1HuntLastSkipReason = clean;
+    const bucket = summarizeS1HuntSkipBucket(clean);
+    s1HuntSkipReasonCounts.set(bucket, (s1HuntSkipReasonCounts.get(bucket) || 0) + 1);
+  }
+
+  function formatStrictMsVisualNote(strictMsEval) {
+    const needKtp = Boolean(strictMsEval?.ktpNeedsVisualCheck);
+    const needLamaran = Boolean(strictMsEval?.lamaranNeedsVisualCheck);
+    if (needKtp && needLamaran) return " (cek visual e-KTP & Surat Lamaran)";
+    if (needKtp) return " (cek visual e-KTP)";
+    if (needLamaran) return " (cek visual Surat Lamaran)";
+    return "";
+  }
+
   function clearS1HuntSkipped() {
     s1HuntSkippedNiks.clear();
     s1HuntSkippedRegs.clear();
     s1HuntSkippedCount = 0;
+    s1HuntLastSkipReason = "";
+    s1HuntSkipReasonCounts.clear();
   }
 
   function renderS1TmsHuntUi() {
@@ -3887,6 +3929,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const wrapMsBox = $("wrapS1MsHunt");
     const wrapMsOpts = $("wrapS1MsHuntOptions");
     const msBadge = $("s1MsHuntCounterBadge");
+    const skipSummaryEl = $("s1HuntSkipSummary");
     const lblNotif = $("lblAutoNotifSound");
     if (wrapBox) wrapBox.classList.toggle("hidden", !isS1);
     if (wrapOpts) wrapOpts.classList.toggle("hidden", !isS1 || !tmsHuntOn);
@@ -3896,9 +3939,32 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
     if (wrapMsBox) wrapMsBox.classList.toggle("hidden", !isS1);
     if (wrapMsOpts) wrapMsOpts.classList.toggle("hidden", !isS1 || !msHuntOn);
+    const topSkipEntries = Array.from(s1HuntSkipReasonCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3);
     if (msBadge) {
       msBadge.textContent = `(${s1HuntSkippedCount} di-skip)`;
       msBadge.classList.toggle("hidden", s1HuntSkippedCount === 0 || !msHuntOn);
+      msBadge.title =
+        s1HuntSkippedCount > 0 && topSkipEntries.length
+          ? `Alasan skip terbanyak:\n${topSkipEntries.map(([k, v]) => `- ${k}: ${v}x`).join("\n")}`
+          : "";
+    }
+    if (skipSummaryEl) {
+      const showSummary = isS1 && msHuntOn && s1HuntSkippedCount > 0 && Boolean(s1HuntLastSkipReason);
+      skipSummaryEl.classList.toggle("hidden", !showSummary);
+      if (showSummary) {
+        const lastShort =
+          s1HuntLastSkipReason.length > 96
+            ? `${s1HuntLastSkipReason.slice(0, 95).trim()}…`
+            : s1HuntLastSkipReason;
+        const topText = topSkipEntries.map(([k, v]) => `${k} (${v})`).join(", ");
+        skipSummaryEl.textContent = topText
+          ? `Skip terakhir: ${lastShort} • Terbanyak: ${topText}`
+          : `Skip terakhir: ${lastShort}`;
+      } else {
+        skipSummaryEl.textContent = "";
+      }
     }
     if (lblNotif) {
       if (isS1 && tmsHuntOn && msHuntOn) {
@@ -5751,9 +5817,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (skipNik) addCappedSetItem(s1HuntSkippedNiks, skipNik);
     if (skipReg) addCappedSetItem(s1HuntSkippedRegs, skipReg);
     s1HuntSkippedCount += 1;
-    renderS1TmsHuntUi();
     const handledKey = st.applicantKey || skipNik || "handled";
     const reasonTag = reasonLabel || "Bukan target S-1";
+    recordS1HuntSkipReason(reasonTag);
+    renderS1TmsHuntUi();
     setAutoSltaStatus(`⏭️ Skip #${s1HuntSkippedCount} (${reasonTag}) — membuka kunci & cari berikutnya...`);
     const exitResp = await sendTabMessageSafe(tabId, {
       type: "EXIT_DETAIL_TO_LIST",
@@ -6452,9 +6519,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               await summary.commitPageActions?.();
               if (!autoSltaEnabled) return;
               autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
-              const visualNote = summary.strictMsEval.lamaranNeedsVisualCheck
-                ? " (cek visual Surat Lamaran)"
-                : "";
+              const visualNote = formatStrictMsVisualNote(summary.strictMsEval);
               setAutoSltaStatus(
                 `✅ TARGET PASTI MS DITEMUKAN${speedTag}${visualNote}: ${summary.strictMsEval.reason} Cek sekilas lalu Submit manual (atau Close untuk lanjut).`
               );
@@ -6519,9 +6584,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             setAutoSltaStatus(`⛔ Ada potensi TMS${speedTag} — cek detail lalu Submit manual, atau Close/F5 untuk skip.`);
           } else if (isS1MsHuntActive() && summary.strictMsEval?.ok) {
             triggerAutoNotifSound("ms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
-            const visualNote = summary.strictMsEval.lamaranNeedsVisualCheck
-              ? " (cek visual Surat Lamaran)"
-              : "";
+            const visualNote = formatStrictMsVisualNote(summary.strictMsEval);
             setAutoSltaStatus(
               `✅ TARGET PASTI MS DITEMUKAN${speedTag}${visualNote}: ${summary.strictMsEval.reason} Cek sekilas lalu Submit manual (atau Close untuk lanjut).`
             );

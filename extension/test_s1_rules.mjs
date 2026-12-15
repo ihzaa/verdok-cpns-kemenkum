@@ -1196,10 +1196,24 @@ test("evaluateS1StrictMsTranskrip passes ONLY on clean SS Akreditasi, rejects in
   noIpkMatch.transkripData.checks.ipk_matches_ref = null;
   assert.equal(engine.evaluateS1StrictMsTranskrip(noIpkMatch).ok, false);
 
-  // c) Exact graduation date not read by OCR when akred_present: true
-  const noGradDate = makeStrictMsTranskripInputs();
-  noGradDate.transkripData.checks.grad_date_found = "";
-  assert.equal(engine.evaluateS1StrictMsTranskrip(noGradDate).ok, false);
+  // c) Exact graduation date fallback to SSCASN Tanggal Ijazah when OCR grad_date_found is empty
+  const fallbackGradDate = makeStrictMsTranskripInputs();
+  fallbackGradDate.transkripData.checks.grad_date_found = "";
+  fallbackGradDate.transkripData.checks.akred_grad_exact = true;
+  fallbackGradDate.tglLulusRef = "2023-07-20";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(fallbackGradDate).ok, true);
+
+  // c2) Reject when BOTH OCR grad_date_found and SSCASN exact date are missing, or akred_grad_exact is false
+  const noGradDateAtAll = makeStrictMsTranskripInputs();
+  noGradDateAtAll.transkripData.checks.grad_date_found = "";
+  noGradDateAtAll.transkripData.checks.akred_grad_used = "";
+  noGradDateAtAll.tglLulusRef = "";
+  assert.equal(engine.evaluateS1StrictMsTranskrip(noGradDateAtAll).ok, false);
+
+  const nonExactGradDate = makeStrictMsTranskripInputs();
+  nonExactGradDate.transkripData.checks.grad_date_found = "";
+  nonExactGradDate.transkripData.checks.akred_grad_exact = false;
+  assert.equal(engine.evaluateS1StrictMsTranskrip(nonExactGradDate).ok, false);
 
   // d) Empty akred_ranges when akred_present: true
   const noRanges = makeStrictMsTranskripInputs();
@@ -1479,19 +1493,32 @@ test("evaluateS1StrictMs handles default relaxed Surat Lamaran, opt-in strictLam
   ktpMismatch.ktpData.cross_check.has_mismatch = true;
   assert.equal(engine.evaluateS1StrictMs(ktpMismatch).ok, false);
 
+  // Unreadable e-KTP preview (no mismatch, no WARN/TMS) passes with ktpNeedsVisualCheck: true
   const ktpNamaUnreadable = makeStrictMsAllInputs();
   ktpNamaUnreadable.ktpData.cross_check.fields.nama.status = "unreadable";
-  assert.equal(engine.evaluateS1StrictMs(ktpNamaUnreadable).ok, false);
+  const ktpNamaUnreadableRes = engine.evaluateS1StrictMs(ktpNamaUnreadable);
+  assert.equal(ktpNamaUnreadableRes.ok, true);
+  assert.equal(ktpNamaUnreadableRes.ktpNeedsVisualCheck, true);
 
   const ktpOnlyNama = makeStrictMsAllInputs();
   ktpOnlyNama.ktpData.cross_check.fields.nik.status = "unreadable";
   ktpOnlyNama.ktpData.cross_check.fields.tgl_lahir.status = "unreadable";
-  assert.equal(engine.evaluateS1StrictMs(ktpOnlyNama).ok, false);
+  const ktpOnlyNamaRes = engine.evaluateS1StrictMs(ktpOnlyNama);
+  assert.equal(ktpOnlyNamaRes.ok, true);
+  assert.equal(ktpOnlyNamaRes.ktpNeedsVisualCheck, true);
 
-  // KTP with nama match + NIK match (tgl_lahir unreadable) passes
+  // Explicit field mismatch on e-KTP STILL rejects even if has_mismatch flag is false
+  const ktpFieldMismatch = makeStrictMsAllInputs();
+  ktpFieldMismatch.ktpData.cross_check.has_mismatch = false;
+  ktpFieldMismatch.ktpData.cross_check.fields.nik.status = "mismatch";
+  assert.equal(engine.evaluateS1StrictMs(ktpFieldMismatch).ok, false);
+
+  // KTP with nama match + NIK match (tgl_lahir unreadable) passes with ktpNeedsVisualCheck: false
   const ktpNamaAndNik = makeStrictMsAllInputs();
   ktpNamaAndNik.ktpData.cross_check.fields.tgl_lahir.status = "unreadable";
-  assert.equal(engine.evaluateS1StrictMs(ktpNamaAndNik).ok, true);
+  const ktpNamaAndNikRes = engine.evaluateS1StrictMs(ktpNamaAndNik);
+  assert.equal(ktpNamaAndNikRes.ok, true);
+  assert.equal(ktpNamaAndNikRes.ktpNeedsVisualCheck, false);
 });
 
 test("14 Dec 2026 XLSX & PermenPANRB 19/2026 sync: shifted TMS IDs (2o, 3g-3w, 8d-8g), batas_usia, and new KOMPULIR KUALDIK entries", () => {

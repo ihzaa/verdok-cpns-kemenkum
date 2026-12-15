@@ -535,6 +535,15 @@ input[type="text"], input[type="date"], select {
   margin-top: 3px;
   padding-left: 18px;
 }
+.s1-hunt-skip-summary {
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed #b7e4c7;
+  font-size: 10px;
+  line-height: 1.35;
+  color: #1e4620;
+  word-break: break-word;
+}
 .id-matrix-title {
   font-weight: 700;
   font-size: 12px;

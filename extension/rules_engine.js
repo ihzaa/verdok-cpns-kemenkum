@@ -1474,10 +1474,23 @@ window.VerdokRulesEngine = (function () {
 
         const gradDateFound = String(checks.grad_date_found || "").trim();
         const gradMs = parseIsoDateUtcMs(gradDateFound);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(gradDateFound) || gradMs === null || checks.akred_grad_exact === false) {
+        const tglRefStr = String(tglLulusRef || "").trim();
+        const tglRefMs = parseIsoDateUtcMs(tglRefStr);
+        const akredGradUsed = String(checks.akred_grad_used || "").trim();
+        const akredGradUsedMs = parseIsoDateUtcMs(akredGradUsed);
+        const hasOcrGrad = /^\d{4}-\d{2}-\d{2}$/.test(gradDateFound) && gradMs !== null;
+        const effectiveGradDate = hasOcrGrad
+          ? gradDateFound
+          : /^\d{4}-\d{2}-\d{2}$/.test(akredGradUsed) && akredGradUsedMs !== null
+          ? akredGradUsed
+          : /^\d{4}-\d{2}-\d{2}$/.test(tglRefStr) && tglRefMs !== null
+          ? tglRefStr
+          : "";
+        const effectiveGradMs = parseIsoDateUtcMs(effectiveGradDate);
+        if (!effectiveGradDate || effectiveGradMs === null || checks.akred_grad_exact === false) {
           return {
             ok: false,
-            reason: "Tanggal Kelulusan/Yudisium eksak (YYYY-MM-DD) pada Transkrip belum terbaca OCR.",
+            reason: "Tanggal Kelulusan/Yudisium maupun Tanggal Ijazah SSCASN eksak (YYYY-MM-DD) belum tersedia.",
           };
         }
         if (!Array.isArray(checks.akred_ranges) || checks.akred_ranges.length === 0) {
@@ -1487,11 +1500,9 @@ window.VerdokRulesEngine = (function () {
           return { ok: false, reason: "Masa berlaku Akreditasi tidak mencakup tanggal kelulusan." };
         }
 
-        const gradYear = Number(gradDateFound.slice(0, 4));
+        const gradYear = Number(effectiveGradDate.slice(0, 4));
         const tahunMatch = String(tahunLulusRef || "").trim().match(/\b((?:19|20)\d{2})\b/);
-        const tglRefStr = String(tglLulusRef || "").trim();
-        const tglRefMs = parseIsoDateUtcMs(tglRefStr);
-        if (tglRefStr && /^\d{4}-\d{2}-\d{2}$/.test(tglRefStr) && tglRefMs !== null) {
+        if (hasOcrGrad && tglRefStr && /^\d{4}-\d{2}-\d{2}$/.test(tglRefStr) && tglRefMs !== null) {
           const daysEarlier = (gradMs - tglRefMs) / 86400000;
           if (daysEarlier > 60) {
             return {
@@ -1508,7 +1519,7 @@ window.VerdokRulesEngine = (function () {
         if (effRefYear !== null && Math.abs(gradYear - effRefYear) > 1) {
           return {
             ok: false,
-            reason: `Tahun kelulusan OCR (${gradYear}) berselisih > 1 tahun dengan Tahun Lulus SSCASN (${effRefYear}).`,
+            reason: `Tahun kelulusan (${gradYear}) berselisih > 1 tahun dengan Tahun Lulus SSCASN (${effRefYear}).`,
           };
         }
       } else {
@@ -1529,19 +1540,40 @@ window.VerdokRulesEngine = (function () {
 
   function evaluateStrictMsKtp(ktpData) {
     if (!ktpData || !ktpData.ok || ktpData.corrupt) {
-      return { ok: false, reason: "Dokumen e-KTP gagal dibaca atau corrupt." };
+      return { ok: false, reason: "Dokumen e-KTP gagal dibaca atau corrupt.", ktpNeedsVisualCheck: false };
     }
     if (ktpData.doc_type && ktpData.doc_type !== "ktp") {
-      return { ok: false, reason: "Jenis dokumen bukan e-KTP." };
+      return { ok: false, reason: "Jenis dokumen bukan e-KTP.", ktpNeedsVisualCheck: false };
     }
     const ktpBlocker = findBlockingFinding(ktpData.findings, ["TMS", "WARN"]);
     if (ktpBlocker) {
-      return { ok: false, reason: `e-KTP belum bersih (${ktpBlocker.title || "ada temuan TMS/WARN"}).` };
+      return {
+        ok: false,
+        reason: `e-KTP belum bersih (${ktpBlocker.title || "ada temuan TMS/WARN"}).`,
+        ktpNeedsVisualCheck: false,
+      };
     }
-    return validateStrictIdentityCc(ktpData.cross_check, {
-      docLabel: "e-KTP",
-      requireNikOrDobMatch: true,
-    });
+    const cc = ktpData.cross_check || {};
+    const fields = cc.fields || {};
+    if (
+      cc.has_mismatch ||
+      fields.nama?.status === "mismatch" ||
+      fields.nik?.status === "mismatch" ||
+      fields.tgl_lahir?.status === "mismatch"
+    ) {
+      return {
+        ok: false,
+        reason: "Identitas pada e-KTP berbeda dengan referensi SSCASN.",
+        ktpNeedsVisualCheck: false,
+      };
+    }
+    const namaMatched = fields.nama?.status === "match";
+    const nikOrDobMatched = fields.nik?.status === "match" || fields.tgl_lahir?.status === "match";
+    return {
+      ok: true,
+      reason: "",
+      ktpNeedsVisualCheck: !(namaMatched && nikOrDobMatched),
+    };
   }
 
   function evaluateStrictMsSuratLamaran({
@@ -1707,6 +1739,7 @@ window.VerdokRulesEngine = (function () {
         ok: false,
         reason: "Ada dokumen yang gagal diunduh/diambil dari SSCASN.",
         lamaranNeedsVisualCheck: false,
+        ktpNeedsVisualCheck: false,
       };
     }
 
@@ -1720,12 +1753,18 @@ window.VerdokRulesEngine = (function () {
         ok: false,
         reason: `Terdapat dokumen tambahan di halaman detail (${extraLabels}) — wajib cek manual.`,
         lamaranNeedsVisualCheck: false,
+        ktpNeedsVisualCheck: false,
       };
     }
 
     const ktpEval = evaluateStrictMsKtp(ktpData);
     if (!ktpEval.ok) {
-      return { ok: false, reason: ktpEval.reason, lamaranNeedsVisualCheck: false };
+      return {
+        ok: false,
+        reason: ktpEval.reason,
+        lamaranNeedsVisualCheck: false,
+        ktpNeedsVisualCheck: false,
+      };
     }
 
     const trEval = evaluateS1StrictMsTranskrip({
@@ -1742,10 +1781,15 @@ window.VerdokRulesEngine = (function () {
       strictProdiIpk,
     });
     if (!trEval.ok) {
-      return { ok: false, reason: trEval.reason, lamaranNeedsVisualCheck: false };
+      return {
+        ok: false,
+        reason: trEval.reason,
+        lamaranNeedsVisualCheck: false,
+        ktpNeedsVisualCheck: false,
+      };
     }
 
-    return evaluateStrictMsSuratLamaran({
+    const lmEval = evaluateStrictMsSuratLamaran({
       lamaranData,
       ktpData,
       ktpRef,
@@ -1753,6 +1797,10 @@ window.VerdokRulesEngine = (function () {
       meteraiInfo,
       strictLamaran,
     });
+    return {
+      ...lmEval,
+      ktpNeedsVisualCheck: Boolean(lmEval.ok && ktpEval.ktpNeedsVisualCheck),
+    };
   }
 
   function extractTopLevelPdfDicts(raw) {

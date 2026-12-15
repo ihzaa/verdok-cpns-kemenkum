@@ -4787,6 +4787,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             excludeRegs: clickLists.excludeRegs,
             pickOrder: autoPickOrder,
             rapidBurst: Boolean(autoRapidBurstEnabled),
+            apiDirect: Boolean(autoApiDirectEnabled),
           }
         : {
             type: "CLICK_TOP_SLTA_VERIFIKASI",
@@ -4794,11 +4795,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             excludeRegs: clickLists.excludeRegs,
             pickOrder: autoPickOrder,
             rapidBurst: Boolean(autoRapidBurstEnabled),
+            apiDirect: Boolean(autoApiDirectEnabled),
           }
     );
     if (clickResp?.ok) {
       recordClickedApplicant(clickResp.nik || topNikFallback || "");
       return true;
+    }
+    if (clickResp?.apiDirect) {
+      setAutoSltaStatus(clickResp.error || "⚡ Mode API Langsung (0ms) sedang mencari pelamar...");
+      return false;
     }
     setAutoSltaStatus(`Menunggu: ${clickResp?.error || "gagal klik tombol VERIFIKASI"}`);
     return false;
@@ -5989,7 +5995,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
 
         if (st.apiDirectBusy) {
-          setAutoSltaStatus("⚡ Mode API Langsung (0ms) sedang mengunci pelamar...");
+          setAutoSltaStatus(st.apiDirectStatus || "⚡ Mode API Langsung (0ms) sedang mengunci pelamar...");
           return;
         }
 

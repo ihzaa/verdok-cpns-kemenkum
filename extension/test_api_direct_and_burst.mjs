@@ -233,3 +233,123 @@ test("api_hook.js respects bottom pickOrder and aborts auto-refresh on HTTP 429 
   assert.ok(failMsg, "Must emit VERDOK_API_ALL_FAILED");
   assert.equal(failMsg.allowAutoRefresh, false, "Must disable auto-refresh on HTTP 429/401/403");
 });
+
+test("api_hook.js runs Direct API Loop without DOM refresh, uses 0ms step delay, and supports carrier XHR replay", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-new", noRegister: "2001" }, persyaratanDokumen: [] });
+  let filterFetchCount = 0;
+
+  const h = createApiHookHarness({
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        filterFetchCount += 1;
+        assert.equal(init.method, "POST");
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-new", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "2001", pendaftarId: { nik: "9999999999999999", nama: "NEW" } },
+            ]),
+        };
+      }
+      if (url.includes("/take-detail/id-1")) {
+        return { ok: false, status: 400, text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, FRANSISKUS" }) };
+      }
+      if (url.includes("/take-detail/id-new")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    },
+  });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 3 },
+  });
+
+  h.simulateFilterResponse(
+    { byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "id-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "1001", pendaftarId: { nik: "1111111111111111", nama: "OLD" } }]
+  );
+
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(filterFetchCount, 1, "Must re-fetch POST /verifikator/filter directly without DOM refresh");
+  const retryMsg = h.postedMessages.find((m) => m.type === "VERDOK_API_SWEEP_RETRY");
+  assert.ok(retryMsg, "Must emit VERDOK_API_SWEEP_RETRY before sweep 2");
+  assert.equal(retryMsg.sweep, 2);
+
+  const winMsg = h.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON");
+  assert.ok(winMsg, "Must emit VERDOK_API_LOCK_WON on sweep 2");
+  assert.equal(winMsg.id, "id-new");
+  assert.equal(winMsg.viaDirectLoop, true);
+  assert.equal(winMsg.sweep, 2);
+
+  // Carrier click: Angular clicks an old rendered card (id-1), api_hook intercepts BEFORE origSend and replays id-new's 200 payload
+  const carrierXhr = new h.FakeXHR();
+  carrierXhr.responseType = "text";
+  let loadFired = false;
+  carrierXhr.addEventListener("load", () => { loadFired = true; });
+  carrierXhr.open("GET", "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/take-detail/id-1");
+  carrierXhr.send();
+
+  assert.equal(carrierXhr._sent, false, "Carrier XHR must never reach BKN server");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(loadFired, true);
+  assert.equal(carrierXhr.status, 200);
+  assert.equal(carrierXhr.responseText, detailPayload);
+});
+
+test("api_hook.js uses 0ms step delay and emits VERDOK_API_NEED_FILTER_CAPTURE when loop starts before any filter XHR", () => {
+  assert.match(apiHookCode, /const\s+API_STEP_DELAY_MS\s*=\s*0\s*;/);
+
+  const h = createApiHookHarness();
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "random", allowAutoRefresh: true },
+  });
+  h.sendContentMsg({ type: "VERDOK_API_START_LOOP" });
+
+  const needCapture = h.postedMessages.find((m) => m.type === "VERDOK_API_NEED_FILTER_CAPTURE");
+  assert.ok(needCapture, "Must request 1x filter capture when no UMUM filter request has been observed yet");
+});
+
+test("api_hook.js preserves active wonLockCache and replays [winningItem] on Refresh from empty DOM", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-win", noRegister: "3001" }, persyaratanDokumen: [] });
+  const winItem = { id: "id-win", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "3001", pendaftarId: { nik: "7777777777777777", nama: "WIN" } };
+  const h = createApiHookHarness({
+    fetchImpl: async (url) => {
+      if (url.includes("/take-detail/id-win")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    },
+  });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", allowAutoRefresh: true },
+  });
+  h.simulateFilterResponse({ byJabatanId: "abc", byJenisFormasiId: "1" }, [winItem]);
+  await new Promise((r) => setTimeout(r, 40));
+
+  // If Angular sends POST /verifikator/filter while wonLockCache is active (e.g., empty-DOM Refresh),
+  // api_hook replays [winningItem] at 0ms without hitting network or wiping wonLockCache.
+  const refreshXhr = new h.FakeXHR();
+  refreshXhr.responseType = "text";
+  refreshXhr.open("POST", "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter");
+  refreshXhr.send(JSON.stringify({ byJabatanId: "abc", byJenisFormasiId: "1" }));
+  assert.equal(refreshXhr._sent, false, "Refresh XHR during active win must be replayed locally");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(refreshXhr.status, 200);
+  assert.deepEqual(JSON.parse(refreshXhr.responseText), [winItem]);
+
+  // And wonLockCache is STILL intact for the subsequent GET /take-detail/id-win!
+  const tdXhr = new h.FakeXHR();
+  tdXhr.responseType = "text";
+  tdXhr.open("GET", "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/take-detail/id-win");
+  tdXhr.send();
+  assert.equal(tdXhr._sent, false, "wonLockCache must survive filter replay");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(tdXhr.status, 200);
+  assert.equal(tdXhr.responseText, detailPayload);
+});

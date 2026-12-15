@@ -8,7 +8,8 @@
     "activeTab",
     "tabs",
     "scripting",
-    "storage"
+    "storage",
+    "webRequest"
   ],
   "host_permissions": [
     "http://127.0.0.1:8765/*",
@@ -39,7 +40,7 @@
         "https://*.bkn.go.id/*",
         "http://*.bkn.go.id/*"
       ],
-      "js": ["content.js"],
+      "js": ["content.js", "sso_relogin.js"],
       "run_at": "document_idle"
     }
   ],

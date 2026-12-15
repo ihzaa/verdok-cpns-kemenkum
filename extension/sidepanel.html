@@ -65,6 +65,28 @@
           </select>
         </label>
       </div>
+      <form id="autoStartUrlForm" class="auto-start-url-form" autocomplete="off">
+        <div class="auto-start-url-head">
+          <label for="inAutoStartUrl" class="auto-start-url-label">🔗 URL Start Auto (Halaman Verifikator)</label>
+          <div class="auto-start-url-actions">
+            <button id="btnGrabAutoStartUrl" type="button" class="btn-link-test" title="Ambil URL daftar Verifikator dari tab aktif lalu simpan">Ambil Tab</button>
+            <button id="btnOpenAutoStartUrl" type="button" class="btn-link-test" title="Buka URL start ini di tab aktif sekarang">Buka</button>
+          </div>
+        </div>
+        <div class="inline-row">
+          <input
+            id="inAutoStartUrl"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/..."
+          />
+          <button id="btnSaveAutoStartUrl" type="submit" class="btn btn-secondary auto-start-url-save" title="Simpan ke data/auto_start_url.json">Simpan</button>
+        </div>
+        <div id="autoStartUrlHint" class="auto-start-url-hint">
+          Tersimpan di <code>data/auto_start_url.json</code> (bisa diisi URL penuh atau ID UUID)
+        </div>
+      </form>
       <div class="action-bar" style="margin-bottom:4px;">
         <button id="btnToggleAutoSlta" class="btn btn-auto-off" style="flex:1;">
           ▶ Mulai Auto SLTA
@@ -174,6 +196,74 @@
         <div id="s1HuntSkipSummary" class="s1-hunt-skip-summary hidden"></div>
       </div>
     </section>
+
+    <details id="ssoReloginCard" class="card sso-relogin-card">
+      <summary class="sso-relogin-summary">
+        <span class="sso-relogin-title">🔑 Auto-Relogin SSO MyASN</span>
+        <span id="ssoReloginBadge" class="sso-badge sso-badge-off">Nonaktif</span>
+      </summary>
+      <div class="sso-relogin-body">
+        <label class="sso-check-row" style="margin-top:6px;">
+          <input id="chkSsoReloginEnabled" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11.5px; color:#0f3d7a;"><b>Aktifkan Auto-Relogin otomatis</b> (deteksi redirect SSO, 401, &amp; 502)</span>
+        </label>
+
+        <div class="grid-2" style="margin-top:6px;">
+          <label style="margin-bottom:0;">
+            <span>Username / NIP SSO</span>
+            <input id="inSsoUsername" type="text" autocomplete="off" spellcheck="false" placeholder="NIP / Username MyASN" />
+          </label>
+          <label style="margin-bottom:0;">
+            <span>Password SSO</span>
+            <input id="inSsoPassword" type="password" autocomplete="off" placeholder="Password MyASN" />
+          </label>
+        </div>
+
+        <label style="margin-top:6px; margin-bottom:0;">
+          <span>Secret OTP / QR Code (paste gambar Ctrl+V, link <code>otpauth://</code>, atau Base32)</span>
+          <div class="inline-row">
+            <input id="inSsoTotpSecret" type="password" autocomplete="off" spellcheck="false" placeholder="otpauth://totp/... atau JBSWY3DP..." />
+            <button id="btnSsoUploadQr" type="button" class="btn btn-secondary" style="font-size:10.5px; padding:5px 8px; white-space:nowrap;" title="Upload gambar screenshot QR Code Authenticator">📷 QR</button>
+            <input id="inSsoQrFile" type="file" accept="image/*,.pdf" class="hidden" />
+          </div>
+        </label>
+
+        <div id="ssoOtpPreviewBox" class="sso-otp-preview hidden">
+          <div>
+            <span class="sso-otp-label">Preview OTP Live:</span>
+            <span id="ssoOtpPreviewCode" class="sso-otp-code">------</span>
+          </div>
+          <div class="sso-otp-right">
+            <span id="ssoOtpPreviewTimer" class="sso-otp-timer">-- dtk</span>
+            <button id="btnSsoCopyOtp" type="button" class="btn-link-test" title="Salin kode OTP 6-digit">Salin</button>
+          </div>
+        </div>
+
+        <label class="sso-check-row" style="margin-top:6px;">
+          <input id="chkSsoOn502" type="checkbox" checked style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#334155;">Picu relogin saat API <b>HTTP 502</b> beruntun (2x)</span>
+        </label>
+        <label class="sso-check-row" style="margin-top:3px;">
+          <input id="chkSsoReturnList" type="checkbox" checked style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#334155;">Kembali otomatis ke halaman daftar verifikasi terakhir</span>
+        </label>
+        <label class="sso-check-row" style="margin-top:3px;">
+          <input id="chkSsoSessionOnly" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#64748b;">Hanya sesi ini (hapus kredensial saat Chrome ditutup; default: tersimpan lokal di PC ini)</span>
+        </label>
+
+        <div class="action-bar" style="margin-top:8px; margin-bottom:4px;">
+          <button id="btnSsoSave" type="button" class="btn btn-primary" style="flex:1.2; font-size:11px; padding:6px 8px;">Simpan</button>
+          <button id="btnSsoTriggerNow" type="button" class="btn btn-secondary" style="flex:1; font-size:11px; padding:6px 8px;" title="Arahkan tab aktif ke /auth/login dan jalankan login SSO sekarang">Relogin</button>
+          <button id="btnSsoResetBlock" type="button" class="btn btn-warn-cancel hidden" style="font-size:11px; padding:6px 8px;">Reset Jeda</button>
+          <button id="btnSsoClear" type="button" class="btn btn-ghost" style="font-size:11px; padding:6px 8px; color:#b91c1c;" title="Hapus kredensial & OTP dari browser">Hapus</button>
+        </div>
+
+        <div id="ssoReloginStatus" class="hint-text" style="margin:2px 0 0 0;">
+          100% lokal di browser ini. Kredensial hanya dikirim ke <code>sso-siasn.bkn.go.id</code> saat login.
+        </div>
+      </div>
+    </details>
 
     <section class="action-bar">
       <button id="btnQuickSlta" class="btn" style="flex:1.4; background:#147a43; color:#fff;">
@@ -323,6 +413,7 @@
   <div id="toast" class="toast hidden">Tersalin ke clipboard!</div>
 
   <script src="rules_engine.js"></script>
+  <script src="totp_helper.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

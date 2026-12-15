@@ -8497,6 +8497,32 @@
         }
         return;
       }
+      if (ev.data.type === "VERDOK_API_AUTH_ISSUE") {
+        apiHookPongAt = Date.now();
+        try {
+          chrome.runtime?.sendMessage?.({
+            type: "SSO_RELOGIN_API_SIGNAL",
+            status: Number(ev.data.status) || 0,
+            url: String(ev.data.url || ""),
+            message: String(ev.data.message || ""),
+          });
+        } catch {
+          // ignore if runtime unavailable
+        }
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_AUTH_OK") {
+        apiHookPongAt = Date.now();
+        try {
+          chrome.runtime?.sendMessage?.({
+            type: "SSO_RELOGIN_API_OK",
+            url: String(ev.data.url || ""),
+          });
+        } catch {
+          // ignore if runtime unavailable
+        }
+        return;
+      }
       if (ev.data.type === "VERDOK_API_CARD_LOCKED") {
         apiHookPongAt = Date.now();
         recordLockedCard({

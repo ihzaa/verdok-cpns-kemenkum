@@ -144,7 +144,14 @@ def fetch_latest_excel_via_stb(request_fresh: bool = True, poll_timeout: int = 1
     username = env.get("BKN_SSO_USERNAME", "")
     password = env.get("BKN_SSO_PASSWORD", "")
     totp_secret = env.get("BKN_TOTP_SECRET", "")
-    rekrutmen_id = env.get("BKN_REKRUTMEN_ID", "") or DEFAULT_REKRUTMEN_ID
+    configured_rek_id = ""
+    try:
+        import auto_config
+
+        configured_rek_id = str(auto_config.load_auto_start_config().get("rekrutmen_id") or "").strip()
+    except Exception:
+        configured_rek_id = ""
+    rekrutmen_id = env.get("BKN_REKRUTMEN_ID", "") or configured_rek_id or DEFAULT_REKRUTMEN_ID
 
     if not (username and password and totp_secret):
         raise RuntimeError("Kredensial BKN_SSO_USERNAME/PASSWORD/TOTP_SECRET tidak lengkap di /etc/bkn-sync-agent.env STB.")

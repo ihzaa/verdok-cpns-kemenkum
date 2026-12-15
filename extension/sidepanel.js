@@ -93,12 +93,14 @@ function getTmsById(id) {
 
 let lastOcrOnline = false;
 let lastOcrCheckAt = 0;
+let onOcrServerOnlineHook = null;
 
 async function checkOcrHealth(force = false) {
   const badge = $("ocrBadge");
   if (!force && lastOcrOnline && Date.now() - lastOcrCheckAt < 5000) {
     return true;
   }
+  const wasOffline = !lastOcrOnline;
   try {
     const resp = await fetch(`${OCR_SERVER}/health`, { signal: AbortSignal.timeout(1800) });
     if (resp.ok) {
@@ -107,6 +109,9 @@ async function checkOcrHealth(force = false) {
       lastOcrCheckAt = Date.now();
       badge.textContent = info.warmed ? "OCR: Online ⚡" : "OCR: Online (Lokal)";
       badge.className = "badge badge-online";
+      if (wasOffline && typeof onOcrServerOnlineHook === "function") {
+        void onOcrServerOnlineHook();
+      }
       return true;
     }
   } catch {
@@ -3732,12 +3737,19 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let autoSltaStandbyTarget = DEFAULT_STANDBY_TABS;
   let standbyWindowId = null;
   let standbyListUrl = "";
+  let autoStartUrl = "";
+  let autoStartUrlInputDirty = false;
+  let autoStartUrlPendingServerSync = false;
+  let autoStartNavUntil = 0;
+  let autoStartForceNavigateOnce = false;
   let activeRoamTabId = null;
   let multiTabAnchorPromise = null;
   let spawningStandbyTabPromise = null;
   const pendingDetailCloseByTab = new Map();
   const CAPTURED_SLTA_FILTER_TTL_MS = 12 * 60 * 60 * 1000;
   const PRELOCK_TAB_TIMEOUT_MS = 45000;
+  const AUTO_START_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const AUTO_START_VERIF_PATH_RE = /^(\/portal\/verification\/verifikator\/[^/?#]+?)(?:\/detail(?:[/?#].*)?)?\/?$/i;
   let capturedSltaFilter = null; // { filterReq, apiBase, filterResponseTemplate, listUrl, capturedAt }
   let preLockPumpRunning = false;
   let preLockCooldownUntil = 0;
@@ -3748,6 +3760,262 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   function normalizeStandbyListUrl(url) {
     return String(url || "").trim().split(/[?#]/)[0].replace(/\/+$/, "");
   }
+
+  function normalizeAutoStartUrlInput(raw) {
+    let text = String(raw || "").trim();
+    if (!text) {
+      return { ok: true, url: "" };
+    }
+    if (AUTO_START_UUID_RE.test(text)) {
+      return {
+        ok: true,
+        url: `https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/${text}`,
+      };
+    }
+    if (!/^https?:\/\//i.test(text)) {
+      if (/^[a-z0-9.-]+\.bkn\.go\.id(?:\/|$)/i.test(text)) {
+        text = `https://${text}`;
+      } else {
+        return {
+          ok: false,
+          error:
+            "Format URL tidak valid. Gunakan https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/<ID> atau ID UUID saja.",
+        };
+      }
+    }
+    let parsed;
+    try {
+      parsed = new URL(text);
+    } catch {
+      return { ok: false, error: "URL tidak valid." };
+    }
+    const scheme = String(parsed.protocol || "").toLowerCase();
+    const host = String(parsed.hostname || "").toLowerCase();
+    if ((scheme !== "http:" && scheme !== "https:") || !host) {
+      return { ok: false, error: "URL harus menggunakan http:// atau https://." };
+    }
+    if (host !== "bkn.go.id" && !host.endsWith(".bkn.go.id")) {
+      return {
+        ok: false,
+        error: "Host URL harus domain resmi *.bkn.go.id (mis. verifikasi-sscasn.bkn.go.id).",
+      };
+    }
+    let pathname = String(parsed.pathname || "").replace(/\/+$/, "");
+    const mVerif = pathname.match(AUTO_START_VERIF_PATH_RE);
+    if (mVerif) {
+      pathname = mVerif[1];
+    }
+    const portPart = parsed.port ? `:${parsed.port}` : "";
+    return { ok: true, url: `${scheme}//${host}${portPart}${pathname}` };
+  }
+
+  function isAutoStartVerifListUrl(url) {
+    const s = String(url || "");
+    return (
+      /bkn\.go\.id/i.test(s) &&
+      /\/portal\/verification\/verifikator\/[^/?#]+\/?(?:[?#].*)?$/i.test(s) &&
+      !/\/detail(?:[/?#]|$)/i.test(s)
+    );
+  }
+
+  function isAutoStartLoginOrSsoUrl(url) {
+    const s = String(url || "");
+    return (
+      /sso-siasn\.bkn\.go\.id/i.test(s) ||
+      /\/auth\/(?:login|logout|callback)(?:[/?#]|$)/i.test(s)
+    );
+  }
+
+  function isSameAutoStartListUrl(a, b) {
+    const na = normalizeStandbyListUrl(a).toLowerCase();
+    const nb = normalizeStandbyListUrl(b).toLowerCase();
+    return Boolean(na && nb && na === nb);
+  }
+
+  function setAutoStartUrlHint(text, tone = "") {
+    const el = $("autoStartUrlHint");
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove("is-ok", "is-warn", "is-err");
+    if (tone === "ok") el.classList.add("is-ok");
+    else if (tone === "warn") el.classList.add("is-warn");
+    else if (tone === "err") el.classList.add("is-err");
+  }
+
+  function syncAutoStartUrlToSsoRelogin(url) {
+    if (!isAutoStartVerifListUrl(url)) return;
+    try {
+      const p = chrome.runtime?.sendMessage?.({
+        type: "SSO_RELOGIN_REMEMBER_LIST_URL",
+        url,
+      });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {
+      // ignore if runtime unavailable in tests
+    }
+  }
+
+  async function saveAutoStartUrl(rawValue, { silent = false } = {}) {
+    const parsed = normalizeAutoStartUrlInput(rawValue);
+    if (!parsed.ok) {
+      setAutoStartUrlHint(`⚠️ ${parsed.error}`, "err");
+      return { ok: false, error: parsed.error };
+    }
+    const nextUrl = parsed.url;
+    autoStartUrl = nextUrl;
+    autoStartUrlInputDirty = false;
+    if ($("inAutoStartUrl")) {
+      $("inAutoStartUrl").value = nextUrl;
+    }
+    try {
+      chrome.storage?.local?.set?.({ autoStartUrl: nextUrl });
+    } catch {
+      // ignore storage errors
+    }
+    syncAutoStartUrlToSsoRelogin(nextUrl);
+
+    try {
+      const resp = await fetch(`${OCR_SERVER}/config/auto-start-url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ start_url: nextUrl }),
+        signal: AbortSignal.timeout(3000),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && typeof data?.start_url === "string") {
+        autoStartUrl = data.start_url;
+        autoStartUrlPendingServerSync = false;
+        if ($("inAutoStartUrl")) {
+          $("inAutoStartUrl").value = data.start_url;
+        }
+        try {
+          chrome.storage?.local?.set?.({ autoStartUrl: data.start_url });
+        } catch {
+          // ignore
+        }
+        const fileLabel = data.file_path || "data/auto_start_url.json";
+        setAutoStartUrlHint(
+          data.start_url
+            ? `✅ Tersimpan di ${fileLabel}`
+            : `✅ URL start dikosongkan di ${fileLabel} (mengikuti tab aktif)`,
+          "ok"
+        );
+        if (!silent) {
+          showToast(
+            data.start_url
+              ? "URL Start Auto disimpan ke JSON!"
+              : "URL Start Auto dikosongkan di JSON!"
+          );
+        }
+        return { ok: true, persistedToDisk: true, url: data.start_url, filePath: fileLabel };
+      }
+      if (resp.status >= 400 && data?.detail) {
+        setAutoStartUrlHint(`⚠️ ${data.detail}`, "err");
+        return { ok: false, error: String(data.detail) };
+      }
+      autoStartUrlPendingServerSync = true;
+      setAutoStartUrlHint(
+        "⚠️ Server lokal belum mendukung simpan JSON (restart ./start.sh) — tersimpan di browser.",
+        "warn"
+      );
+      if (!silent) showToast("Tersimpan di browser (restart ./start.sh untuk simpan JSON)");
+      return { ok: true, persistedToDisk: false, url: nextUrl };
+    } catch {
+      autoStartUrlPendingServerSync = true;
+      setAutoStartUrlHint(
+        "⚠️ Server lokal offline — tersimpan di browser (otomatis ditulis ke data/auto_start_url.json saat server menyala).",
+        "warn"
+      );
+      if (!silent) showToast("Tersimpan di browser (server lokal offline)");
+      return { ok: true, persistedToDisk: false, url: nextUrl };
+    }
+  }
+
+  async function loadAutoStartUrlFromServer() {
+    if (autoStartUrlPendingServerSync) {
+      await saveAutoStartUrl(autoStartUrl, { silent: true });
+      return true;
+    }
+    try {
+      const resp = await fetch(`${OCR_SERVER}/config/auto-start-url`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!resp.ok) return false;
+      const data = await resp.json().catch(() => ({}));
+      if (typeof data?.start_url !== "string") return false;
+      autoStartUrl = data.start_url;
+      if ($("inAutoStartUrl") && !autoStartUrlInputDirty) {
+        $("inAutoStartUrl").value = data.start_url;
+      }
+      try {
+        chrome.storage?.local?.set?.({ autoStartUrl: data.start_url });
+      } catch {
+        // ignore
+      }
+      syncAutoStartUrlToSsoRelogin(data.start_url);
+      const fileLabel = data.file_path || "data/auto_start_url.json";
+      setAutoStartUrlHint(
+        data.start_url
+          ? `Tersimpan di ${fileLabel}`
+          : `URL start kosong di ${fileLabel} (mengikuti tab aktif)`,
+        data.start_url ? "ok" : ""
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function ensureTabOnAutoStartUrl(tab, { forceFromList = false } = {}) {
+    if (!autoStartUrl) {
+      return { navigated: false, waiting: false };
+    }
+    const curUrl = String(tab?.url || "");
+    if (isAutoStartLoginOrSsoUrl(curUrl)) {
+      return { navigated: false, waiting: false };
+    }
+    if (/\/detail(?:[/?#]|$)/i.test(curUrl)) {
+      autoStartForceNavigateOnce = false;
+      return { navigated: false, waiting: false };
+    }
+    if (isSameAutoStartListUrl(curUrl, autoStartUrl)) {
+      autoStartNavUntil = 0;
+      autoStartForceNavigateOnce = false;
+      return { navigated: false, waiting: false };
+    }
+    const onSomeVerifList = isAutoStartVerifListUrl(curUrl);
+    if (onSomeVerifList && !forceFromList) {
+      return { navigated: false, waiting: false };
+    }
+    if (Date.now() < autoStartNavUntil) {
+      return { navigated: false, waiting: true };
+    }
+    if (tab?.id && typeof chrome.tabs?.update === "function") {
+      autoStartNavUntil = Date.now() + 6000;
+      autoStartForceNavigateOnce = false;
+      try {
+        await chrome.tabs.update(tab.id, { url: autoStartUrl });
+        return { navigated: true, waiting: true, tabId: tab.id };
+      } catch {
+        autoStartNavUntil = 0;
+        return { navigated: false, waiting: false };
+      }
+    }
+    if (!tab?.id && typeof chrome.tabs?.create === "function") {
+      autoStartNavUntil = Date.now() + 6000;
+      autoStartForceNavigateOnce = false;
+      try {
+        const created = await chrome.tabs.create({ url: autoStartUrl, active: true });
+        return { navigated: true, waiting: true, tabId: created?.id ?? null };
+      } catch {
+        autoStartNavUntil = 0;
+        return { navigated: false, waiting: false };
+      }
+    }
+    return { navigated: false, waiting: false };
+  }
+
+  onOcrServerOnlineHook = () => loadAutoStartUrlFromServer();
 
   function getValidCapturedSltaFilter() {
     if (!capturedSltaFilter || !capturedSltaFilter.filterReq?.url || !capturedSltaFilter.filterReq?.bodyText) {
@@ -5462,14 +5730,53 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const epoch = multiTabSessionEpoch;
     const [tab] = (await chrome.tabs?.query?.({ active: true, currentWindow: true })) || [];
     if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
-    if (!tab?.id || !/bkn\.go\.id/i.test(tab.url || "")) {
+    if (!tab?.id) {
+      if (autoStartUrl && typeof chrome.tabs?.create === "function") {
+        const nav = await ensureTabOnAutoStartUrl(null, { forceFromList: true });
+        if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
+        if (nav.tabId) {
+          standbyListUrl = autoStartUrl;
+          tabPool.set(nav.tabId, {
+            tabId: nav.tabId,
+            role: "list",
+            stage: "roaming",
+            nik: "",
+            noRegister: "",
+            applicantKey: "",
+          });
+          activeRoamTabId = nav.tabId;
+          updateMultiTabBadge();
+          return { id: nav.tabId, url: autoStartUrl };
+        }
+      }
+      return null;
+    }
+    const curUrl = String(tab.url || "");
+    const isDetailUrl = /\/detail(?:[/?#]|$)/i.test(curUrl);
+    if (!/bkn\.go\.id/i.test(curUrl)) {
+      if (autoStartUrl && typeof chrome.tabs?.update === "function") {
+        await ensureTabOnAutoStartUrl(tab, { forceFromList: true });
+        if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
+        standbyWindowId = tab.windowId ?? null;
+        standbyListUrl = autoStartUrl;
+        tabPool.set(tab.id, {
+          tabId: tab.id,
+          role: "list",
+          stage: "roaming",
+          nik: "",
+          noRegister: "",
+          applicantKey: "",
+        });
+        activeRoamTabId = tab.id;
+        updateMultiTabBadge();
+        return tab;
+      }
       return null;
     }
     standbyWindowId = tab.windowId ?? null;
     rememberActiveTabContext(tab);
-    const isDetailUrl = /\/detail(?:[/?#]|$)/i.test(tab.url || "");
     if (isDetailUrl) {
-      standbyListUrl = deriveListUrlFromDetail(tab.url);
+      standbyListUrl = autoStartUrl || deriveListUrlFromDetail(curUrl);
       tabPool.set(tab.id, {
         tabId: tab.id,
         role: "detail",
@@ -5479,7 +5786,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         applicantKey: "",
       });
     } else {
-      standbyListUrl = tab.url;
+      if (
+        autoStartUrl &&
+        !isAutoStartLoginOrSsoUrl(curUrl) &&
+        !isSameAutoStartListUrl(curUrl, autoStartUrl) &&
+        (autoStartForceNavigateOnce || !isAutoStartVerifListUrl(curUrl))
+      ) {
+        await ensureTabOnAutoStartUrl(tab, { forceFromList: true });
+        if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
+        standbyListUrl = autoStartUrl;
+      } else {
+        standbyListUrl = autoStartUrl || curUrl;
+      }
       tabPool.set(tab.id, {
         tabId: tab.id,
         role: "list",
@@ -6128,6 +6446,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.deliverPreLockPayloadToTab = deliverPreLockPayloadToTab;
     globalThis.saveCapturedSltaFilter = saveCapturedSltaFilter;
     globalThis.clearCapturedSltaFilter = clearCapturedSltaFilter;
+    globalThis.normalizeAutoStartUrlInput = normalizeAutoStartUrlInput;
+    globalThis.saveAutoStartUrl = saveAutoStartUrl;
+    globalThis.loadAutoStartUrlFromServer = loadAutoStartUrlFromServer;
     globalThis.resetTransientListRoamState = resetTransientListRoamState;
     globalThis.handleMultiTabActivated = handleMultiTabActivated;
     globalThis.handleMultiTabRemoved = handleMultiTabRemoved;
@@ -6138,6 +6459,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaEnabled: { get: () => autoSltaEnabled, configurable: true },
       standbyWindowId: { get: () => standbyWindowId, configurable: true },
       standbyListUrl: { get: () => standbyListUrl, configurable: true },
+      autoStartUrl: {
+        get: () => autoStartUrl,
+        set: (v) => { autoStartUrl = String(v || ""); },
+        configurable: true,
+      },
       closedSkippedApplicants: { get: () => closedSkippedApplicants, configurable: true },
       activeRoamTabId: {
         get: () => activeRoamTabId,
@@ -6150,6 +6476,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   function stopAutoSlta(reasonText) {
     if (isMultiTabSltaActive()) multiTabSessionEpoch += 1;
     autoSltaEnabled = false;
+    autoStartNavUntil = 0;
+    autoStartForceNavigateOnce = false;
     autoS1OpenedDetailFromList = false;
     autoLastNotifiedDetailKey = "";
     s1HuntPendingExit = null;
@@ -6204,6 +6532,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
     }
     autoSltaEnabled = true;
+    autoStartNavUntil = 0;
+    if (autoStartUrlInputDirty && $("inAutoStartUrl")) {
+      const candidate = normalizeAutoStartUrlInput($("inAutoStartUrl").value);
+      if (candidate.ok) {
+        void saveAutoStartUrl(candidate.url, { silent: true });
+      }
+    }
+    autoStartForceNavigateOnce = Boolean(autoStartUrl);
     autoS1OpenedDetailFromList = false;
     autoSltaHandledDetailKey = "";
     autoLastNotifiedDetailKey = "";
@@ -6376,8 +6712,30 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       } else {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id || !/bkn\.go\.id/i.test(tab.url || "")) {
+          if (autoStartUrl) {
+            const nav = await ensureTabOnAutoStartUrl(tab, { forceFromList: true });
+            if (nav.navigated || nav.waiting) {
+              setAutoSltaStatus("🔗 Membuka halaman start Verifikator SSCASN...");
+              return;
+            }
+          }
           setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
           return;
+        }
+        if (
+          autoStartUrl &&
+          !isAutoStartLoginOrSsoUrl(tab.url || "") &&
+          !/\/detail(?:[/?#]|$)/i.test(tab.url || "") &&
+          !isSameAutoStartListUrl(tab.url || "", autoStartUrl) &&
+          (autoStartForceNavigateOnce || !isAutoStartVerifListUrl(tab.url || ""))
+        ) {
+          const nav = await ensureTabOnAutoStartUrl(tab, {
+            forceFromList: autoStartForceNavigateOnce,
+          });
+          if (nav.navigated || nav.waiting) {
+            setAutoSltaStatus("🔗 Mengarahkan tab ke halaman start Verifikator...");
+            return;
+          }
         }
         rememberActiveTabContext(tab);
         targetTabId = tab.id;
@@ -6446,8 +6804,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
 
       if (st.pageType === "list") {
+        autoStartNavUntil = 0;
         if (multiTabOn && st.url && !/\/detail(?:[/?#]|$)/i.test(st.url)) {
-          standbyListUrl = st.url;
+          standbyListUrl = autoStartUrl || st.url;
         }
         if (!autoAuditListEnteredAt) autoAuditListEnteredAt = Date.now();
         if (Date.now() >= autoSltaLastClickGuard.until) {
@@ -7131,6 +7490,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         return;
       }
 
+      if (autoStartUrl && !isAutoStartLoginOrSsoUrl(st.url || "")) {
+        const nav = await ensureTabOnAutoStartUrl(
+          { id: targetTabId, url: st.url || "" },
+          { forceFromList: false }
+        );
+        if (nav.navigated || nav.waiting) {
+          setAutoSltaStatus("🔗 Mengarahkan tab ke halaman start Verifikator...");
+          return;
+        }
+      }
       setAutoSltaStatus(`Buka halaman Daftar Pelamar Verifikator SSCASN untuk menjalankan ${modeLabel}.`);
     } finally {
       autoSltaInFlight = false;
@@ -7154,13 +7523,75 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     });
   }
 
-  $("btnToggleAutoSlta").addEventListener("click", () => {
-    if (autoSltaEnabled) {
-      stopAutoSlta(`${autoMode === "s1" ? "Auto S-1" : "Auto SLTA"} dimatikan manual.`);
-    } else {
-      startAutoSlta();
-    }
-  });
+  if ($("btnToggleAutoSlta")) {
+    $("btnToggleAutoSlta").addEventListener("click", () => {
+      if (autoSltaEnabled) {
+        stopAutoSlta(`${autoMode === "s1" ? "Auto S-1" : "Auto SLTA"} dimatikan manual.`);
+      } else {
+        startAutoSlta();
+      }
+    });
+  }
+
+  if ($("inAutoStartUrl")) {
+    $("inAutoStartUrl").addEventListener("input", () => {
+      autoStartUrlInputDirty = true;
+    });
+  }
+  if ($("autoStartUrlForm")) {
+    $("autoStartUrlForm").addEventListener("submit", async (e) => {
+      if (e && typeof e.preventDefault === "function") e.preventDefault();
+      const rawVal = $("inAutoStartUrl") ? $("inAutoStartUrl").value : "";
+      await saveAutoStartUrl(rawVal);
+    });
+  }
+  if ($("btnGrabAutoStartUrl")) {
+    $("btnGrabAutoStartUrl").addEventListener("click", async () => {
+      try {
+        const [tab] = (await chrome.tabs?.query?.({ active: true, currentWindow: true })) || [];
+        const rawUrl = String(tab?.url || "").trim();
+        if (!rawUrl || !/bkn\.go\.id/i.test(rawUrl)) {
+          setAutoStartUrlHint("⚠️ Tab aktif bukan halaman verifikasi SSCASN (*.bkn.go.id).", "err");
+          return;
+        }
+        const parsed = normalizeAutoStartUrlInput(rawUrl);
+        if (!parsed.ok || !parsed.url) {
+          setAutoStartUrlHint(`⚠️ ${parsed.error || "URL tab aktif tidak valid."}`, "err");
+          return;
+        }
+        await saveAutoStartUrl(parsed.url);
+      } catch (err) {
+        setAutoStartUrlHint(`⚠️ Gagal membaca tab aktif: ${err?.message || err}`, "err");
+      }
+    });
+  }
+  if ($("btnOpenAutoStartUrl")) {
+    $("btnOpenAutoStartUrl").addEventListener("click", async () => {
+      const rawVal = $("inAutoStartUrl") ? $("inAutoStartUrl").value : autoStartUrl;
+      const parsed = normalizeAutoStartUrlInput(rawVal);
+      if (!parsed.ok || !parsed.url) {
+        setAutoStartUrlHint(
+          `⚠️ ${parsed.error || "Isi URL start terlebih dahulu sebelum membuka halaman."}`,
+          "err"
+        );
+        return;
+      }
+      if (autoStartUrlInputDirty || parsed.url !== autoStartUrl) {
+        await saveAutoStartUrl(parsed.url, { silent: true });
+      }
+      try {
+        const [tab] = (await chrome.tabs?.query?.({ active: true, currentWindow: true })) || [];
+        if (tab?.id && typeof chrome.tabs?.update === "function") {
+          await chrome.tabs.update(tab.id, { url: parsed.url });
+        } else if (typeof chrome.tabs?.create === "function") {
+          await chrome.tabs.create({ url: parsed.url, active: true });
+        }
+        showToast("Membuka halaman start Verifikator!");
+      } catch (err) {
+        setAutoStartUrlHint(`⚠️ Gagal membuka tab: ${err?.message || err}`, "err");
+      }
+    });
+  }
 
   updateAutoSltaUi();
 
@@ -7362,6 +7793,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoApiDirect",
       "autoPickOrder",
       "verdokCapturedSltaFilter",
+      "autoStartUrl",
     ],
     (res) => {
       $("chkHideKhusus").checked = Boolean(res?.hideKhusus);
@@ -7443,6 +7875,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkAutoRapidBurst")) $("chkAutoRapidBurst").checked = autoRapidBurstEnabled;
       if ($("chkAutoApiDirect")) $("chkAutoApiDirect").checked = autoApiDirectEnabled;
       if ($("inAutoPickOrder")) $("inAutoPickOrder").value = autoPickOrder;
+      if (typeof res?.autoStartUrl === "string") {
+        autoStartUrl = res.autoStartUrl;
+        if ($("inAutoStartUrl") && !autoStartUrlInputDirty) {
+          $("inAutoStartUrl").value = autoStartUrl;
+        }
+        syncAutoStartUrlToSsoRelogin(autoStartUrl);
+      }
+      void loadAutoStartUrlFromServer();
       if (res?.autoMode === "s1" || res?.autoMode === "slta") {
         setAutoMode(res.autoMode, { silent: true });
       } else {
@@ -7686,6 +8126,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
   });
 
+  // Auto-Relogin SSO MyASN Panel (Opt-in)
+  initSsoReloginPanel();
+
   // TMS templates
   initTmsChips();
   $("tmsSearch").addEventListener("input", renderTmsTemplates);
@@ -7695,6 +8138,411 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   checkOcrHealth();
   refreshExcelStatus();
   setInterval(checkOcrHealth, 10000);
+}
+
+function initSsoReloginPanel() {
+  const card = $("ssoReloginCard");
+  if (!card) return;
+
+  const badgeEl = $("ssoReloginBadge");
+  const statusEl = $("ssoReloginStatus");
+  const chkEnabled = $("chkSsoReloginEnabled");
+  const inUser = $("inSsoUsername");
+  const inPass = $("inSsoPassword");
+  const inTotp = $("inSsoTotpSecret");
+  const btnUploadQr = $("btnSsoUploadQr");
+  const inQrFile = $("inSsoQrFile");
+  const otpBox = $("ssoOtpPreviewBox");
+  const otpCodeEl = $("ssoOtpPreviewCode");
+  const otpTimerEl = $("ssoOtpPreviewTimer");
+  const btnCopyOtp = $("btnSsoCopyOtp");
+  const chkOn502 = $("chkSsoOn502");
+  const chkReturnList = $("chkSsoReturnList");
+  const chkSessionOnly = $("chkSsoSessionOnly");
+  const btnSave = $("btnSsoSave");
+  const btnTriggerNow = $("btnSsoTriggerNow");
+  const btnResetBlock = $("btnSsoResetBlock");
+  const btnClear = $("btnSsoClear");
+
+  let ssoState = null;
+  let lastRawOtpCode = "";
+  let otpIntervalId = null;
+
+  function sendBgMessage(payload) {
+    return new Promise((resolve) => {
+      if (!chrome?.runtime?.sendMessage) {
+        resolve(null);
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage(payload, (resp) => {
+          if (chrome.runtime.lastError) {
+            resolve(null);
+            return;
+          }
+          resolve(resp || null);
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function formatOtpDisplay(code) {
+    const clean = String(code || "").trim();
+    if (clean.length === 6) return `${clean.slice(0, 3)} ${clean.slice(3)}`;
+    return clean || "------";
+  }
+
+  function setStatus(text, isError = false) {
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    statusEl.style.color = isError ? "#b91c1c" : "";
+  }
+
+  function renderSsoState(state, { populateInputs = false } = {}) {
+    if (!state || !state.ok) return;
+    ssoState = state;
+    const cfg = state.config || {};
+    const sum = state.credsSummary || {};
+    const rt = state.runtime || {};
+
+    if (chkEnabled) chkEnabled.checked = Boolean(cfg.enabled);
+    if (chkOn502) chkOn502.checked = cfg.autoReloginOn502 !== false;
+    if (chkReturnList) chkReturnList.checked = cfg.autoReturnToList !== false;
+    if (chkSessionOnly) chkSessionOnly.checked = cfg.storageMode === "session";
+
+    if (populateInputs && inUser && !inUser.value) {
+      inUser.value = sum.username || "";
+    }
+    if (inPass) {
+      inPass.placeholder = sum.hasPassword
+        ? "•••••••• (tersimpan — kosongkan jika tetap)"
+        : "Password MyASN";
+    }
+    if (inTotp) {
+      const metaLabel = sum.totpMeta?.account || sum.totpMeta?.issuer || "";
+      inTotp.placeholder = sum.hasTotpSecret
+        ? `Tersimpan${metaLabel ? ` (${metaLabel})` : ""} — kosongkan jika tetap`
+        : "otpauth://totp/... atau JBSWY3DP...";
+    }
+
+    if (badgeEl) {
+      badgeEl.classList.remove("sso-badge-off", "sso-badge-ready", "sso-badge-active", "sso-badge-blocked");
+      if (rt.blockedReason) {
+        badgeEl.textContent = "⛔ Dijeda";
+        badgeEl.classList.add("sso-badge-blocked");
+      } else if (rt.active) {
+        badgeEl.textContent = "🔄 Login...";
+        badgeEl.classList.add("sso-badge-active");
+      } else if (cfg.enabled && sum.complete) {
+        badgeEl.textContent = cfg.storageMode === "session" ? "Aktif (Sesi)" : "Aktif";
+        badgeEl.classList.add("sso-badge-ready");
+      } else if (cfg.enabled && !sum.complete) {
+        badgeEl.textContent = "Data Kurang";
+        badgeEl.classList.add("sso-badge-blocked");
+      } else {
+        badgeEl.textContent = "Nonaktif";
+        badgeEl.classList.add("sso-badge-off");
+      }
+    }
+
+    if (btnResetBlock) {
+      btnResetBlock.classList.toggle("hidden", !rt.blockedReason);
+    }
+
+    if (rt.blockedReason) {
+      setStatus(`⛔ ${rt.blockedReason}`, true);
+    } else if (rt.lastEvent) {
+      setStatus(rt.lastEvent, false);
+    } else if (sum.complete) {
+      const modeText = cfg.storageMode === "session" ? "hanya sesi ini" : "lokal permanen di PC ini";
+      setStatus(`Kredensial & OTP tersimpan (${modeText}). ${cfg.enabled ? "Auto-Relogin aktif." : "Centang Aktifkan untuk menyalakan."}`);
+    } else {
+      setStatus("100% lokal di browser ini. Isi Username, Password, & QR/Secret OTP lalu klik Simpan.");
+    }
+  }
+
+  async function refreshOtpPreview() {
+    const draftSecret = String(inTotp?.value || "").trim();
+    const hasSaved = Boolean(ssoState?.credsSummary?.hasTotpSecret);
+    if (!draftSecret && !hasSaved) {
+      if (otpBox) otpBox.classList.add("hidden");
+      lastRawOtpCode = "";
+      return;
+    }
+
+    let res = null;
+    if (draftSecret && window.VerdokTotp?.generateTotp) {
+      res = await window.VerdokTotp.generateTotp(draftSecret);
+    } else if (hasSaved) {
+      res = await sendBgMessage({ type: "SSO_RELOGIN_GET_PREVIEW_OTP" });
+    }
+
+    if (!res || !res.ok) {
+      if (draftSecret && res?.error && otpBox) {
+        otpBox.classList.remove("hidden");
+        if (otpCodeEl) otpCodeEl.textContent = "INVALID";
+        if (otpTimerEl) otpTimerEl.textContent = "";
+      } else if (otpBox) {
+        otpBox.classList.add("hidden");
+      }
+      lastRawOtpCode = "";
+      return;
+    }
+
+    lastRawOtpCode = String(res.code || "");
+    if (otpBox) otpBox.classList.remove("hidden");
+    if (otpCodeEl) otpCodeEl.textContent = formatOtpDisplay(lastRawOtpCode);
+    if (otpTimerEl) {
+      const rem = Number(res.remainingSec) || 0;
+      otpTimerEl.textContent = `${rem} dtk`;
+      otpTimerEl.style.color = rem <= 5 ? "#b91c1c" : "#0369a1";
+    }
+  }
+
+  function ensureOtpTimerRunning() {
+    if (otpIntervalId) return;
+    otpIntervalId = setInterval(() => {
+      if (card.open) {
+        void refreshOtpPreview();
+      }
+    }, 1000);
+  }
+
+  async function decodeQrImageFile(file) {
+    if (!file) return;
+    setStatus("📷 Membaca QR Code OTP secara lokal...");
+
+    let decodedText = "";
+    // 1. Try Chrome built-in BarcodeDetector first (100% offline in browser)
+    if (typeof window.BarcodeDetector === "function" && typeof createImageBitmap === "function") {
+      try {
+        const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+        const bitmap = await createImageBitmap(file);
+        try {
+          const hits = await detector.detect(bitmap);
+          const first = Array.isArray(hits) ? hits.find((h) => h?.rawValue) : null;
+          if (first?.rawValue) {
+            decodedText = String(first.rawValue).trim();
+          }
+        } finally {
+          if (typeof bitmap.close === "function") bitmap.close();
+        }
+      } catch {
+        // Fallback to local OCR server OpenCV QRCodeDetector
+      }
+    }
+
+    // 2. Fallback to local ocr-server /decode-qr (OpenCV with quiet-zone padding & multi-pass)
+    if (!decodedText) {
+      try {
+        const form = new FormData();
+        form.append("file", file, file.name || "qr.png");
+        const resp = await fetch(`${OCR_SERVER}/decode-qr`, { method: "POST", body: form });
+        const data = await resp.json();
+        if (data?.ok && data.text) {
+          decodedText = String(data.text).trim();
+        } else if (data?.error) {
+          setStatus(`⚠️ ${data.error}`, true);
+          return;
+        }
+      } catch {
+        setStatus(
+          "⚠️ Gagal decode gambar QR (BarcodeDetector tidak membaca & OCR server lokal 127.0.0.1:8765 offline). Jalankan ocr-server atau paste teks otpauth:// / Base32 langsung.",
+          true
+        );
+        return;
+      }
+    }
+
+    if (!decodedText) {
+      setStatus("⚠️ QR Code tidak ditemukan di gambar. Coba crop lebih jelas atau paste secret Base32.", true);
+      return;
+    }
+
+    const parsed = window.VerdokTotp?.extractTotpParams
+      ? window.VerdokTotp.extractTotpParams(decodedText)
+      : { ok: true, secret: decodedText };
+    if (!parsed.ok) {
+      setStatus(`⚠️ QR terbaca tapi bukan OTP TOTP yang valid: ${parsed.error}`, true);
+      return;
+    }
+
+    if (inTotp) inTotp.value = decodedText;
+    const who = parsed.account || parsed.issuer || "";
+    setStatus(
+      `✅ QR Code OTP terbaca${who ? ` (${who})` : ""}! Cocokkan Preview OTP Live dengan HP lalu klik Simpan.`
+    );
+    showToast("QR Code OTP berhasil dibaca!");
+    await refreshOtpPreview();
+  }
+
+  async function saveFromForm({ overrideEnabled } = {}) {
+    const username = String(inUser?.value || "").trim();
+    const password = String(inPass?.value || "");
+    const totpSecret = String(inTotp?.value || "").trim();
+    const enabled = typeof overrideEnabled === "boolean" ? overrideEnabled : Boolean(chkEnabled?.checked);
+    const storageMode = chkSessionOnly?.checked ? "session" : "local";
+
+    if (totpSecret && window.VerdokTotp?.extractTotpParams) {
+      const check = window.VerdokTotp.extractTotpParams(totpSecret);
+      if (!check.ok) {
+        setStatus(`⚠️ ${check.error}`, true);
+        return;
+      }
+    }
+
+    const resp = await sendBgMessage({
+      type: "SSO_RELOGIN_SAVE_CONFIG",
+      enabled,
+      storageMode,
+      autoReloginOn502: Boolean(chkOn502?.checked),
+      autoReturnToList: Boolean(chkReturnList?.checked),
+      username,
+      password,
+      totpSecret,
+    });
+    if (!resp?.ok) {
+      setStatus(`⚠️ Gagal menyimpan: ${resp?.error || "error tidak diketahui"}`, true);
+      return;
+    }
+    // Clear plain input fields for password & secret after saving securely in storage
+    if (inPass && password) inPass.value = "";
+    if (inTotp && totpSecret) inTotp.value = "";
+    renderSsoState(resp);
+    await refreshOtpPreview();
+    showToast("Pengaturan Auto-Relogin tersimpan!");
+  }
+
+  // Wire events
+  card.addEventListener("toggle", () => {
+    if (card.open) {
+      void refreshOtpPreview();
+      ensureOtpTimerRunning();
+    }
+  });
+
+  // Support Ctrl+V pasting a QR screenshot directly anywhere inside the Auto-Relogin card
+  card.addEventListener("paste", (ev) => {
+    const items = ev.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.kind === "file" && /^image\//i.test(item.type || "")) {
+        const file = item.getAsFile();
+        if (file) {
+          ev.preventDefault();
+          void decodeQrImageFile(file);
+          return;
+        }
+      }
+    }
+  });
+
+  if (btnUploadQr && inQrFile) {
+    btnUploadQr.addEventListener("click", () => inQrFile.click());
+    inQrFile.addEventListener("change", () => {
+      const file = inQrFile.files?.[0];
+      inQrFile.value = "";
+      if (file) void decodeQrImageFile(file);
+    });
+  }
+
+  if (inTotp) {
+    inTotp.addEventListener("input", () => {
+      void refreshOtpPreview();
+    });
+  }
+
+  if (btnCopyOtp) {
+    btnCopyOtp.addEventListener("click", async () => {
+      if (!lastRawOtpCode) return;
+      try {
+        await navigator.clipboard.writeText(lastRawOtpCode);
+        showToast(`OTP ${lastRawOtpCode} tersalin!`);
+      } catch {
+        showToast("Gagal menyalin OTP.");
+      }
+    });
+  }
+
+  if (btnSave) {
+    btnSave.addEventListener("click", () => void saveFromForm());
+  }
+
+  if (chkEnabled) {
+    chkEnabled.addEventListener("change", () => {
+      void saveFromForm({ overrideEnabled: Boolean(chkEnabled.checked) });
+    });
+  }
+
+  if (btnTriggerNow) {
+    btnTriggerNow.addEventListener("click", async () => {
+      // Save any typed edits first if user filled fields without clicking Simpan
+      if (inPass?.value || inTotp?.value) {
+        await saveFromForm();
+      }
+      if (!ssoState?.credsSummary?.complete) {
+        setStatus("⚠️ Lengkapi Username, Password, dan QR/Secret OTP lalu klik Simpan terlebih dahulu.", true);
+        return;
+      }
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const res = await sendBgMessage({ type: "SSO_RELOGIN_TRIGGER_NOW", tabId: tab?.id });
+      if (!res?.ok) {
+        setStatus(`⚠️ Gagal memulai relogin: ${res?.reason || res?.error || "cek tab aktif"}`, true);
+        return;
+      }
+      setStatus("🔄 Mengarahkan tab aktif ke /auth/login untuk relogin SSO...");
+      showToast("Auto-Relogin SSO dimulai!");
+    });
+  }
+
+  if (btnResetBlock) {
+    btnResetBlock.addEventListener("click", async () => {
+      const resp = await sendBgMessage({ type: "SSO_RELOGIN_RESET_BLOCK" });
+      if (resp?.ok) {
+        renderSsoState(resp);
+        showToast("Jeda Auto-Relogin di-reset!");
+      }
+    });
+  }
+
+  if (btnClear) {
+    btnClear.addEventListener("click", async () => {
+      const resp = await sendBgMessage({ type: "SSO_RELOGIN_CLEAR_CREDS" });
+      if (inUser) inUser.value = "";
+      if (inPass) inPass.value = "";
+      if (inTotp) inTotp.value = "";
+      if (resp?.ok) {
+        renderSsoState(resp);
+        await refreshOtpPreview();
+        showToast("Kredensial & OTP dihapus!");
+      }
+    });
+  }
+
+  // Listen for live state broadcasts from background.js
+  chrome.runtime?.onMessage?.addListener?.((msg) => {
+    if (msg?.type === "SSO_RELOGIN_STATE_UPDATED") {
+      sendBgMessage({ type: "SSO_RELOGIN_GET_STATE" }).then((state) => {
+        if (state?.ok) {
+          const prevBlocked = ssoState?.runtime?.blockedReason || "";
+          renderSsoState(state);
+          if (state.runtime?.blockedReason && state.runtime.blockedReason !== prevBlocked) {
+            playNotifSound("tms_found", `sso_blocked_${Date.now()}`);
+          }
+        }
+      });
+    }
+  });
+
+  // Initial load
+  sendBgMessage({ type: "SSO_RELOGIN_GET_STATE" }).then((state) => {
+    if (state?.ok) {
+      renderSsoState(state, { populateInputs: true });
+      void refreshOtpPreview();
+    }
+  });
 }
 
 init();

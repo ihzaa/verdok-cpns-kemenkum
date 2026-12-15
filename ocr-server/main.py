@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import audit_log
+import auto_config
 from inspector import (
     analyze_bytes,
     count_document_pages,
@@ -72,6 +73,30 @@ def health():
         "pelamar_total": STORE.meta.get("total", 0),
         **get_engine_status(),
     }
+
+
+# ---------- AUTO START URL CONFIG (LOCAL JSON FILE) ----------
+
+
+class AutoStartUrlRequest(BaseModel):
+    start_url: str = ""
+
+
+@app.get("/config/auto-start-url")
+def get_auto_start_url():
+    """Return the persisted Auto SLTA / Auto S-1 start URL from data/auto_start_url.json."""
+    cfg = auto_config.load_auto_start_config()
+    return {"ok": True, **cfg}
+
+
+@app.post("/config/auto-start-url")
+def set_auto_start_url(req: AutoStartUrlRequest):
+    """Validate and persist the Auto SLTA / Auto S-1 start URL to data/auto_start_url.json."""
+    try:
+        cfg = auto_config.save_auto_start_config(req.start_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, **cfg}
 
 
 # ---------- EXCEL PELAMAR INDEX (ON-DEMAND ONLY) ----------
@@ -300,3 +325,100 @@ async def check_youtube(req: YouTubeCheckRequest):
             "tms_id": "",
             "detail": f"Gagal mengecek koneksi ke YouTube ({exc}). Cek manual di browser.",
         }
+
+
+def _decode_qr_bytes(raw_bytes: bytes, filename: str = "") -> dict[str, Any]:
+    """Decode a QR code image (or first page of PDF) in RAM using OpenCV QRCodeDetector."""
+    import cv2
+    import numpy as np
+
+    if not raw_bytes:
+        return {"ok": False, "error": "File QR kosong."}
+
+    img = None
+    is_pdf = raw_bytes[:4] == b"%PDF" or str(filename or "").lower().endswith(".pdf")
+    if is_pdf:
+        try:
+            import fitz
+
+            doc = fitz.open(stream=raw_bytes, filetype="pdf")
+            try:
+                if len(doc) > 0:
+                    pix = doc[0].get_pixmap(dpi=220, alpha=False)
+                    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                    img = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR) if pix.n == 3 else arr
+            finally:
+                doc.close()
+        except Exception as exc:
+            return {"ok": False, "error": f"Gagal membaca PDF QR: {exc}"}
+    else:
+        arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+
+    if img is None or img.size == 0:
+        return {"ok": False, "error": "Gambar QR tidak dapat dibaca (gunakan PNG/JPG/WebP)."}
+
+    detector = cv2.QRCodeDetector()
+
+    def _try_detect(candidate) -> str:
+        try:
+            text, _pts, _ = detector.detectAndDecode(candidate)
+            if text and str(text).strip():
+                return str(text).strip()
+        except Exception:
+            pass
+        try:
+            ok_multi, decoded_list, _pts, _ = detector.detectAndDecodeMulti(candidate)
+            if ok_multi and decoded_list:
+                for item in decoded_list:
+                    if item and str(item).strip():
+                        return str(item).strip()
+        except Exception:
+            pass
+        return ""
+
+    # Add generous white quiet zone in case the user cropped tightly to the QR border
+    padded = cv2.copyMakeBorder(img, 48, 48, 48, 48, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    gray = cv2.cvtColor(padded, cv2.COLOR_BGR2GRAY) if padded.ndim == 3 else padded
+
+    candidates = [padded, img, gray]
+    # Upscale small QR crops
+    h, w = gray.shape[:2]
+    if max(h, w) < 700:
+        candidates.append(cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_NEAREST))
+    elif max(h, w) > 2200:
+        scale = 1400.0 / float(max(h, w))
+        candidates.append(cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+
+    # Otsu binary & inverted (dark mode QR screenshots)
+    try:
+        _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        candidates.append(otsu)
+        candidates.append(cv2.bitwise_not(otsu))
+    except Exception:
+        pass
+    candidates.append(cv2.bitwise_not(gray))
+
+    for cand in candidates:
+        found = _try_detect(cand)
+        if found:
+            return {
+                "ok": True,
+                "text": found,
+                "is_otpauth": found.lower().startswith("otpauth://"),
+            }
+
+    return {
+        "ok": False,
+        "error": "QR Code tidak terdeteksi di gambar. Pastikan gambar QR jelas atau paste teks otpauth:// / secret Base32.",
+    }
+
+
+@app.post("/decode-qr")
+async def decode_qr_endpoint(file: UploadFile = File(...)):
+    """Decode an uploaded QR code image strictly in RAM (used for local TOTP secret import)."""
+    raw = await file.read()
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Ukuran file QR terlalu besar (maks 10 MB).")
+    return await asyncio.to_thread(_decode_qr_bytes, raw, file.filename or "")
+

@@ -17,6 +17,21 @@
   if (window.__verdokApiHookInstalled) return;
   window.__verdokApiHookInstalled = true;
 
+  // Capture OIDC callback fragment/query at document_start BEFORE keycloak-js strips
+  // #state=...&session_state=...&code=... via history.replaceState during Angular boot.
+  try {
+    const _locHashAndSearch = `${window.location?.search || ""}${window.location?.hash || ""}`;
+    if (/(?:^|[#&?])(?:code|session_state|access_token)=/i.test(_locHashAndSearch)) {
+      window.sessionStorage?.setItem("__verdokOidcCallbackAt", String(Date.now()));
+    }
+    const _errMatch = _locHashAndSearch.match(/(?:^|[#&?])error=([^&#]+)/i);
+    if (_errMatch && _errMatch[1]) {
+      window.sessionStorage?.setItem("__verdokOidcError", decodeURIComponent(_errMatch[1]));
+    }
+  } catch {
+    // ignore storage errors
+  }
+
   const FILTER_URL_RE = /\/api\/verifikasi\/verifikator\/filter(?:[/?#]|$)/i;
   const TAKE_DETAIL_URL_RE = /\/api\/verifikasi\/take-detail\/([^/?#]+)(?:[/?#]|$)/i;
   const DETAIL_PAGE_RE = /\/portal\/verification\/verifikator\/[^/?#]+\/detail(?:[/?#]|$)/i;
@@ -326,6 +341,27 @@
     }
   }
 
+  let sawRecentAuthIssue = false;
+  function reportApiAuthStatus(status, url, message = "") {
+    const st = Number(status) || 0;
+    const msg = String(message || "").trim();
+    if (st === 200) {
+      if (sawRecentAuthIssue) {
+        sawRecentAuthIssue = false;
+        emitToContent("VERDOK_API_AUTH_OK", { url: String(url || "") });
+      }
+      return;
+    }
+    if (st === 401 || st === 403 || st === 502 || (st === 0 && /failed\s+to\s+fetch|network/i.test(msg))) {
+      sawRecentAuthIssue = true;
+      emitToContent("VERDOK_API_AUTH_ISSUE", {
+        status: st,
+        url: String(url || ""),
+        message: msg,
+      });
+    }
+  }
+
   async function tryLockOne(item, authHeader, signal, apiBaseOverride = "") {
     if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia", item };
     const id = getItemId(item);
@@ -342,6 +378,7 @@
     });
     const text = await resp.text();
     if (resp.ok) {
+      reportApiAuthStatus(200, url);
       return { ok: true, status: resp.status, text, item };
     }
     let msg = "";
@@ -351,6 +388,7 @@
     } catch {
       msg = text.slice(0, 160);
     }
+    reportApiAuthStatus(resp.status, url, msg);
     return { ok: false, status: resp.status, message: msg || `HTTP ${resp.status}`, item };
   }
 
@@ -379,8 +417,10 @@
       } catch {
         msg = text.slice(0, 160);
       }
+      reportApiAuthStatus(resp.status, req.url, msg);
       return { ok: false, status: resp.status, message: msg || `HTTP ${resp.status}` };
     }
+    reportApiAuthStatus(200, req.url);
     const parsed = parseJsonSafe(text);
     const list = extractListArray(parsed);
     if (!list) {
@@ -924,7 +964,11 @@
     if (tdMatch) {
       const tdId = String(tdMatch[1] || "").trim();
       this.addEventListener("loadend", () => {
-        if (this.status === 200 || !tdId) return;
+        if (this.status === 200) {
+          reportApiAuthStatus(200, url);
+          return;
+        }
+        if (!tdId) return;
         try {
           const raw =
             this.responseType === "json"
@@ -933,6 +977,7 @@
           let msg = "";
           const parsed = parseJsonSafe(raw);
           msg = String(parsed?.message || parsed?.error || raw).trim();
+          reportApiAuthStatus(this.status, url, msg || (this.status === 0 ? "network error" : ""));
           const lockedBy = extractLockerName(msg);
           if (lockedBy) {
             const known = itemById[tdId] || {};
@@ -988,7 +1033,22 @@
       }
 
       this.addEventListener("loadend", () => {
-        if (this.status !== 200) return;
+        if (this.status !== 200) {
+          let errMsg = "";
+          try {
+            const rawErr =
+              this.responseType === "json"
+                ? JSON.stringify(this.response || {})
+                : String(this.responseText || "");
+            const parsedErr = parseJsonSafe(rawErr);
+            errMsg = String(parsedErr?.message || parsedErr?.error || rawErr).slice(0, 180);
+          } catch {
+            // ignore
+          }
+          reportApiAuthStatus(this.status, url, errMsg || (this.status === 0 ? "network error" : ""));
+          return;
+        }
+        reportApiAuthStatus(200, url);
         let list = null;
         try {
           const raw =
@@ -1117,6 +1177,9 @@
           .then((resp) => {
             if (!resp || typeof resp.clone !== "function") return;
             const cloned = resp.clone();
+            if (resp.ok) {
+              reportApiAuthStatus(200, url);
+            }
             if (isFilter && resp.ok) {
               cloned.text().then((txt) => {
                 const parsed = parseJsonSafe(txt);
@@ -1136,11 +1199,20 @@
                   void runDirectLockBatch(list);
                 }
               }).catch(() => {});
+            } else if (isFilter && !resp.ok) {
+              cloned.text().then((txt) => {
+                const parsed = parseJsonSafe(txt);
+                const msg = String(parsed?.message || parsed?.error || txt).trim().slice(0, 180);
+                reportApiAuthStatus(resp.status, url, msg);
+              }).catch(() => {
+                reportApiAuthStatus(resp.status, url, `HTTP ${resp.status}`);
+              });
             } else if (tdMatch && !resp.ok) {
               const tdId = String(tdMatch[1] || "").trim();
               cloned.text().then((txt) => {
                 const parsed = parseJsonSafe(txt);
                 const msg = String(parsed?.message || parsed?.error || txt).trim();
+                reportApiAuthStatus(resp.status, url, msg);
                 const lockedBy = extractLockerName(msg);
                 if (lockedBy && tdId) {
                   const known = itemById[tdId] || {};
@@ -1156,7 +1228,9 @@
               }).catch(() => {});
             }
           })
-          .catch(() => {});
+          .catch((err) => {
+            reportApiAuthStatus(0, url, String(err?.message || err || "Failed to fetch"));
+          });
       }
       return promise;
     };

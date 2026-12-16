@@ -55,6 +55,7 @@
     excludeNiks: [],
     excludeRegs: [],
     pickOrder: "random",
+    genderFilter: "auto", // "auto" | "all" | "1" | "2"
     rapidBurst: false,
     allowAutoRefresh: true,
     pollDelayMs: 120,
@@ -66,6 +67,9 @@
   let lastFilterReq = null; // { url, bodyText, contentType, capturedAt }
   let lastFilterResponseTemplate = ""; // compact JSON wrapper template with empty list []
   let itemById = Object.create(null); // id -> { id, nik, noRegister, nama }
+  let recentLockedIds = Object.create(null); // id -> { at, until }
+  let emptyGenderUntil = Object.create(null); // "" | "1" | "2" -> until
+  let preLockGenderCursor = 0;
   let activeBatchId = 0;
   let batchRunning = false;
   let activePreLockRunId = 0;
@@ -78,6 +82,9 @@
   const DEFAULT_MAX_API_LOOP_SWEEPS = 25;
   const DEFAULT_PRELOCK_MAX_SWEEPS = 10;
   const MAX_CONSECUTIVE_EMPTY_SWEEPS = 3;
+  const LOCKED_ID_COOLDOWN_MS = 4500;
+  const EMPTY_GENDER_COOLDOWN_MS = 15000;
+  const GENDER_ROTATION_ORDER = ["", "1", "2"];
 
   function sleepMs(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -203,6 +210,126 @@
     return /^(?:1|UMUM)$/i.test(String(jfRaw || "").trim());
   }
 
+  function normalizeGenderFilter(val) {
+    const s = String(val ?? "").trim().toLowerCase();
+    if (s === "1" || s === "l" || s === "laki" || s === "laki-laki" || s === "male") return "1";
+    if (s === "2" || s === "p" || s === "perempuan" || s === "female") return "2";
+    if (s === "all" || s === "semua" || s === "off" || s === "none") return "all";
+    return "auto";
+  }
+
+  function getReqGenderValue(req) {
+    if (!req || typeof req.bodyText !== "string") return "";
+    const parsed = parseJsonSafe(req.bodyText);
+    if (!parsed || typeof parsed !== "object") return "";
+    const raw = String(parsed.byJenisKelamin ?? "").trim();
+    return raw === "1" || raw === "2" ? raw : "";
+  }
+
+  function buildFilterReqForGender(baseReq, genderValue) {
+    if (!baseReq || typeof baseReq.bodyText !== "string") return baseReq;
+    const parsed = parseJsonSafe(baseReq.bodyText);
+    if (!parsed || typeof parsed !== "object") return baseReq;
+    const next = { ...parsed };
+    if (genderValue === "1" || genderValue === "2") {
+      next.byJenisKelamin = genderValue;
+    } else {
+      delete next.byJenisKelamin;
+    }
+    return {
+      ...baseReq,
+      bodyText: JSON.stringify(next),
+    };
+  }
+
+  function getItemNikGender(item) {
+    const nik = getItemNik(item);
+    if (!/^\d{16}$/.test(nik)) return "";
+    const day = Number(nik.slice(6, 8));
+    if (day >= 1 && day <= 31) return "1";
+    if (day >= 41 && day <= 71) return "2";
+    return "";
+  }
+
+  function markGenderEmpty(genderVal) {
+    if (genderVal !== "1" && genderVal !== "2") return;
+    emptyGenderUntil[genderVal] = Date.now() + EMPTY_GENDER_COOLDOWN_MS;
+  }
+
+  function clearGenderEmpty(genderVal) {
+    if (genderVal === "1" || genderVal === "2") {
+      delete emptyGenderUntil[genderVal];
+    }
+  }
+
+  function buildAutoGenderCycle(baseGender) {
+    if (baseGender === "1") return ["1", "2", ""];
+    if (baseGender === "2") return ["2", "", "1"];
+    return GENDER_ROTATION_ORDER;
+  }
+
+  function pickSweepGender(genderFilter, stepIndex, baseGender) {
+    if (genderFilter === "1") return { gender: "1", advance: 1 };
+    if (genderFilter === "2") return { gender: "2", advance: 1 };
+    if (genderFilter === "all") return { gender: undefined, advance: 1 };
+    const cycle = buildAutoGenderCycle(baseGender);
+    const now = Date.now();
+    const len = cycle.length;
+    const startIdx = ((Number(stepIndex) || 0) % len + len) % len;
+    for (let offset = 0; offset < len; offset += 1) {
+      const candidate = cycle[(startIdx + offset) % len];
+      if (!emptyGenderUntil[candidate] || emptyGenderUntil[candidate] <= now) {
+        return { gender: candidate, advance: offset + 1 };
+      }
+    }
+    return { gender: cycle[startIdx], advance: 1 };
+  }
+
+  function markRecentlyLocked(id) {
+    const key = String(id || "").trim();
+    if (!key) return;
+    const now = Date.now();
+    recentLockedIds[key] = { at: now, until: now + LOCKED_ID_COOLDOWN_MS };
+    const keys = Object.keys(recentLockedIds);
+    if (keys.length > 200) {
+      for (const k of keys) {
+        if (!recentLockedIds[k] || recentLockedIds[k].until <= now) {
+          delete recentLockedIds[k];
+        }
+      }
+    }
+  }
+
+  function isLockErrorResponse(status, message) {
+    const st = Number(status) || 0;
+    if (st === 401 || st === 403 || st === 429 || st >= 500 || st === 0) return false;
+    if (st === 409) return true;
+    const msg = String(message || "");
+    if (extractLockerName(msg)) return true;
+    return /sedang\s+diverifikasi|dikunci|verifikator\s+lain|already\s+locked/i.test(msg);
+  }
+
+  function partitionByRecentLock(items) {
+    const fresh = [];
+    const coolingEntries = [];
+    const now = Date.now();
+    for (const item of items) {
+      const id = getItemId(item);
+      const entry = id ? recentLockedIds[id] : null;
+      if (entry && entry.until > now) {
+        coolingEntries.push({ item, at: entry.at });
+      } else {
+        if (entry && id) delete recentLockedIds[id];
+        fresh.push(item);
+      }
+    }
+    coolingEntries.sort((a, b) => a.at - b.at);
+    return {
+      fresh,
+      cooling: coolingEntries.map((e) => e.item),
+    };
+  }
+
   function getItemId(item) {
     if (!item || typeof item !== "object") return "";
     return String(item.id || item.pendaftaranId || item.verifikasiId || "").trim();
@@ -303,6 +430,11 @@
     // Skip cards that backend already reports as locked by another verifier
     if (getItemLockedBy(item)) return false;
 
+    if (cfg.genderFilter === "1" || cfg.genderFilter === "2") {
+      const nikGender = getItemNikGender(item);
+      if (nikGender && nikGender !== cfg.genderFilter) return false;
+    }
+
     const formasi = getItemJabatanText(item);
     if (cfg.mode === "s1") {
       if (NON_S1_JABATAN_RE.test(formasi)) return false;
@@ -392,12 +524,13 @@
     return { ok: false, status: resp.status, message: msg || `HTTP ${resp.status}`, item };
   }
 
-  async function fetchNextFilterList(authHeader, filterReqOverride = null) {
+  async function fetchNextFilterList(authHeader, filterReqOverride = null, genderOverride = undefined) {
     if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia" };
-    const req = filterReqOverride || lastFilterReq;
-    if (!req || !req.url || !req.bodyText) {
+    const baseReq = filterReqOverride || lastFilterReq;
+    if (!baseReq || !baseReq.url || !baseReq.bodyText) {
       return { ok: false, status: 0, message: "Belum ada request filter UMUM yang terekam." };
     }
+    const req = genderOverride !== undefined ? buildFilterReqForGender(baseReq, genderOverride) : baseReq;
     const resp = await origFetch(req.url, {
       method: "POST",
       headers: {
@@ -543,6 +676,9 @@
     const mode = req.mode === "s1" ? "s1" : "slta";
     const targetJabatan = req.targetJabatan || "ALL_S1";
     const pickOrder = req.pickOrder || "random";
+    const genderFilter = normalizeGenderFilter(req.genderFilter ?? config.genderFilter);
+    const baseGender = getReqGenderValue(filterReq);
+    const startGenderCursor = genderFilter === "auto" ? preLockGenderCursor++ % GENDER_ROTATION_ORDER.length : 0;
     const maxSweeps =
       Number.isFinite(Number(req.maxSweeps)) && Number(req.maxSweeps) >= 1
         ? Math.min(25, Math.floor(Number(req.maxSweeps)))
@@ -558,6 +694,7 @@
       mode,
       targetJabatan,
       pickOrder,
+      genderFilter,
       excludeNikSet,
       excludeRegSet,
     };
@@ -565,15 +702,21 @@
     let lastError = "Semua kartu di halaman ini terkunci";
     let emptySweeps = 0;
 
+    let preLockStep = startGenderCursor;
     for (let sweep = 1; sweep <= maxSweeps; sweep += 1) {
       if (runId !== activePreLockRunId) {
         reply({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
         return;
       }
 
+      const picked = pickSweepGender(genderFilter, preLockStep, baseGender);
+      preLockStep += picked.advance;
+      const targetGender = picked.gender;
+      const activeGender = targetGender !== undefined ? targetGender : baseGender;
+
       let listRes;
       try {
-        listRes = await fetchNextFilterList(authHeader, filterReq);
+        listRes = await fetchNextFilterList(authHeader, filterReq, targetGender);
       } catch (err) {
         if (runId !== activePreLockRunId) return;
         reply({ ok: false, error: String(err?.message || err || "Gagal mengambil daftar filter SSCASN") });
@@ -598,6 +741,11 @@
         return;
       }
 
+      if (genderFilter === "auto" && (targetGender === "1" || targetGender === "2")) {
+        if (listRes.data.length === 0) markGenderEmpty(targetGender);
+        else clearGenderEmpty(targetGender);
+      }
+
       const eligible = listRes.data.filter((item) => isEligibleItem(item, cfgSnapshot));
       const ordered = orderItems(eligible, pickOrder);
 
@@ -613,12 +761,14 @@
         }
       } else {
         emptySweeps = 0;
-        for (let i = 0; i < ordered.length; i += 1) {
+        const { fresh, cooling } = partitionByRecentLock(ordered);
+        const candidates = fresh.length > 0 ? fresh : sweep >= maxSweeps ? cooling : [];
+        for (let i = 0; i < candidates.length; i += 1) {
           if (runId !== activePreLockRunId) {
             reply({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
             return;
           }
-          const item = ordered[i];
+          const item = candidates[i];
           const id = getItemId(item);
           const nik = getItemNik(item);
           const noRegister = getItemNoRegister(item);
@@ -642,10 +792,14 @@
                 filterReq,
                 apiBase,
                 sweep,
+                genderSlice: activeGender,
               });
               return;
             }
             lastError = res.message || lastError;
+            if (isLockErrorResponse(res.status, res.message)) {
+              markRecentlyLocked(id);
+            }
             if (res.status === 401 || res.status === 403 || res.status === 429) {
               reply({
                 ok: false,
@@ -691,6 +845,7 @@
       mode: config.mode === "s1" ? "s1" : "slta",
       targetJabatan: config.targetJabatan || "ALL_S1",
       pickOrder: config.pickOrder || "random",
+      genderFilter: normalizeGenderFilter(config.genderFilter),
       rapidBurst: false,
       allowAutoRefresh: config.allowAutoRefresh !== false,
       pollDelayMs:
@@ -709,6 +864,9 @@
     batchRunning = true;
     wonLockCache = null;
 
+    const baseGender = getReqGenderValue(lastFilterReq);
+    let activeGender = hasInitialList ? baseGender : "";
+    let nextGenderStep = hasInitialList ? 1 : 0;
     let currentList = hasInitialList ? initialList : null;
     let isDirectLoopSweep = !hasInitialList;
     let lastErrorText = "Semua kartu di halaman ini terkunci";
@@ -724,6 +882,7 @@
       allNiks: hasInitialList ? initialList.map(getItemNik).filter(Boolean) : [],
       sweep: 1,
       maxSweeps: cfgSnapshot.maxSweeps,
+      genderSlice: activeGender,
     });
 
     for (let sweep = 1; sweep <= cfgSnapshot.maxSweeps; sweep += 1) {
@@ -731,9 +890,14 @@
         return;
       }
 
+      let usedInitialListOnThisSweep = false;
       if (!currentList) {
+        const picked = pickSweepGender(cfgSnapshot.genderFilter, nextGenderStep, baseGender);
+        nextGenderStep += picked.advance;
+        const targetGender = picked.gender;
+        activeGender = targetGender !== undefined ? targetGender : baseGender;
         try {
-          const nextRes = await fetchNextFilterList(authHeader);
+          const nextRes = await fetchNextFilterList(authHeader, null, targetGender);
           if (batchId !== activeBatchId || !config.enabled || !isListUrl()) {
             return;
           }
@@ -746,11 +910,17 @@
           }
           currentList = nextRes.data;
           isDirectLoopSweep = true;
+          if (cfgSnapshot.genderFilter === "auto" && (targetGender === "1" || targetGender === "2")) {
+            if (currentList.length === 0) markGenderEmpty(targetGender);
+            else clearGenderEmpty(targetGender);
+          }
         } catch (err) {
           if (batchId !== activeBatchId) return;
           lastErrorText = String(err?.message || err || "Gagal mengambil daftar filter SSCASN");
           break;
         }
+      } else {
+        usedInitialListOnThisSweep = true;
       }
 
       rememberFilterItems(currentList);
@@ -763,23 +933,34 @@
       const ordered = orderItems(eligible, cfgSnapshot.pickOrder);
       lastOrderedCount = ordered.length;
 
+      const canContinueAfterSweep =
+        !abortAutoRefresh && cfgSnapshot.allowAutoRefresh && Boolean(lastFilterReq) && sweep < cfgSnapshot.maxSweeps;
+
       if (ordered.length === 0) {
-        emptySweeps += 1;
-        if (emptySweeps >= MAX_CONSECUTIVE_EMPTY_SWEEPS) {
-          const sampleJab = currentList.length > 0 ? getItemJabatanText(currentList[0]).slice(0, 60) : "";
-          lastErrorText =
-            currentList.length === 0
-              ? "Daftar pelamar kosong"
-              : sampleJab
-                ? `0 pelamar cocok di halaman ini (contoh: ${sampleJab})`
-                : "Tidak ada pelamar yang cocok di halaman ini";
-          break;
+        const mismatchedInitialGender =
+          usedInitialListOnThisSweep &&
+          (cfgSnapshot.genderFilter === "1" || cfgSnapshot.genderFilter === "2") &&
+          baseGender !== cfgSnapshot.genderFilter;
+        if (!mismatchedInitialGender) {
+          emptySweeps += 1;
+          if (emptySweeps >= MAX_CONSECUTIVE_EMPTY_SWEEPS) {
+            const sampleJab = currentList.length > 0 ? getItemJabatanText(currentList[0]).slice(0, 60) : "";
+            lastErrorText =
+              currentList.length === 0
+                ? "Daftar pelamar kosong"
+                : sampleJab
+                  ? `0 pelamar cocok di halaman ini (contoh: ${sampleJab})`
+                  : "Tidak ada pelamar yang cocok di halaman ini";
+            break;
+          }
         }
       } else {
         emptySweeps = 0;
+        const { fresh, cooling } = partitionByRecentLock(ordered);
+        const candidates = fresh.length > 0 ? fresh : canContinueAfterSweep ? [] : cooling;
         // Sequential 0ms-overhead lock attempts (never double-locks 2 applicants at once!).
-        for (let i = 0; i < ordered.length; i += 1) {
-          const item = ordered[i];
+        for (let i = 0; i < candidates.length; i += 1) {
+          const item = candidates[i];
           if (batchId !== activeBatchId || !config.enabled || !isListUrl()) {
             return;
           }
@@ -824,11 +1005,15 @@
                 total: ordered.length,
                 sweep,
                 viaDirectLoop: Boolean(isDirectLoopSweep),
+                genderSlice: activeGender,
               });
               return;
             }
             lastErrorText = res.message || lastErrorText;
             lastFailedNik = nik || lastFailedNik;
+            if (isLockErrorResponse(res.status, res.message)) {
+              markRecentlyLocked(id);
+            }
             const lockedBy = extractLockerName(res.message);
             if (lockedBy) {
               emitToContent("VERDOK_API_CARD_LOCKED", {
@@ -856,12 +1041,14 @@
         break;
       }
 
+      const nextPreviewGender = pickSweepGender(cfgSnapshot.genderFilter, nextGenderStep, baseGender).gender;
       emitToContent("VERDOK_API_SWEEP_RETRY", {
         sweep: sweep + 1,
         maxSweeps: cfgSnapshot.maxSweeps,
         errorText: lastErrorText,
         failedNik: lastFailedNik,
         total: ordered.length,
+        genderSlice: nextPreviewGender !== undefined ? nextPreviewGender : baseGender,
       });
 
       if (cfgSnapshot.pollDelayMs > 0) {
@@ -980,6 +1167,7 @@
           reportApiAuthStatus(this.status, url, msg || (this.status === 0 ? "network error" : ""));
           const lockedBy = extractLockerName(msg);
           if (lockedBy) {
+            markRecentlyLocked(tdId);
             const known = itemById[tdId] || {};
             emitToContent("VERDOK_API_CARD_LOCKED", {
               id: tdId,
@@ -1215,6 +1403,7 @@
                 reportApiAuthStatus(resp.status, url, msg);
                 const lockedBy = extractLockerName(msg);
                 if (lockedBy && tdId) {
+                  markRecentlyLocked(tdId);
                   const known = itemById[tdId] || {};
                   emitToContent("VERDOK_API_CARD_LOCKED", {
                     id: tdId,
@@ -1285,6 +1474,7 @@
         excludeNiks: Array.isArray(next.excludeNiks) ? next.excludeNiks.slice() : [],
         excludeRegs: Array.isArray(next.excludeRegs) ? next.excludeRegs.slice() : [],
         pickOrder: next.pickOrder || "random",
+        genderFilter: normalizeGenderFilter(next.genderFilter),
         rapidBurst: false,
         allowAutoRefresh: next.allowAutoRefresh !== false,
         pollDelayMs:

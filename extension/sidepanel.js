@@ -3794,10 +3794,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let autoRapidBurstEnabled = false;
   let autoApiDirectEnabled = false;
   let autoPickOrder = "top"; // "top" | "random" | "bottom"
+  let autoGenderFilter = "auto"; // "auto" | "all" | "1" | "2"
   function normalizeAutoPickOrder(val) {
     const raw = String(val || "").toLowerCase().trim();
     if (raw === "bottom" || raw === "top" || raw === "random") return raw;
     return "top";
+  }
+  function normalizeAutoGenderFilter(val) {
+    const raw = String(val ?? "").toLowerCase().trim();
+    if (raw === "1" || raw === "l" || raw === "laki" || raw === "laki-laki" || raw === "male") return "1";
+    if (raw === "2" || raw === "p" || raw === "perempuan" || raw === "female") return "2";
+    if (raw === "all" || raw === "semua" || raw === "off" || raw === "none") return "all";
+    return "auto";
   }
   const CLOSED_APPLICANT_TTL_MS = 24 * 60 * 60 * 1000;
   const CLOSED_APPLICANT_MAX_ITEMS = 500;
@@ -5164,6 +5172,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       previousNiks: Array.isArray(previousNiks) ? previousNiks : [],
       emptyState: Boolean(emptyState),
       pickOrder: autoPickOrder,
+      genderFilter: autoGenderFilter,
       rapidBurst: Boolean(autoRapidBurstEnabled),
       apiDirect: Boolean(autoApiDirectEnabled),
     };
@@ -5184,6 +5193,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       persistentExcludeNiks: getPersistentExcludeNiks(forTabId),
       allowAutoRefresh: canAutoRefresh,
       pickOrder: autoPickOrder,
+      genderFilter: autoGenderFilter,
       rapidBurst: Boolean(autoRapidBurstEnabled),
       apiDirect: Boolean(autoApiDirectEnabled),
       sharedFilterReq: sltaCap?.filterReq || null,
@@ -5332,6 +5342,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
             pickOrder: autoPickOrder,
+            genderFilter: autoGenderFilter,
             rapidBurst: Boolean(autoRapidBurstEnabled),
             apiDirect: Boolean(autoApiDirectEnabled),
           }
@@ -5340,6 +5351,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
             pickOrder: autoPickOrder,
+            genderFilter: autoGenderFilter,
             rapidBurst: Boolean(autoRapidBurstEnabled),
             apiDirect: Boolean(autoApiDirectEnabled),
           }
@@ -6081,6 +6093,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             apiBase: cap.apiBase,
             mode: "slta",
             pickOrder: autoPickOrder,
+            genderFilter: autoGenderFilter,
             excludeNiks,
             excludeRegs,
             maxSweeps: 10,
@@ -6878,6 +6891,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           excludeRegs,
           previousNiks: prevNiksForGuard,
           pickOrder: autoPickOrder,
+          genderFilter: autoGenderFilter,
           rapidBurst: Boolean(autoRapidBurstEnabled),
           apiDirect: Boolean(autoApiDirectEnabled),
           autoClaim:
@@ -7894,6 +7908,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoRapidBurst",
       "autoApiDirect",
       "autoPickOrder",
+      "autoGenderFilter",
       "verdokCapturedSltaFilter",
       "autoStartUrl",
     ],
@@ -7962,6 +7977,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoRapidBurstEnabled = Boolean(res?.autoRapidBurst);
       autoApiDirectEnabled = Boolean(res?.autoApiDirect);
       autoPickOrder = normalizeAutoPickOrder(res?.autoPickOrder);
+      autoGenderFilter = normalizeAutoGenderFilter(res?.autoGenderFilter);
       if (res?.verdokCapturedSltaFilter?.filterReq?.url && res?.verdokCapturedSltaFilter?.filterReq?.bodyText) {
         capturedSltaFilter = res.verdokCapturedSltaFilter;
       }
@@ -7977,6 +7993,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkAutoRapidBurst")) $("chkAutoRapidBurst").checked = autoRapidBurstEnabled;
       if ($("chkAutoApiDirect")) $("chkAutoApiDirect").checked = autoApiDirectEnabled;
       if ($("inAutoPickOrder")) $("inAutoPickOrder").value = autoPickOrder;
+      if ($("inAutoGenderFilter")) $("inAutoGenderFilter").value = autoGenderFilter;
       if (typeof res?.autoStartUrl === "string") {
         autoStartUrl = res.autoStartUrl;
         if ($("inAutoStartUrl") && !autoStartUrlInputDirty) {
@@ -8119,6 +8136,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoPickOrder = normalizeAutoPickOrder($("inAutoPickOrder").value);
       $("inAutoPickOrder").value = autoPickOrder;
       chrome.storage?.local?.set?.({ autoPickOrder });
+    });
+  }
+  if ($("inAutoGenderFilter")) {
+    $("inAutoGenderFilter").addEventListener("change", () => {
+      autoGenderFilter = normalizeAutoGenderFilter($("inAutoGenderFilter").value);
+      $("inAutoGenderFilter").value = autoGenderFilter;
+      chrome.storage?.local?.set?.({ autoGenderFilter });
     });
   }
   if ($("inAutoSltaStandbyCount")) {

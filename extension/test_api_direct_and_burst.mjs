@@ -134,6 +134,8 @@ test("manifest.json registers api_hook.js in MAIN world at document_start and si
   assert.match(sidepanelHtml, /id="chkAutoApiDirect"/);
   assert.match(sidepanelHtml, /id="chkAutoRapidBurst"/);
   assert.match(sidepanelHtml, /id="inAutoPickOrder"/);
+  assert.match(sidepanelHtml, /id="inAutoGenderFilter"/);
+  assert.match(sidepanelHtml, /value="auto"[^>]*selected/);
   assert.doesNotMatch(sidepanelHtml, /id="chkAutoApiDirect"[^>]*\bchecked\b/);
   assert.doesNotMatch(sidepanelHtml, /id="chkAutoRapidBurst"[^>]*\bchecked\b/);
 });
@@ -496,4 +498,327 @@ test("api_hook.js installs pre-lock payload on new tab, replays wrapped single-i
   const lastPong = h.postedMessages.filter((m) => m.type === "VERDOK_API_PONG").at(-1);
   assert.equal(pong2.length, 1);
   assert.equal(lastPong?.hasWonLock, false, "Consumed handoffId must never re-arm");
+});
+
+test("api_hook.js auto-rotates byJenisKelamin ('' -> '1' -> '2') when all cards in sweep 1 are locked", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-f1", noRegister: "6002" }, persyaratanDokumen: [] });
+  const seenFilterBodies = [];
+
+  const h = createApiHookHarness({
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        const parsed = JSON.parse(init.body);
+        seenFilterBodies.push(parsed);
+        if (parsed.byJenisKelamin === "1") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                { id: "id-m1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6001", pendaftarId: { nik: "1807111808060002", nama: "MALE" } },
+              ]),
+          };
+        }
+        if (parsed.byJenisKelamin === "2") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                { id: "id-f1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6002", pendaftarId: { nik: "7171084202070007", nama: "FEMALE" } },
+              ]),
+          };
+        }
+      }
+      if (url.includes("/take-detail/id-f1")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, NOVITA RUMAPEA" }),
+      };
+    },
+  });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "auto", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 5 },
+  });
+
+  h.simulateFilterResponse(
+    { byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "id-base", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6000", pendaftarId: { nik: "3216026110010006", nama: "BASE" } }]
+  );
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(seenFilterBodies.length, 2, "Must rotate to Laki-laki ('1') then Perempuan ('2')");
+  assert.equal(seenFilterBodies[0].byJenisKelamin, "1");
+  assert.equal(seenFilterBodies[1].byJenisKelamin, "2");
+  assert.equal(seenFilterBodies[0].byJenisFormasiId, "1");
+  assert.equal(seenFilterBodies[1].byJenisFormasiId, "1");
+
+  const winMsg = h.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON");
+  assert.ok(winMsg, "Must win lock on rotated Perempuan slice");
+  assert.equal(winMsg.id, "id-f1");
+  assert.equal(winMsg.genderSlice, "2");
+});
+
+test("api_hook.js skips empty gender slice during auto-rotation and wins on the next gender", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-f2", noRegister: "6102" }, persyaratanDokumen: [] });
+  const seenGenders = [];
+
+  const h = createApiHookHarness({
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        const parsed = JSON.parse(init.body);
+        seenGenders.push(parsed.byJenisKelamin || "");
+        if (parsed.byJenisKelamin === "1") {
+          return { ok: true, status: 200, text: async () => "[]" };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-f2", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6102", pendaftarId: { nik: "7371135005050001", nama: "ATIKA" } },
+            ]),
+        };
+      }
+      if (url.includes("/take-detail/id-f2")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, WIDIARTO" }),
+      };
+    },
+  });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "auto", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 5 },
+  });
+
+  h.simulateFilterResponse(
+    { byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "id-b1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6101", pendaftarId: { nik: "6472046410990001", nama: "HELMINA" } }]
+  );
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(seenGenders, ["1", "2"]);
+  const winMsg = h.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON");
+  assert.equal(winMsg?.id, "id-f2");
+  assert.equal(winMsg?.genderSlice, "2");
+});
+
+test("api_hook.js respects explicit genderFilter ('1' filters initialList by NIK & forces payload; 'all' keeps payload untouched)", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-m-win", noRegister: "6202" }, persyaratanDokumen: [] });
+  const attemptedTakeDetails = [];
+  const filterPayloads = [];
+
+  const h = createApiHookHarness({
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        filterPayloads.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-m-win", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6202", pendaftarId: { nik: "1807111808060002", nama: "MALE WIN" } },
+            ]),
+        };
+      }
+      attemptedTakeDetails.push(url);
+      if (url.includes("/take-detail/id-m-win")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, RAHMAT" }),
+      };
+    },
+  });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "1", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 3 },
+  });
+
+  // initialList has ONLY a female applicant (NIK day 42 > 40) -> must skip her and fetch byJenisKelamin="1" on sweep 2
+  h.simulateFilterResponse(
+    { byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "id-female-skip", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6201", pendaftarId: { nik: "7171084202070007", nama: "NAYLA" } }]
+  );
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(attemptedTakeDetails.some((u) => u.includes("id-female-skip")), false, "Must skip female NIK when genderFilter='1'");
+  assert.equal(filterPayloads.length, 1);
+  assert.equal(filterPayloads[0].byJenisKelamin, "1");
+  assert.equal(h.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON")?.id, "id-m-win");
+
+  // Also test genderFilter='all' leaves byJenisKelamin untouched (omitted)
+  const allPayloads = [];
+  const hAll = createApiHookHarness({
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        allPayloads.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-any", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6209", pendaftarId: { nik: "1807111808060002", nama: "ANY" } },
+            ]),
+        };
+      }
+      if (url.includes("/take-detail/id-any")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, RAHMAT" }),
+      };
+    },
+  });
+  hAll.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "all", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 3 },
+  });
+  hAll.simulateFilterResponse(
+    { byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "id-lock-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "6208", pendaftarId: { nik: "7171084202070007", nama: "LOCKED" } }]
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(allPayloads.length, 1);
+  assert.equal("byJenisKelamin" in allPayloads[0], false, "genderFilter='all' must not inject byJenisKelamin");
+});
+
+test("api_hook.js skips recently locked card IDs on subsequent sweeps so fresh cards are tried first without wasted HTTP calls", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-fresh", noRegister: "7003" }, persyaratanDokumen: [] });
+  const takeDetailCalls = [];
+
+  const h = createApiHookHarness({
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        // Sweep 2 returns the SAME 2 locked cards plus 1 fresh card at the end
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-lock-a", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "7001", pendaftarId: { nik: "1111111111111111", nama: "A" } },
+              { id: "id-lock-b", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "7002", pendaftarId: { nik: "2222222222222222", nama: "B" } },
+              { id: "id-fresh", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "7003", pendaftarId: { nik: "3333333333333333", nama: "FRESH" } },
+            ]),
+        };
+      }
+      takeDetailCalls.push(url);
+      if (url.includes("/take-detail/id-fresh")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, NOVITA" }),
+      };
+    },
+  });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "all", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 3 },
+  });
+
+  h.simulateFilterResponse(
+    { byJabatanId: "abc", byJenisFormasiId: "1" },
+    [
+      { id: "id-lock-a", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "7001", pendaftarId: { nik: "1111111111111111", nama: "A" } },
+      { id: "id-lock-b", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "7002", pendaftarId: { nik: "2222222222222222", nama: "B" } },
+    ]
+  );
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(takeDetailCalls.length, 3, "Must NOT re-try cooling locked cards on sweep 2 when a fresh card exists");
+  assert.match(takeDetailCalls[0], /\/take-detail\/id-lock-a$/);
+  assert.match(takeDetailCalls[1], /\/take-detail\/id-lock-b$/);
+  assert.match(takeDetailCalls[2], /\/take-detail\/id-fresh$/);
+  assert.equal(h.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON")?.id, "id-fresh");
+});
+
+test("api_hook.js VERDOK_API_PRELOCK_RUN rotates byJenisKelamin and skips recently locked cards across sweeps", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-pre-fresh", noRegister: "8002" }, persyaratanDokumen: [] });
+  const prelockFilterGenders = [];
+  const prelockTakeCalls = [];
+
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        const parsed = JSON.parse(init.body);
+        prelockFilterGenders.push(parsed.byJenisKelamin || "");
+        if (!parsed.byJenisKelamin) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                { id: "id-pre-locked", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "8001", pendaftarId: { nik: "1807111808060002", nama: "LOCKED" } },
+              ]),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-pre-locked", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "8001", pendaftarId: { nik: "1807111808060002", nama: "LOCKED" } },
+              { id: "id-pre-fresh", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "8002", pendaftarId: { nik: "1807111808060003", nama: "FRESH" } },
+            ]),
+        };
+      }
+      prelockTakeCalls.push(url);
+      if (url.includes("/take-detail/id-pre-fresh")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, IQBHAL" }),
+      };
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-rot-1",
+    filterReq: {
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+      bodyText: JSON.stringify({ byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
+      contentType: "application/json",
+    },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    genderFilter: "auto",
+    excludeNiks: [],
+    excludeRegs: [],
+    maxSweeps: 4,
+    pollDelayMs: 5,
+  });
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(prelockFilterGenders, ["", "1"], "Pre-lock must rotate from '' to '1' after sweep 1 fails");
+  assert.equal(prelockTakeCalls.length, 2, "Pre-lock must skip cooling id-pre-locked on sweep 2");
+  assert.match(prelockTakeCalls[1], /\/take-detail\/id-pre-fresh$/);
+  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-rot-1");
+  assert.equal(res?.ok, true);
+  assert.equal(res?.id, "id-pre-fresh");
+  assert.equal(res?.genderSlice, "1");
 });

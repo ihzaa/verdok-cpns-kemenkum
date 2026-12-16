@@ -111,6 +111,7 @@
     excludeNiks: [],
     excludeRegs: [],
     pickOrder: "random",
+    genderFilter: "auto",
     rapidBurst: true,
     allowAutoRefresh: true,
   };
@@ -7363,6 +7364,7 @@
             mode: msg.mode || "slta",
             targetJabatan: msg.targetJabatan || "ALL_S1",
             pickOrder: normalizePickOrder(msg.pickOrder),
+            genderFilter: normalizeGenderFilter(msg.genderFilter),
             excludeNiks: Array.isArray(msg.excludeNiks) ? msg.excludeNiks : [],
             excludeRegs: Array.isArray(msg.excludeRegs) ? msg.excludeRegs : [],
             maxSweeps: Number(msg.maxSweeps) || 10,
@@ -8172,6 +8174,21 @@
     return "top";
   }
 
+  function normalizeGenderFilter(val) {
+    const raw = String(val ?? "").toLowerCase().trim();
+    if (raw === "1" || raw === "l" || raw === "laki" || raw === "laki-laki" || raw === "male") return "1";
+    if (raw === "2" || raw === "p" || raw === "perempuan" || raw === "female") return "2";
+    if (raw === "all" || raw === "semua" || raw === "off" || raw === "none") return "all";
+    return "auto";
+  }
+
+  function formatGenderSliceTag(slice) {
+    const s = String(slice || "").trim();
+    if (s === "1") return " [JK: Laki-laki]";
+    if (s === "2") return " [JK: Perempuan]";
+    return "";
+  }
+
   function orderCardsByPickOrder(cards, pickOrder = "top") {
     if (!Array.isArray(cards) || cards.length <= 1) return Array.isArray(cards) ? cards.slice() : [];
     const mode = normalizePickOrder(pickOrder);
@@ -8308,6 +8325,7 @@
       excludeNiks: Array.isArray(cfg?.excludeNiks) ? cfg.excludeNiks.slice() : [],
       excludeRegs: Array.isArray(cfg?.excludeRegs) ? cfg.excludeRegs.slice() : [],
       pickOrder: normalizePickOrder(cfg?.pickOrder),
+      genderFilter: normalizeGenderFilter(cfg?.genderFilter),
       rapidBurst: false,
       allowAutoRefresh: cfg?.allowAutoRefresh !== false,
       sharedFilterReq: cfg?.sharedFilterReq || null,
@@ -8571,7 +8589,8 @@
         apiDirectBatchStartedAt = Date.now();
         const whoLocked = extractLockerNameFromText(ev.data.errorText);
         const reasonSummary = whoLocked ? `terakhir dikunci ${whoLocked}` : (ev.data.errorText || "mencari pelamar bebas");
-        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 2}/${ev.data.maxSweeps || 25} (refresh API di background) — ${reasonSummary}...`;
+        const genderTag = formatGenderSliceTag(ev.data.genderSlice);
+        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 2}/${ev.data.maxSweeps || 25}${genderTag} (refresh API di background) — ${reasonSummary}...`;
         return;
       }
       if (ev.data.type === "VERDOK_API_NEED_FILTER_CAPTURE") {
@@ -8587,9 +8606,10 @@
         apiHookPongAt = Date.now();
         apiDirectBatchInFlight = false;
         apiDirectBatchStartedAt = 0;
+        const wonGenderTag = formatGenderSliceTag(ev.data.genderSlice);
         apiDirectStatusText = ev.data.preLocked
           ? `⚡ [Pre-Lock 0ms] NIK ${ev.data.nik || ev.data.id || ""} — membuka detail...`
-          : `⚡ [API 0ms] Menang lock NIK ${ev.data.nik || ev.data.id || ""} (Sweep #${ev.data.sweep || 1}) — membuka detail...`;
+          : `⚡ [API 0ms] Menang lock NIK ${ev.data.nik || ev.data.id || ""} (Sweep #${ev.data.sweep || 1}${wonGenderTag}) — membuka detail...`;
         apiDirectWonTarget = {
           id: ev.data.id || "",
           nik: ev.data.nik || "",

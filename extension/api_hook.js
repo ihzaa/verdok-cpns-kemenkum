@@ -58,7 +58,7 @@
     genderFilter: "auto", // "auto" | "all" | "1" | "2"
     rapidBurst: false,
     allowAutoRefresh: true,
-    pollDelayMs: 120,
+    pollDelayMs: 60,
     maxSweeps: 25,
   };
 
@@ -78,12 +78,12 @@
   const WON_LOCK_TTL_MS = 12000;
   const PRELOCK_WON_TTL_MS = 45000;
   const API_STEP_DELAY_MS = 0;
-  const DEFAULT_API_POLL_DELAY_MS = 120;
+  const DEFAULT_API_POLL_DELAY_MS = 60;
   const DEFAULT_MAX_API_LOOP_SWEEPS = 25;
   const DEFAULT_PRELOCK_MAX_SWEEPS = 10;
   const MAX_CONSECUTIVE_EMPTY_SWEEPS = 3;
   const LOCKED_ID_COOLDOWN_MS = 4500;
-  const EMPTY_GENDER_COOLDOWN_MS = 15000;
+  const EMPTY_GENDER_COOLDOWN_MS = 3000;
   const GENDER_ROTATION_ORDER = ["", "1", "2"];
 
   function sleepMs(ms) {
@@ -925,7 +925,8 @@
 
       rememberFilterItems(currentList);
 
-      // Refresh live exclusions each sweep (keeps multi-tab pool exclusions in sync)
+      // Refresh live exclusions & gender filter each sweep (keeps multi-tab pool & dropdown in sync)
+      cfgSnapshot.genderFilter = normalizeGenderFilter(config.genderFilter);
       cfgSnapshot.excludeNikSet = new Set((config.excludeNiks || []).map((x) => String(x || "").trim()).filter(Boolean));
       cfgSnapshot.excludeRegSet = new Set((config.excludeRegs || []).map((x) => String(x || "").trim()).filter(Boolean));
       lastAllNiks = currentList.map(getItemNik).filter(Boolean);

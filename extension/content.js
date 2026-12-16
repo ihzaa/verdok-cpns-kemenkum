@@ -7368,7 +7368,7 @@
             excludeNiks: Array.isArray(msg.excludeNiks) ? msg.excludeNiks : [],
             excludeRegs: Array.isArray(msg.excludeRegs) ? msg.excludeRegs : [],
             maxSweeps: Number(msg.maxSweeps) || 10,
-            pollDelayMs: Number.isFinite(Number(msg.pollDelayMs)) ? Number(msg.pollDelayMs) : 120,
+            pollDelayMs: Number.isFinite(Number(msg.pollDelayMs)) ? Number(msg.pollDelayMs) : 60,
           },
           "*"
         );

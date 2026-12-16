@@ -6097,7 +6097,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             excludeNiks,
             excludeRegs,
             maxSweeps: 10,
-            pollDelayMs: 120,
+            pollDelayMs: 60,
           });
         } catch (err) {
           res = { ok: false, error: String(err?.message || err || "Gagal menghubungi tab relay") };

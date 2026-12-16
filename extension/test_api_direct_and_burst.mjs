@@ -301,8 +301,10 @@ test("api_hook.js runs Direct API Loop without DOM refresh, uses 0ms step delay,
   assert.equal(carrierXhr.responseText, detailPayload);
 });
 
-test("api_hook.js uses 0ms step delay and emits VERDOK_API_NEED_FILTER_CAPTURE when loop starts before any filter XHR", () => {
+test("api_hook.js uses 0ms step delay, 60ms poll delay, 3s empty gender cooldown, and emits VERDOK_API_NEED_FILTER_CAPTURE when loop starts before any filter XHR", () => {
   assert.match(apiHookCode, /const\s+API_STEP_DELAY_MS\s*=\s*0\s*;/);
+  assert.match(apiHookCode, /const\s+DEFAULT_API_POLL_DELAY_MS\s*=\s*60\s*;/);
+  assert.match(apiHookCode, /const\s+EMPTY_GENDER_COOLDOWN_MS\s*=\s*3000\s*;/);
 
   const h = createApiHookHarness();
   h.sendContentMsg({

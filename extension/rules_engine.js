@@ -840,14 +840,24 @@ window.VerdokRulesEngine = (function () {
       return { allow: false, reason: "Program Studi di Transkrip berbeda dengan inputan SSCASN (cek visual)." };
     }
 
-    // S-1 Formasi Umum accreditation check: separate official SS/Sertifikat/Surat Akreditasi is MANDATORY.
-    // Inline accreditation notes inside Transcript are TMS 4a and NEVER satisfy accreditation.
-    if (!checks.akred_present) {
-      if (checks.akred_inline_detected || checks.akred_inline_ms) {
+    // S-1 Formasi Umum accreditation checks: SS Akreditasi eksak ATAU keterangan Terakreditasi/Akreditasi inline kuat pada Transkrip
+    const pageCount = Number(transkripData.page_count) || 1;
+    const inlineBlockedByExtraPage =
+      pageCount >= 2 && (Boolean(checks.any_page_blurry) || Boolean(checks.has_sparse_extra_page));
+    const akredInlineMsOk =
+      !checks.akred_present && checks.akred_inline_ms === true && !inlineBlockedByExtraPage;
+
+    if (!checks.akred_present && !akredInlineMsOk) {
+      if (checks.akred_inline_ms === true && inlineBlockedByExtraPage) {
         return {
           allow: false,
-          reason:
-            "Keterangan akreditasi di dalam Transkrip tidak memenuhi syarat — wajib melampirkan SS/bukti Akreditasi resmi terpisah (TMS 4a).",
+          reason: "PDF 2+ halaman dengan keterangan akreditasi inline memiliki halaman tambahan buram/kosong — cek visual manual.",
+        };
+      }
+      if (checks.akred_inline_detected) {
+        return {
+          allow: false,
+          reason: "Hanya terdeteksi petunjuk akreditasi lemah/inline pada Transkrip — cek visual bukti akreditasi.",
         };
       }
       return { allow: false, reason: "Bukti Akreditasi PT / Prodi belum terdeteksi dalam PDF." };
@@ -935,14 +945,19 @@ window.VerdokRulesEngine = (function () {
       : checks.transkrip_tte
       ? "TTE/QR"
       : `toleransi tanpa cap basah (${checks.cap_basah_exempt_pt})`;
-    const akredScope =
-      checks.akred_pt_ok && checks.akred_prodi_ok
-        ? "PT+Prodi"
-        : checks.akred_pt_ok
-        ? "PT (toleransi salah satu)"
-        : "Prodi (toleransi salah satu)";
-    const akredValNote = checks.akred_validity === "jeda" ? "jeda sah" : "berlaku";
-    const akredLabel = `Akreditasi ${akredScope} (${akredValNote})`;
+    let akredLabel;
+    if (akredInlineMsOk) {
+      akredLabel = "Akreditasi Inline (Transkrip)";
+    } else {
+      const akredScope =
+        checks.akred_pt_ok && checks.akred_prodi_ok
+          ? "PT+Prodi"
+          : checks.akred_pt_ok
+          ? "PT (toleransi salah satu)"
+          : "Prodi (toleransi salah satu)";
+      const akredValNote = checks.akred_validity === "jeda" ? "jeda sah" : "berlaku";
+      akredLabel = `Akreditasi ${akredScope} (${akredValNote})`;
+    }
     return {
       allow: true,
       reason: `Transkrip (${checks.title_matched || "OK"}, ${authLabel}, IPK ${ocrIpk.toFixed(2)}) + Prodi MS + ${akredLabel} + identitas & usia S-1 bersih.`,
@@ -1523,10 +1538,19 @@ window.VerdokRulesEngine = (function () {
           };
         }
       } else {
-        return {
-          ok: false,
-          reason: "Bukti/SS Akreditasi resmi PT/Prodi wajib terlampir (keterangan akreditasi inline pada Transkrip tidak berlaku).",
-        };
+        const pageCount = Number(transkripData.page_count) || 1;
+        if (checks.akred_inline_ms !== true) {
+          return {
+            ok: false,
+            reason: "Bukti Akreditasi tidak terlampir dan tidak ada keterangan Terakreditasi inline yang kuat.",
+          };
+        }
+        if (pageCount >= 2 && (checks.any_page_blurry || checks.has_sparse_extra_page)) {
+          return {
+            ok: false,
+            reason: "PDF 2+ halaman dengan akreditasi inline memiliki halaman tambahan buram/kosong.",
+          };
+        }
       }
     }
 

@@ -1735,7 +1735,7 @@ test("Full-Stack Live Wire: WARN-only and corrupt:true PDFs produce zero banner 
   assert.equal(corruptRun.c.getSubmitCalls(), 1, "corrupt:true SUBMIT VERIFIKASI must proceed immediately");
 });
 
-test("Audit fixes: content.js deduplicates S-1 Usia 3s cleanly and Tab 2 sendFileToOcr fails-closed on legacy 1-page inline MS", async () => {
+test("Audit fixes: content.js deduplicates S-1 Usia 3s cleanly and Tab 2 sendFileToOcr reconciles stale 1-page inline TMS 4a to MS", async () => {
   // 1) content.js evaluatePageTmsGuard deduplicates S-1 3s usia while keeping non-age 3p (Jenjang)
   const h = buildContentTmsHarness({
     nik: "3214165102060091",
@@ -1772,7 +1772,7 @@ test("Audit fixes: content.js deduplicates S-1 Usia 3s cleanly and Tab 2 sendFil
   });
   assert.equal(ctxWith3p.guard.items.length, 2, "3p is Jenjang (not Usia) so must never be swallowed");
 
-  // 2) Tab 2 manual Scan OCR reconciles legacy 1-page S-1 MS Akreditasi Inline -> TMS 4a BEFORE guard push & render
+  // 2) Tab 2 manual Scan OCR reconciles stale Dec-14 1-page S-1 forced TMS 4a inline -> MS BEFORE guard push & render
   const w = buildWiredLiveExtension({
     contentOpts: {
       nik: "3214165102060092",
@@ -1800,11 +1800,11 @@ test("Audit fixes: content.js deduplicates S-1 Usia 3s cleanly and Tab 2 sendFil
               prodi_matches_ref: true,
               akred_present: false,
               akred_inline_detected: true,
-              akred_inline_ms: true,
+              akred_inline_ms: false,
               akred_inline_text: "Terakreditasi A BAN-PT",
             },
             findings: [
-              { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", detail: "", tms_id: "" },
+              { severity: "TMS", title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)", detail: "", tms_id: "4a" },
             ],
           }),
         };
@@ -1823,8 +1823,8 @@ test("Audit fixes: content.js deduplicates S-1 Usia 3s cleanly and Tab 2 sendFil
   const ocrCardsHtml = (w.sp.getEl("ocrResults").children || [])
     .map((ch) => readNodeText(ch))
     .join("\n");
-  assert.match(ocrCardsHtml, /TMS|4a/i, "Tab 2 scan must show reconciled TMS 4a finding");
+  assert.match(ocrCardsHtml, /MS Akreditasi|Akreditasi Inline/i, "Tab 2 scan must show reconciled MS inline finding");
   const trSt = await w.c.dispatch({ type: "GET_PAGE_TMS_GUARD_STATUS" });
-  assert.equal(trSt.guard.blocked, true, "Tab 2 manual scan of legacy 1p inline akred must still lock Transkrip Valid card via TMS 4a");
-  assert.ok(trSt.guard.items.some((it) => it.tmsId === "4a"));
+  assert.equal(trSt.guard.blocked, false, "Tab 2 manual scan of 1p strong inline akred must NOT lock Transkrip Valid card via TMS 4a");
+  assert.equal(trSt.guard.items.some((it) => it.tmsId === "4a"), false);
 });

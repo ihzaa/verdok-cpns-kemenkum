@@ -661,7 +661,7 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
             self.assertTrue(any(h["category"] == "judul" and h["severity"] == "MS" for h in dn_hls), (hdr_ok, dn_hls))
             self.assertFalse(any(h["category"] == "jenjang" for h in dn_hls), (hdr_ok, dn_hls))
 
-    def test_s1_single_page_inline_akred_highlights_red_tms_4a_row_and_banner(self):
+    def test_s1_single_page_inline_akred_highlights_green_ms_row_without_4a_banner(self):
         lines = [
             'UNIVERSITAS PEMBANGUNAN NASIONAL "VETERAN" YOGYAKARTA',
             "TRANSKRIP AKADEMIK",
@@ -683,22 +683,21 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         }
         res = inspector.analyze_bytes(pdf_bytes, "s1_inline_akred_hl.pdf", "transkrip", "Umum", 8, ref)
         self.assertTrue(res["ok"])
-        self.assertFalse(res["checks"]["akred_inline_ms"])
+        self.assertTrue(res["checks"]["akred_inline_ms"])
         self.assertTrue(res["checks"]["akred_inline_detected"])
         hls = res.get("highlights") or []
         inline_hl = next((h for h in hls if h["category"] == "akred_inline"), None)
         self.assertIsNotNone(inline_hl, hls)
         self.assertEqual(inline_hl["page"], 0)
-        self.assertEqual(inline_hl["severity"], "TMS")
-        self.assertEqual(inline_hl["label"], "AKRED INLINE TMS (4a)")
+        self.assertEqual(inline_hl["severity"], "MS")
+        self.assertEqual(inline_hl["label"], "MS Akred Inline")
         self.assertIn("TERAKREDITASI", inline_hl["text"].upper())
-        self.assertTrue(
+        self.assertFalse(
             any(h["category"] == "page_banner" and h["severity"] == "TMS" and "4a" in h["label"].lower() for h in hls),
             hls,
         )
-        self.assertIn(1, res.get("highlight_alert_pages") or [])
 
-    def test_weak_pddikti_inline_1p_highlights_red_4a_and_2p_inline_highlights_warn_4a(self):
+    def test_weak_pddikti_inline_1p_highlights_warn_4a_and_2p_clean_inline_highlights_green_ms(self):
         lines = [
             "UNIVERSITAS NUSANTARA",
             "TRANSKRIP AKADEMIK",
@@ -725,11 +724,11 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         hls = res.get("highlights") or []
         inline_hl = next((h for h in hls if h["category"] == "akred_inline"), None)
         self.assertIsNotNone(inline_hl, hls)
-        self.assertEqual(inline_hl["severity"], "TMS")
-        self.assertEqual(inline_hl["label"], "AKRED INLINE TMS (4a)")
+        self.assertEqual(inline_hl["severity"], "WARN")
+        self.assertEqual(inline_hl["label"], "CEK Akred Inline (4a)")
         self.assertIn(1, res.get("highlight_alert_pages") or [])
 
-        # 2-page transcript with inline Terakreditasi & no separate SS Akreditasi -> WARN 4a highlight
+        # 2-page clean transcript with inline Terakreditasi & no separate SS Akreditasi -> green MS highlight
         pdf_2p = _make_pdf([
             {
                 "lines": [
@@ -753,12 +752,12 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         ])
         res_2p = inspector.analyze_bytes(pdf_2p, "s1_2p_inline_hl.pdf", "transkrip", "Umum", 8, ref)
         self.assertTrue(res_2p["ok"])
-        self.assertFalse(res_2p["checks"]["akred_inline_ms"])
+        self.assertTrue(res_2p["checks"]["akred_inline_ms"])
         hls_2p = res_2p.get("highlights") or []
         hl_2p = next((h for h in hls_2p if h["category"] == "akred_inline"), None)
         self.assertIsNotNone(hl_2p, hls_2p)
-        self.assertEqual(hl_2p["severity"], "WARN")
-        self.assertIn("4a", hl_2p["label"].lower())
+        self.assertEqual(hl_2p["severity"], "MS")
+        self.assertEqual(hl_2p["label"], "MS Akred Inline")
 
     def test_slta_skhu_skhun_and_surat_keterangan_highlight_red_tms_3m_without_ok_judul(self):
         for title_line, extra_lines in (

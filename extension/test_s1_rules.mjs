@@ -767,14 +767,14 @@ test("checkProdi normalizes Sarjana/Program Sarjana/Strata/Magister prefixes whi
   }
 });
 
-test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi): blocks Auto-Valid and auto-selects TMS 4a (or 3d if B&W)", () => {
+test("1-page S-1 Transkrip inline accreditation: strong inline MS allows Auto-Valid (no 4a); weak clue blocks Auto-Valid without 4a; B&W still selects 3d", () => {
   const usiaChecks = engine.checkUsia("1999-10-19", "1999-10-19", "S-1", RULES);
   const prodiCheck = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Ilmu Hukum", "S-1", RULES);
   const prodiOcrCheck = engine.checkProdi("Analis Hukum Ahli Pertama", "Ilmu Hukum", "S-1", RULES);
   const ipkCheck = engine.checkIpk("3.55", "S-1");
   const ktpRef = { nik: "3273011910990001", nama: "BUDI SANTOSO", tgl_lahir: "1999-10-19" };
 
-  // 1. Even with inline "Status : TERAKREDITASI BAN-PT" (and even if stale akred_inline_ms: true!), Auto-Valid MUST block and TMS 4a MUST auto-select!
+  // 1. Strong inline "Status : TERAKREDITASI BAN-PT" (akred_inline_ms: true) -> Auto-Valid ALLOWED, never selects TMS 4a!
   const inline1pTrData = {
     ok: true,
     corrupt: false,
@@ -792,12 +792,12 @@ test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi)
       prodi_matches_ref: true,
       akred_present: false,
       akred_inline_detected: true,
-      akred_inline_ms: false,
+      akred_inline_ms: true,
       akred_inline_text: "Status : TERAKREDITASI BAN-PT",
     },
     findings: [
       { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-      { severity: "TMS", title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)", tms_id: "4a" },
+      { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
     ],
   };
 
@@ -810,25 +810,8 @@ test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi)
     ktpRef,
     sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
   });
-  assert.equal(inlineAutoValid.allow, false, "Inline accreditation without separate SS Akreditasi MUST block Auto-Valid");
-  assert.match(inlineAutoValid.reason, /akreditasi/i);
-
-  // Defense-in-depth: even if stale server sent akred_inline_ms: true + MS finding, Auto-Valid MUST still block!
-  const staleInlineMs = JSON.parse(JSON.stringify(inline1pTrData));
-  staleInlineMs.checks.akred_inline_ms = true;
-  staleInlineMs.findings = [{ severity: "MS", title: "Keterangan Akreditasi Inline MS", tms_id: "" }];
-  assert.equal(
-    engine.evaluateS1TranskripAutoValid({
-      usiaChecks,
-      prodiCheck,
-      prodiOcrCheck,
-      ipkCheck,
-      transkripData: staleInlineMs,
-      ktpRef,
-      sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
-    }).allow,
-    false
-  );
+  assert.equal(inlineAutoValid.allow, true, "Strong inline accreditation MS MUST allow Auto-Valid");
+  assert.match(inlineAutoValid.reason, /Akreditasi Inline/i);
 
   const inlineAutoTms = engine.evaluateTranskripAutoTmsReason({
     usiaChecks,
@@ -836,15 +819,13 @@ test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi)
     ipkCheck,
     transkripData: inline1pTrData,
   });
-  assert.equal(inlineAutoTms.select, true, "1-page inline accreditation TMS 4a must auto-select 4a dropdown");
-  assert.equal(inlineAutoTms.tmsId, "4a");
-  assert.equal(inlineAutoTms.optionText, "Surat Akreditasi Perguruan Tinggi dan atau Program Studi tidak terlampir");
+  assert.equal(inlineAutoTms.select, false, "1-page strong inline accreditation MS must NOT auto-select TMS 4a");
 
-  // 2. Multi-page PDF with inline clue WARN 4a -> Auto-Valid BLOCKED, no 4a dropdown (in case page 2 is unreadable screenshot), still selects 3d if B&W
-  const multiPageWarnInline = {
+  // 2. Weak inline clue (akred_inline_ms: false, WARN 4a) -> Auto-Valid BLOCKED, no 4a dropdown
+  const weakInlineWarn = {
     ok: true,
     corrupt: false,
-    page_count: 2,
+    page_count: 1,
     ipk_found: 3.55,
     cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
     checks: {
@@ -862,7 +843,7 @@ test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi)
     },
     findings: [
       { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-      { severity: "WARN", title: "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis", tms_id: "4a" },
+      { severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" },
     ],
   };
 
@@ -871,7 +852,7 @@ test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi)
       usiaChecks,
       prodiCheck,
       ipkCheck,
-      transkripData: multiPageWarnInline,
+      transkripData: weakInlineWarn,
       ktpRef,
       sscasnIdentity: { tgl_lahir_ijazah: "1999-10-19" },
     }).allow,
@@ -882,7 +863,7 @@ test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi)
       usiaChecks,
       prodiCheck,
       ipkCheck,
-      transkripData: multiPageWarnInline,
+      transkripData: weakInlineWarn,
     }).select,
     false
   );
@@ -893,7 +874,7 @@ test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi)
     checks: { ...inline1pTrData.checks, transkrip_color: false, bottom_stamp: false, grayscale_bottom_stamp: true },
     findings: [
       { severity: "TMS", title: "Transkrip Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" },
-      { severity: "TMS", title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)", tms_id: "4a" },
+      { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
     ],
   };
   const autoTmsBw = engine.evaluateTranskripAutoTmsReason({
@@ -906,7 +887,7 @@ test("1-page S-1 Transkrip inline accreditation (without separate SS Akreditasi)
   assert.equal(autoTmsBw.tmsId, "3d");
 });
 
-test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_multi_row_ambiguous, non_s1_jenjang_found, and ANY non-akred_present inline", () => {
+test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_multi_row_ambiguous, non_s1_jenjang_found, and blurry/sparse 2p inline", () => {
   // 1. Explicit akred_grad_exact === false (year-only fallback) blocks SS accreditation
   const yearOnly = makeCleanS1Inputs();
   yearOnly.transkripData.checks.akred_grad_exact = false;
@@ -934,7 +915,7 @@ test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_mult
   assert.equal(nonS1Res.allow, false);
   assert.match(nonS1Res.reason, /D-IV|non-S-?1|jenjang/i);
 
-  // 4. 2-page PDF without separate SS Akreditasi (akred_present: false) ALWAYS blocked even if akred_inline_ms was set
+  // 4. 2-page PDF with strong inline MS: clean page 2 PASSES, sparse/blurry page 2 BLOCKS
   const make2PageInline = (overrides = {}) => {
     const inp = makeCleanS1Inputs();
     inp.transkripData.page_count = 2;
@@ -956,7 +937,7 @@ test("evaluateS1TranskripAutoValid blocks akred_grad_exact === false, akred_mult
     ];
     return inp;
   };
-  assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline()).allow, false);
+  assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline()).allow, true);
   assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline({ has_sparse_extra_page: true })).allow, false);
   assert.equal(engine.evaluateS1TranskripAutoValid(make2PageInline({ any_page_blurry: true })).allow, false);
 });
@@ -1141,7 +1122,7 @@ function makeStrictMsTranskripInputs() {
   };
 }
 
-test("evaluateS1StrictMsTranskrip passes ONLY on clean SS Akreditasi, rejects inline accreditation without SS, and closes every loophole", () => {
+test("evaluateS1StrictMsTranskrip passes on clean SS Akreditasi AND strong inline accreditation, while closing every loophole", () => {
   assert.equal(typeof engine.evaluateS1StrictMsTranskrip, "function");
 
   // 1. Clean 2-page SS Akreditasi (valid & jeda)
@@ -1155,10 +1136,10 @@ test("evaluateS1StrictMsTranskrip passes ONLY on clean SS Akreditasi, rejects in
   within60.tglLulusRef = "2023-06-01";
   assert.equal(engine.evaluateS1StrictMsTranskrip(within60).ok, true);
 
-  // 2. 1-page inline accreditation WITHOUT separate SS Akreditasi (even if akred_inline_ms: true) MUST REJECT!
-  const inlineRejected = makeStrictMsTranskripInputs();
-  inlineRejected.transkripData.page_count = 1;
-  inlineRejected.transkripData.checks = {
+  // 2. 1-page strong inline accreditation (akred_inline_ms: true) MUST PASS (both strictProdiIpk true & false)!
+  const inlineMs = makeStrictMsTranskripInputs();
+  inlineMs.transkripData.page_count = 1;
+  inlineMs.transkripData.checks = {
     title_ok: true,
     title_matched: "Transkrip Akademik",
     bottom_stamp: true,
@@ -1177,12 +1158,13 @@ test("evaluateS1StrictMsTranskrip passes ONLY on clean SS Akreditasi, rejects in
     akred_inline_ms: true,
     akred_inline_detected: true,
   };
-  inlineRejected.transkripData.findings = [
+  inlineMs.transkripData.findings = [
     { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+    { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
   ];
-  assert.equal(engine.evaluateS1StrictMsTranskrip(inlineRejected).ok, false);
-  const inlineRelaxed = { ...inlineRejected, strictProdiIpk: false };
-  assert.equal(engine.evaluateS1StrictMsTranskrip(inlineRelaxed).ok, false);
+  assert.equal(engine.evaluateS1StrictMsTranskrip(inlineMs).ok, true);
+  const inlineRelaxed = { ...inlineMs, strictProdiIpk: false };
+  assert.equal(engine.evaluateS1StrictMsTranskrip(inlineRelaxed).ok, true);
 
   // 3. Reject every loophole!
   // a) OCR didn't read Prodi / prodi_matches_ref: null

@@ -892,12 +892,18 @@ def build_document_highlights(
             has_4a_any = any(f.get("tms_id") == "4a" for f in f_list)
             if f_4a_tms:
                 _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "TMS", "page_banner", "NO AKREDITASI (4a)", f_4a_tms["title"])
-            if not ak_pages and formasi != "Cum Laude" and chk.get("akred_inline_detected") and (f_4a_tms or has_4a_any):
-                hl_sev = "TMS" if f_4a_tms else "WARN"
-                hl_lbl = "AKRED INLINE TMS (4a)" if f_4a_tms else "AKRED INLINE BUKAN SS (4a)"
+            elif not ak_pages and formasi != "Cum Laude" and (
+                (chk.get("akred_inline_ms") and not has_4a_any)
+                or (chk.get("akred_inline_detected") and has_4a_any)
+            ):
+                is_ms_inline = bool(chk.get("akred_inline_ms") and not has_4a_any)
+                hl_sev = "MS" if is_ms_inline else "WARN"
+                hl_lbl = "MS Akred Inline" if is_ms_inline else "CEK Akred Inline (4a)"
+                prefer_strong = bool(chk.get("akred_inline_ms"))
                 match_fns = (
-                    lambda t: detect_inline_accreditation_strength(t)[0],
-                    lambda t: detect_inline_accreditation(t)[0],
+                    (lambda t: detect_inline_accreditation_strength(t)[0], lambda t: detect_inline_accreditation(t)[0])
+                    if prefer_strong
+                    else (lambda t: detect_inline_accreditation(t)[0],)
                 )
                 inline_marked = False
                 for match_fn in match_fns:
@@ -914,7 +920,7 @@ def build_document_highlights(
                 if not inline_marked:
                     _add(
                         tr_pages[0],
-                        [0.05, 0.87, 0.95, 0.92] if f_4a_tms else [0.05, 0.93, 0.95, 0.98],
+                        [0.05, 0.93, 0.95, 0.98],
                         hl_sev,
                         "akred_inline",
                         hl_lbl,

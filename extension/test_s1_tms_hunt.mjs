@@ -1736,8 +1736,8 @@ test("Auto S-1 stability: auto-skips non-S1 detail (Hunt ON & normal + delayed S
   assert.match(hSlta.getEl("autoSltaStatus").textContent, /Auto SLTA dijeda: halaman detail ini bukan SLTA/i);
 });
 
-test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT HITS TMS 4a (never skips!); 1-page pasted SS Akreditasi WARN 4b auto-skips; 1-page inline + B&W (TMS 3d) hits & selects 3d; /analyze error falls back safely; mid-analyze stop aborts cleanly", async () => {
-  // Case A: 1-page Transkrip with inline "Terakreditasi" (TMS 4a) -> HIT, stays open, plays tms_found, selects 4a!
+test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT AUTO-SKIPS silently; 1-page pasted SS Akreditasi WARN 4b auto-skips; 1-page inline + B&W (TMS 3d) hits & selects 3d; /analyze error falls back safely; mid-analyze stop aborts cleanly", async () => {
+  // Case A: 1-page Transkrip with inline "Terakreditasi" (MS inline, zero TMS) -> AUTO-SKIPS silently without KTP/Lamaran!
   let activeDetail = {
     nik: "3273011910990701",
     reg: "3038000000000701",
@@ -1791,10 +1791,10 @@ test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT HITS TMS 4
               ipk_found: 3.55,
               identity: { nama: "ANDI PRATAMA", tgl_lahir: "1999-10-19" },
               cross_check: { has_mismatch: false, fields: { nama: { status: "match" }, tgl_lahir: { status: "match" } } },
-              checks: { akred_present: false, akred_inline_detected: true, akred_inline_ms: false, akred_inline_text: "Terakreditasi B BAN-PT", bottom_stamp: true, title_ok: true },
+              checks: { akred_present: false, akred_inline_detected: true, akred_inline_ms: true, akred_inline_text: "Terakreditasi B BAN-PT", bottom_stamp: true, title_ok: true },
               findings: [
                 { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-                { severity: "TMS", title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)", tms_id: "4a" },
+                { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
               ],
             }),
           };
@@ -1818,13 +1818,12 @@ test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT HITS TMS 4
   await hA.waitInit();
   await hA.clickBtn("btnToggleAutoSlta");
   await new Promise((r) => setTimeout(r, 25));
-  assert.ok(activeDetail, "1-page inline accreditation transcript (TMS 4a) must HIT and stay open!");
-  assert.equal(hA.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0);
-  assert.equal(analyzeCallsA.filter((d) => d === "transkrip").length, 1, "must reuse prefetched Transkrip OCR");
-  assert.equal(hA.soundEvents[0]?.kind, "tms_found");
-  const tmsSelectA = hA.sentMessages.find((m) => m.type === "SELECT_DOC_TMS_REASON");
-  assert.ok(tmsSelectA, "must auto-select TMS reason 4a");
-  assert.match(tmsSelectA.optionText, /Akreditasi.*tidak terlampir/i);
+  assert.equal(activeDetail, null, "1-page inline accreditation transcript (MS) must auto-skip & exit in TMS Hunt!");
+  assert.equal(hA.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 1);
+  assert.equal(hA.sentMessages.filter((m) => m.type === "EXPAND_KTP_SECTION").length, 0);
+  assert.deepEqual(analyzeCallsA, ["transkrip"]);
+  assert.equal(hA.soundEvents.length, 0, "auto-skip on inline MS must stay silent");
+  assert.equal(hA.sentMessages.some((m) => m.type === "SELECT_DOC_TMS_REASON"), false);
 
   // Case A2: 1-page PDF WITH pasted standalone SS Akreditasi (akred_present: true, WARN 4b only, zero TMS) -> auto-skips silently without KTP/Lamaran
   let activeDetailA2 = {
@@ -2513,10 +2512,10 @@ test("MS-only Stage 4 HIT (2-page SS Akreditasi + Kompulir Col C↔D pair + rela
   assert.match(h.getEl("autoSltaStatus").textContent, /cek visual Surat Lamaran/i);
 });
 
-test("MS-only Stage 3 SKIPS on 1-page Transkrip with inline accreditation (even if stale server returned akred_inline_ms: true or WARN 4a), and Combined TMS+MS HITS TMS 4a", async () => {
+test("MS-only and Combined TMS+MS HIT Pasti MS on 1-page Transkrip with strong inline accreditation (including stale pre-restart TMS 4a / WARN 4a responses)", async () => {
   for (const variant of [
-    { label: "new backend TMS 4a", checks: { akred_inline_ms: false, akred_inline_text: "Terakreditasi Unggul BAN-PT" }, findings: [{ severity: "TMS", title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)", tms_id: "4a" }] },
-    { label: "pre-restart legacy akred_inline_ms: true", checks: { akred_inline_ms: true, akred_inline_text: "Terakreditasi Unggul BAN-PT" }, findings: [{ severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" }] },
+    { label: "new backend inline MS", checks: { akred_inline_ms: true, akred_inline_text: "Terakreditasi Unggul BAN-PT" }, findings: [{ severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" }] },
+    { label: "pre-restart Dec-14 forced TMS 4a", checks: { akred_inline_ms: false, akred_inline_text: "Akreditasi A BAN-PT" }, findings: [{ severity: "TMS", title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)", tms_id: "4a" }] },
     { label: "pre-restart legacy WARN 4a", checks: { akred_inline_ms: undefined, akred_inline_text: "Status Akreditasi :\nTerakreditasi B" }, findings: [{ severity: "WARN", title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)", tms_id: "4a" }] },
   ]) {
     let nikMs = "3273011910991301";
@@ -2528,23 +2527,32 @@ test("MS-only Stage 3 SKIPS on 1-page Transkrip with inline accreditation (even 
           return { ok: true, state: { pageType: "detail", detailReady: true, applicantKey: nikMs, isS1Detail: true, pageData: makeS1DetailData({ nik: nikMs }) } };
         }
         if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
-          return { ok: true, base64: PDF_1_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/tr-${nikMs}` };
+          const isTr = /Transkrip/i.test(msg.buttonText);
+          return { ok: true, base64: isTr ? PDF_1_PAGE_B64 : PDF_2_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${isTr ? "tr" : "sl"}-${nikMs}` };
         }
+        if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+        if (msg.type === "EXPAND_KTP_SECTION") return { ok: true, expanded: true };
+        if (msg.type === "SET_DOC_VALID") return { ok: true, changed: true };
         if (msg.type === "EXIT_DETAIL_TO_LIST") { nikMs = ""; return { ok: true, method: "close" }; }
         return { ok: true };
       },
-      onFetch: async (url) => {
+      onFetch: async (url, init) => {
         if (url.endsWith("/pdf-page-count")) return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 1, is_pdf: true }) };
         if (url.endsWith("/analyze")) {
-          return {
-            ok: true,
-            json: async () =>
-              makeStrictTranskripResp("3273011910991301", {
-                page_count: 1,
-                checks: { akred_present: false, akred_inline_detected: true, ...variant.checks },
-                findings: variant.findings,
-              }),
-          };
+          const dt = init?.body?.get?.("doc_type");
+          if (dt === "transkrip") {
+            return {
+              ok: true,
+              json: async () =>
+                makeStrictTranskripResp("3273011910991301", {
+                  page_count: 1,
+                  checks: { akred_present: false, akred_inline_detected: true, ...variant.checks },
+                  findings: variant.findings,
+                }),
+            };
+          }
+          if (dt === "ktp") return { ok: true, json: async () => makeStrictKtpResp("3273011910991301") };
+          if (dt === "surat_lamaran") return { ok: true, json: async () => makeStrictLamaranResp("3273011910991301") };
         }
         return { ok: true, json: async () => ({ ok: true }) };
       },
@@ -2554,12 +2562,11 @@ test("MS-only Stage 3 SKIPS on 1-page Transkrip with inline accreditation (even 
     await hMs.clickBtn("btnToggleAutoSlta");
     await new Promise((r) => setTimeout(r, 30));
 
-    assert.equal(hMs.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 1, `${variant.label}: MS-only must skip inline akred at Stage 3`);
-    assert.equal(hMs.sentMessages.filter((m) => m.type === "EXPAND_KTP_SECTION").length, 0, `${variant.label}: must NOT open KTP`);
-    assert.equal(hMs.sentMessages.filter((m) => m.type === "SET_DOC_VALID").length, 0, `${variant.label}: zero SET_DOC_VALID`);
-    assert.equal(hMs.soundEvents.length, 0, `${variant.label}: silent`);
+    assert.equal(hMs.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0, `${variant.label}: MS-only must HIT Pasti MS on strong inline akred`);
+    assert.equal(hMs.soundEvents[0]?.kind, "ms_found", `${variant.label}: plays ms_found`);
+    assert.ok(hMs.sentMessages.some((m) => m.type === "SET_DOC_VALID" && m.docKind === "transkrip"), `${variant.label}: must auto-set Valid on Transkrip`);
 
-    // Combined TMS + MS mode must HIT TMS 4a (even against stale pre-restart server responses!)
+    // Combined TMS + MS mode must HIT Pasti MS (never TMS 4a!)
     const hComb = buildSidepanelHuntHarness({
       initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false, s1MsHuntEnabled: true },
       onMessage: async (msg) => {
@@ -2572,6 +2579,7 @@ test("MS-only Stage 3 SKIPS on 1-page Transkrip with inline accreditation (even 
         }
         if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
         if (msg.type === "EXPAND_KTP_SECTION") return { ok: true, expanded: true };
+        if (msg.type === "SET_DOC_VALID") return { ok: true, changed: true };
         if (msg.type === "SELECT_DOC_TMS_REASON") return { ok: true, selected: msg.optionText };
         return { ok: true };
       },
@@ -2601,12 +2609,10 @@ test("MS-only Stage 3 SKIPS on 1-page Transkrip with inline accreditation (even 
     await hComb.clickBtn("btnToggleAutoSlta");
     await new Promise((r) => setTimeout(r, 30));
 
-    assert.equal(hComb.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0, `${variant.label}: combined must HIT TMS 4a`);
-    assert.equal(hComb.sentMessages.filter((m) => m.type === "SET_DOC_VALID").length, 0, `${variant.label}: must NEVER set Valid`);
-    assert.equal(hComb.soundEvents[0]?.kind, "tms_found", `${variant.label}: plays tms_found`);
-    const selComb = hComb.sentMessages.find((m) => m.type === "SELECT_DOC_TMS_REASON");
-    assert.ok(selComb, `${variant.label}: must select TMS 4a`);
-    assert.match(selComb.optionText, /Akreditasi.*tidak terlampir/i);
+    assert.equal(hComb.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0, `${variant.label}: combined must HIT Pasti MS`);
+    assert.ok(hComb.sentMessages.some((m) => m.type === "SET_DOC_VALID" && m.docKind === "transkrip"), `${variant.label}: must set Valid`);
+    assert.equal(hComb.soundEvents[0]?.kind, "ms_found", `${variant.label}: plays ms_found`);
+    assert.equal(hComb.sentMessages.some((m) => m.type === "SELECT_DOC_TMS_REASON"), false, `${variant.label}: must NOT select TMS 4a`);
   }
 });
 

@@ -167,13 +167,13 @@ _INLINE_AKRED_HEADER_ONLY_RE = re.compile(
 )
 _INLINE_AKRED_LAM_PAT = r"lam[\s\-]*(?:ptkes|ptip|pt\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\b"
 _INLINE_AKRED_VAL_AFTER_SEP_PAT = (
-    r"(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])\b|"
+    r"(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|sangat\s+baik|[abc])\b|"
     r"\d|ter[\s\-]*akred[il1]tas[il1]?|accredited\b|"
     r"sk\b|no\.?|nomor\b|peringkat\b|status\b|sertifikat\b|"
     rf"ban[\s\-]*pt\b|{_INLINE_AKRED_LAM_PAT})"
 )
 _INLINE_AKRED_VAL_NO_SEP_PAT = (
-    r"(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|[abc])[\"'“”‘’)]?(?:\s|$|[.,;:])|"
+    r"(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|sangat\s+baik|[abc])[\"'“”‘’)]?(?:\s|$|[.,;:/(-])|"
     r"ter[\s\-]*akred[il1]tas[il1]?|accredited\b|"
     r"sk\b|no\.?|nomor\b|"
     rf"ban[\s\-]*pt\b|{_INLINE_AKRED_LAM_PAT})"
@@ -182,12 +182,13 @@ _INLINE_AKRED_VAL_NO_SEP_PAT = (
 _INLINE_AKRED_MS_STRONG_RE = re.compile(
     r"\bter[\s\-]*akred[il1]tas[il1]?\b|"
     r"\baccredited\b|"
-    r"\baccreditation(?:\s+(?:status|grade|rank))?\s*(?:[:=\-–—]\s*(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|excellent|very\s+good|good|[abc])\b|\d|accredited\b|ter[\s\-]*akred|ban[\s\-]*pt\b|lam[\s\-]*\w+\b|sk\b|no\.?|nomor\b)|by\s+(?:ban[\s\-]*pt|lam[\s\-]*\w+)\b)|"
-    r"\baccreditation\s+(?:status|grade|rank)\s+[\"'“”‘’(]?(?:excellent|very\s+good|good|unggul|baik(?:\s+sekali)?|[abc])\b|"
+    r"\baccreditation(?:\s+(?:status|grade|rank))?\s*(?:[:=\-–—]\s*(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|sangat\s+baik|excellent|very\s+good|good|[abc])\b|\d|accredited\b|ter[\s\-]*akred|ban[\s\-]*pt\b|lam[\s\-]*\w+\b|sk\b|no\.?|nomor\b)|by\s+(?:ban[\s\-]*pt|lam[\s\-]*\w+)\b)|"
+    r"\baccreditation\s+(?:status|grade|rank)\s+[\"'“”‘’(]?(?:excellent|very\s+good|good|unggul|baik(?:\s+sekali)?|sangat\s+baik|[abc])\b|"
     rf"\bakred[il1]tas[il1]?\s*[:=\-–—]?\s*(?:ban[\s\-]*pt\b|{_INLINE_AKRED_LAM_PAT})|"
     rf"\b{_AKRED_DOC_REF_LABEL}(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?\s*(?:[:=\-–—]\s*{_INLINE_AKRED_VAL_AFTER_SEP_PAT}|\s+{_INLINE_AKRED_VAL_NO_SEP_PAT})|"
     rf"\b(?:(?:status|peringkat)\s+)?akred[il1]tas[il1]?(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?\s*(?:[:=\-–—]\s*{_INLINE_AKRED_VAL_AFTER_SEP_PAT}|\s+{_INLINE_AKRED_VAL_NO_SEP_PAT})|"
-    r"\b(?:(?:status|peringkat)\s+)?akred[il1]tas[il1]?(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?\s*[:=\-–—]?\s*\(\s*(?:unggul|baik(?:\s+sekali)?|[abc])\s*\)|"
+    rf"\b(?:(?:status|peringkat)\s+)?akred[il1]tas[il1]?\s+(?:program\s+studi|prodi)\s+(?!ipk\b|gpa\b|cgpa\b|sks\b|nim\b|npm\b|nama\b|t(?:gl|anggal)\b)[a-z][a-z\s.&-]{{1,40}}\s*[:=\-–—]\s*(?:[\"'“”‘’(]?\s*(?:unggul|baik(?:\s+sekali)?|sangat\s+baik|[abc])\b|ter[\s\-]*akred[il1]tas[il1]?|accredited\b|ban[\s\-]*pt\b|{_INLINE_AKRED_LAM_PAT})|"
+    r"\b(?:(?:status|peringkat)\s+)?akred[il1]tas[il1]?(?:\s+(?:institusi(?:\s+perguruan\s+tinggi)?|perguruan\s+tinggi|pt|program\s+studi|prodi))?\s*[:=\-–—]?\s*\(\s*(?:unggul|baik(?:\s+sekali)?|sangat\s+baik|[abc])\s*\)|"
     rf"\b(?:sk|keputusan|no\.?|nomor)[^\n]{{0,40}}(?:ban[\s\-]*pt|{_INLINE_AKRED_LAM_PAT})",
     re.IGNORECASE,
 )
@@ -200,7 +201,7 @@ _INLINE_AKRED_WEAK_CLUE_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_AKRED_GRADE_LINE_RE = re.compile(
-    r"\bakred[il1]tas[il1]?\s+[\"'“”‘’]?(?:unggul|baik(?:\s+sekali)?|[abc])[\"'“”‘’]?\b",
+    r"\bakred[il1]tas[il1]?\s+[\"'“”‘’]?(?:unggul|baik(?:\s+sekali)?|sangat\s+baik|[abc])[\"'“”‘’]?\b",
     re.IGNORECASE,
 )
 _INLINE_AKRED_LABEL_END_RE = _INLINE_AKRED_HEADER_ONLY_RE
@@ -2158,11 +2159,11 @@ def evaluate_s1_transkrip_document(
     )
 
     if transkrip_missing or formasi == "Cum Laude":
-        akred_inline_detected, akred_inline_text = False, ""
+        akred_inline_ms, akred_inline_detected, akred_inline_text = False, False, ""
     else:
-        _, akred_inline_detected, akred_inline_text = detect_inline_accreditation_strength(tr_text)
-    # SOP update (10 Dec 2026 evening): inline accreditation text inside transcript NEVER counts as MS.
-    akred_inline_ms = False
+        akred_inline_ms, akred_inline_detected, akred_inline_text = (
+            detect_inline_accreditation_strength(tr_text)
+        )
 
     if formasi == "Cum Laude" and not transkrip_missing:
         has_cumlaude = bool(re.search(r"dengan\s+pujian|cum\s*laude", tr_lower))
@@ -2178,39 +2179,43 @@ def evaluate_s1_transkrip_document(
         ak_warn_4c = "" if transkrip_missing else "4c"
         ak_warn_4d = "" if transkrip_missing else "4d"
         if not akred_info["has_akred_doc"]:
-            snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
-            if page_count <= 1:
-                if akred_inline_detected:
-                    findings.append({
-                        "severity": "TMS",
-                        "title": "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)",
-                        "detail": (
-                            f"Hanya 1 halaman Transkrip. Keterangan akreditasi di dalam Transkrip{snippet_note} "
-                            "TIDAK memenuhi syarat (TMS 4a) — pelamar wajib melampirkan tangkapan layar Bianglala BAN-PT/PDDIKTI "
-                            "atau sertifikat/surat akreditasi resmi yang mencakup tanggal kelulusan."
-                        ),
-                        "tms_id": "4a",
-                    })
-                else:
-                    findings.append({
-                        "severity": "TMS",
-                        "title": "Bukti Akreditasi PT & Prodi Tidak Terlampir (Hanya 1 Halaman Transkrip)",
-                        "detail": "Untuk jenjang PT Formasi Umum, Dokumen Akreditasi PT & Prodi WAJIB digabung dalam 1 PDF bersama Transkrip Nilai (TMS 4a).",
-                        "tms_id": "4a",
-                    })
+            inline_ms_allowed = bool(
+                akred_inline_ms and not (page_count >= 2 and (any_page_blurry or has_sparse_extra_page))
+            )
+            if inline_ms_allowed:
+                snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
+                findings.append({
+                    "severity": "MS",
+                    "title": "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)",
+                    "detail": (
+                        f"Terbaca keterangan terakreditasi eksplisit pada halaman Transkrip{snippet_note} "
+                        f"(PDF {page_count} hal)."
+                    ),
+                    "tms_id": "",
+                })
+            elif akred_inline_detected:
+                snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)",
+                    "detail": (
+                        f"Terbaca keterangan akreditasi inline pada halaman Transkrip{snippet_note} "
+                        f"(PDF {page_count} hal). Bukan mutlak TMS 4a — cek manual kesesuaian akreditasi/SK pada tahun kelulusan."
+                    ),
+                    "tms_id": ak_warn_4a,
+                })
+            elif page_count <= 1:
+                findings.append({
+                    "severity": "TMS",
+                    "title": "Bukti Akreditasi PT & Prodi Tidak Terlampir (Hanya 1 Halaman Transkrip)",
+                    "detail": "Untuk jenjang PT Formasi Umum, Dokumen Akreditasi PT & Prodi WAJIB digabung dalam 1 PDF bersama Transkrip Nilai atau tercantum keterangannya di Transkrip (TMS 4a).",
+                    "tms_id": "4a",
+                })
             else:
-                extra_inline_note = (
-                    f" Catatan: keterangan akreditasi di dalam Transkrip{snippet_note} TIDAK berlaku / bukan pengganti SS Akreditasi."
-                    if akred_inline_detected
-                    else ""
-                )
                 findings.append({
                     "severity": "WARN",
                     "title": "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis",
-                    "detail": (
-                        f"PDF berisi {page_count} halaman, tetapi bukti akreditasi BAN-PT/LAM-PT/Bianglala tidak terbaca OCR."
-                        f"{extra_inline_note} Cek visual seluruh halaman (TMS 4a jika tidak ada)."
-                    ),
+                    "detail": f"PDF berisi {page_count} halaman, tetapi bukti akreditasi BAN-PT/LAM-PT/Bianglala tidak terbaca OCR. Cek visual seluruh halaman (TMS 4a jika tidak ada).",
                     "tms_id": ak_warn_4a,
                 })
         else:

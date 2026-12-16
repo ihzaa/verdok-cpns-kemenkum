@@ -1425,6 +1425,86 @@ async function scanPageDoc(doc) {
   }
 }
 
+const INLINE_AKRED_QUALIFIED_LABEL_SRC =
+  "(?:(?:status|peringkat|hasil|keterangan)\\s+)?(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?|" +
+  "accreditation(?:\\s+(?:status|grade|rank))?)(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?";
+const INLINE_AKRED_DOC_REF_LABEL_SRC =
+  "(?:sk|no\\.?|nomor|keputusan|sertifikat|surat\\s+keterangan)\\s+akred[il1]tas[il1]?";
+const INLINE_AKRED_INPROGRESS_SRC =
+  "(?:(?:masih|sedang|dalam|menunggu)\\s+proses|(?:on|in)[\\s\\-]*process|in[\\s\\-]*progress|pending)";
+const INLINE_AKRED_NEGATION_RE = new RegExp(
+  `\\b(?:tidak|belum|bukan|non[\\s\\-]*)\\s*(?:ter[\\s\\-]*akred[il1]tas[il1]?|akred[il1]tas[il1]?)\\b|` +
+    `\\b(?:not|non[\\s\\-]*)?\\s*\\bunaccredited\\b|\\b(?:not(?:\\s+yet)?|non[\\s\\-]*)\\s*accredited\\b|` +
+    `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s*[:=\\-–—]+\\s*(?:tidak|belum|bukan|non|none|null|nil|n\\/?a|kosong|${INLINE_AKRED_INPROGRESS_SRC})\\b|` +
+    `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s+${INLINE_AKRED_INPROGRESS_SRC}\\b|` +
+    `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC})\\s*[:=]\\s*[\\-–—]+\\s*(?:$|\\()`,
+  "i"
+);
+const INLINE_AKRED_HEADER_ONLY_RE = new RegExp(
+  `\\b(?:${INLINE_AKRED_QUALIFIED_LABEL_SRC}|${INLINE_AKRED_DOC_REF_LABEL_SRC}(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?)\\s*[:=\\-–—]?\\s*$`,
+  "i"
+);
+const INLINE_AKRED_LAM_SRC =
+  "lam[\\s\\-]*(?:ptkes|ptip|pt\\b|dik|emba|infokom|teknik|sama|sppak|hukum|desain|komunikasi)\\b";
+const INLINE_AKRED_VAL_AFTER_SEP_SRC =
+  `(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|sangat\\s+baik|[abc])\\b|` +
+  `\\d|ter[\\s\\-]*akred[il1]tas[il1]?|accredited\\b|` +
+  `sk\\b|no\\.?|nomor\\b|peringkat\\b|status\\b|sertifikat\\b|` +
+  `ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})`;
+const INLINE_AKRED_VAL_NO_SEP_SRC =
+  `(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|sangat\\s+baik|[abc])[\"'“”‘’)]?(?:\\s|$|[.,;:/(-])|` +
+  `ter[\\s\\-]*akred[il1]tas[il1]?|accredited\\b|` +
+  `sk\\b|no\\.?|nomor\\b|` +
+  `ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})`;
+const INLINE_AKRED_MS_STRONG_RE = new RegExp(
+  `\\bter[\\s\\-]*akred[il1]tas[il1]?\\b|` +
+    `\\baccredited\\b|` +
+    `\\baccreditation(?:\\s+(?:status|grade|rank))?\\s*(?:[:=\\-–—]\\s*(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|sangat\\s+baik|excellent|very\\s+good|good|[abc])\\b|\\d|accredited\\b|ter[\\s\\-]*akred|ban[\\s\\-]*pt\\b|lam[\\s\\-]*\\w+\\b|sk\\b|no\\.?|nomor\\b)|by\\s+(?:ban[\\s\\-]*pt|lam[\\s\\-]*\\w+)\\b)|` +
+    `\\baccreditation\\s+(?:status|grade|rank)\\s+[\"'“”‘’(]?(?:excellent|very\\s+good|good|unggul|baik(?:\\s+sekali)?|sangat\\s+baik|[abc])\\b|` +
+    `\\bakred[il1]tas[il1]?\\s*[:=\\-–—]?\\s*(?:ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})|` +
+    `\\b${INLINE_AKRED_DOC_REF_LABEL_SRC}(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*(?:[:=\\-–—]\\s*${INLINE_AKRED_VAL_AFTER_SEP_SRC}|\\s+${INLINE_AKRED_VAL_NO_SEP_SRC})|` +
+    `\\b(?:(?:status|peringkat)\\s+)?akred[il1]tas[il1]?(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*(?:[:=\\-–—]\\s*${INLINE_AKRED_VAL_AFTER_SEP_SRC}|\\s+${INLINE_AKRED_VAL_NO_SEP_SRC})|` +
+    `\\b(?:(?:status|peringkat)\\s+)?akred[il1]tas[il1]?\\s+(?:program\\s+studi|prodi)\\s+(?!ipk\\b|gpa\\b|cgpa\\b|sks\\b|nim\\b|npm\\b|nama\\b|t(?:gl|anggal)\\b)[a-z][a-z\\s.&-]{1,40}\\s*[:=\\-–—]\\s*(?:[\"'“”‘’(]?\\s*(?:unggul|baik(?:\\s+sekali)?|sangat\\s+baik|[abc])\\b|ter[\\s\\-]*akred[il1]tas[il1]?|accredited\\b|ban[\\s\\-]*pt\\b|${INLINE_AKRED_LAM_SRC})|` +
+    `\\b(?:(?:status|peringkat)\\s+)?akred[il1]tas[il1]?(?:\\s+(?:institusi(?:\\s+perguruan\\s+tinggi)?|perguruan\\s+tinggi|pt|program\\s+studi|prodi))?\\s*[:=\\-–—]?\\s*\\(\\s*(?:unggul|baik(?:\\s+sekali)?|sangat\\s+baik|[abc])\\s*\\)|` +
+    `\\b(?:sk|keputusan|no\\.?|nomor)[^\\n]{0,40}(?:ban[\\s\\-]*pt|${INLINE_AKRED_LAM_SRC})`,
+  "i"
+);
+const INLINE_AKRED_GRADE_LINE_RE =
+  /\bakred[il1]tas[il1]?\s+["'“”‘’]?(?:unggul|baik(?:\s+sekali)?|sangat\s+baik|[abc])["'“”‘’]?\b/i;
+const INLINE_AKRED_LABEL_END_RE = INLINE_AKRED_HEADER_ONLY_RE;
+const INLINE_COURSE_ROW_PREFIX_RE = /^\s*\d{1,3}\s*[.)]?\s+/;
+
+function isStrongInlineAkredText(rawText) {
+  const unwrapped = String(rawText || "").replace(/(\bter)-\s*\n\s*(akred[il1]tas[il1]?\b)/gi, "$1$2");
+  const lines = unwrapped
+    .split(/\r?\n/)
+    .map((ln) => ln.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    if (INLINE_COURSE_ROW_PREFIX_RE.test(line)) continue;
+    if (INLINE_AKRED_NEGATION_RE.test(line)) continue;
+    if (
+      idx + 1 < lines.length &&
+      (/[:=\-–—]\s*$/.test(line) || INLINE_AKRED_HEADER_ONLY_RE.test(line)) &&
+      INLINE_AKRED_NEGATION_RE.test(`${line} ${lines[idx + 1]}`)
+    ) {
+      continue;
+    }
+    if (INLINE_AKRED_MS_STRONG_RE.test(line)) return true;
+    if (INLINE_AKRED_GRADE_LINE_RE.test(line)) return true;
+    if (idx + 1 < lines.length && INLINE_AKRED_LABEL_END_RE.test(line)) {
+      if (INLINE_COURSE_ROW_PREFIX_RE.test(lines[idx + 1])) continue;
+      const joined = `${line} ${lines[idx + 1]}`;
+      if (INLINE_AKRED_NEGATION_RE.test(joined)) continue;
+      if (INLINE_AKRED_MS_STRONG_RE.test(joined) || INLINE_AKRED_GRADE_LINE_RE.test(joined)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) {
   const checks = transkripData?.checks;
   const prodiOcrFound = checks?.prodi_found || "";
@@ -1483,38 +1563,56 @@ function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) 
     }
   }
 
-  // Fail-closed reconciliation against pre-restart/cached older OCR server responses:
-  // Inline accreditation in Transkrip is TMS 4a on 1-page PDFs (WARN 4a on 2+ pages), NEVER MS!
-  if (checks && !checks.akred_present) {
-    checks.akred_inline_ms = false;
-    const pageCount = Number(transkripData.page_count) || 1;
-    const inlineText = String(checks.akred_inline_text || "").trim();
-    const snippetNote = inlineText ? ` ("${inlineText}")` : "";
-    if (Array.isArray(transkripData.findings)) {
-      transkripData.findings = transkripData.findings.map((f) => {
-        if (!f) return f;
-        const isLegacyInlineMs =
-          f.severity === "MS" && /Akreditasi Inline/i.test(String(f.title || ""));
-        const isLegacyInlineWarn =
-          f.severity === "WARN" &&
-          String(f.tms_id || "").trim().toLowerCase() === "4a" &&
-          /Keterangan Akreditasi di Transkrip/i.test(String(f.title || ""));
-        if (!isLegacyInlineMs && !isLegacyInlineWarn) return f;
-        if (pageCount <= 1) {
-          return {
-            severity: "TMS",
-            title: "Bukti Akreditasi Tidak Terlampir — Ket. di Transkrip TMS (4a)",
-            detail: `Hanya 1 halaman Transkrip. Keterangan akreditasi di dalam Transkrip${snippetNote} TIDAK memenuhi syarat (TMS 4a) — wajib lampirkan SS/bukti Akreditasi resmi yang mencakup tanggal kelulusan.`,
-            tms_id: "4a",
-          };
-        }
-        return {
-          severity: "WARN",
-          title: "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis",
-          detail: `PDF berisi ${pageCount} halaman, tetapi bukti akreditasi resmi tidak terbaca OCR. Catatan: keterangan akreditasi inline${snippetNote} TIDAK berlaku (TMS 4a jika hal 2+ bukan SS Akreditasi).`,
-          tms_id: "4a",
-        };
-      });
+  // Graceful pre-restart inline-MS reconciliation against older/stale OCR server responses:
+  // Handles both missing akred_inline_ms (undefined) and stale Dec 10–14 forced-TMS 4a inline findings.
+  const formasiVal = String($("inFormasi")?.value || "Umum").trim();
+  if (checks && !checks.akred_present && checks.akred_inline_detected && formasiVal !== "Cum Laude") {
+    const findingsArr = Array.isArray(transkripData.findings) ? transkripData.findings : [];
+    const isLegacyForcedInline4a = (f) =>
+      f &&
+      String(f.tms_id || "").trim().toLowerCase() === "4a" &&
+      (/Ket\.\s*di\s*Transkrip\s*TMS/i.test(String(f.title || "")) ||
+        /TIDAK\s+berlaku\s*\/\s*bukan\s+pengganti\s+SS\s+Akreditasi/i.test(String(f.detail || "")));
+    const isLegacyInlineWarn4a = (f) =>
+      f &&
+      f.severity === "WARN" &&
+      String(f.tms_id || "").trim().toLowerCase() === "4a" &&
+      /Keterangan Akreditasi di Transkrip/i.test(String(f.title || ""));
+
+    const needsReconcile =
+      typeof checks.akred_inline_ms !== "boolean" ||
+      (checks.akred_inline_ms === false && findingsArr.some(isLegacyForcedInline4a));
+
+    if (needsReconcile) {
+      const inlineText = String(checks.akred_inline_text || "").trim();
+      const snippetNote = inlineText ? ` ("${inlineText}")` : "";
+      const strong = isStrongInlineAkredText(inlineText);
+      const pageCount = Number(transkripData.page_count) || 1;
+      const inlineBlockedByExtraPage =
+        pageCount >= 2 && (Boolean(checks.any_page_blurry) || Boolean(checks.has_sparse_extra_page));
+      checks.akred_inline_ms = strong;
+      if (Array.isArray(transkripData.findings)) {
+        transkripData.findings = transkripData.findings.map((f) => {
+          if (!isLegacyForcedInline4a(f) && !isLegacyInlineWarn4a(f)) return f;
+          if (strong && !inlineBlockedByExtraPage) {
+            return {
+              severity: "MS",
+              title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)",
+              detail: `Terbaca keterangan terakreditasi eksplisit pada halaman Transkrip${snippetNote} (PDF ${pageCount} hal).`,
+              tms_id: "",
+            };
+          }
+          if (isLegacyForcedInline4a(f)) {
+            return {
+              severity: "WARN",
+              title: "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)",
+              detail: `Terbaca keterangan akreditasi inline pada halaman Transkrip${snippetNote} (PDF ${pageCount} hal). Bukan mutlak TMS 4a — cek manual kesesuaian akreditasi/SK pada tahun kelulusan.`,
+              tms_id: "4a",
+            };
+          }
+          return f;
+        });
+      }
     }
   }
 
@@ -4729,7 +4827,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           ? countRes.pageCount <= 1
             ? "🔍 Transkrip 1 hal: mengecek akreditasi inline / TMS 4a..."
             : `🔍 Transkrip ${countRes.pageCount} hal: cek Prodi, IPK, cap & Akreditasi sebelum buka KTP/Lamaran...`
-          : "🎯 Transkrip 1 hal: cek bukan SS Akreditasi tempel & deteksi TMS 4a..."
+          : "🎯 Transkrip 1 hal: mengecek apakah ada keterangan Terakreditasi/Akreditasi inline..."
       );
       const ocrRes = await analyzeTranskripForHunt(trBlobResp, s1TranskripRef);
       if (!autoSltaEnabled || !isAnyS1HuntActive()) {
@@ -4787,7 +4885,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       return {
         action: "skip",
         pageCount: Number(ocrData.page_count) || countRes.pageCount,
-        skipReason: ocrData.checks?.akred_present
+        skipReason: ocrData.checks?.akred_inline_ms
+          ? "Transkrip 1 hal ada ket. Terakreditasi inline (MS)"
+          : ocrData.checks?.akred_inline_detected
+          ? "Transkrip 1 hal ada ket. akreditasi inline"
+          : ocrData.checks?.akred_present
           ? "Transkrip 1 hal ada SS Akreditasi"
           : "Transkrip 1 hal bukan mutlak TMS",
         nik,
@@ -5473,7 +5575,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
     if (lblTr) {
       lblTr.innerHTML = isS1
-        ? "Auto-centang <b>Valid</b> Transkrip+Akred S-1 (hanya jika Usia, Prodi, IPK cocok, cap/TTE & Akreditasi PT/Prodi berlaku/jeda bersih)"
+        ? "Auto-centang <b>Valid</b> Transkrip+Akred S-1 (hanya jika Usia, Prodi, IPK cocok, cap/TTE &amp; Akreditasi PT/Prodi atau ket. inline bersih)"
         : "Auto-centang <b>Valid</b> Transkrip SLTA (hanya jika judul Transkrip/Daftar Nilai, cap stempel, identitas &amp; usia bersih)";
     }
 

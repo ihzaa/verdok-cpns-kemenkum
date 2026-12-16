@@ -53,7 +53,7 @@
     "Umum": [
       "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
       "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-      "Transkrip / Daftar Nilai Asli Berwarna (SLTA: wajib Transkrip Nilai / Daftar Nilai / Transkrip Nilai Rapor / Semester — SKHU/SKHUN TMS 3o & buku rapor TMS 3v; toleransi kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi: SS/sertifikat berlaku/jeda dari BAN-PT/LAM-PT/PDDIKTI atau keterangan Terakreditasi/Akreditasi pada Transkrip = MS)"
+      "Transkrip / Daftar Nilai Asli Berwarna (SLTA: wajib Transkrip Nilai / Daftar Nilai / Transkrip Nilai Rapor / Semester — SKHU/SKHUN TMS 3o & buku rapor TMS 3v; toleransi kondisi berkas hilang/rusak; PT: IPK ≥ 2,75, Prodi sesuai, toleransi tanpa cap basah 6 PT [Trisakti/Simalungun/UKI/Unpad/UPH/Telkom], Akreditasi PT/Prodi: SS/sertifikat berlaku/jeda atau keterangan Terakreditasi/Akreditasi pada Transkrip = MS; jika tidak ada keduanya: PTN = MS, PTS wajib cek dulu di BAN-PT/LAM)"
     ],
     "Cum Laude": [
       "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
@@ -64,14 +64,14 @@
     "Disabilitas": [
       "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
       "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; SS/sertifikat Akreditasi berlaku/jeda atau keterangan Terakreditasi/Akreditasi pada Transkrip = MS, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3o)",
+      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; SS/sertifikat Akreditasi berlaku/jeda atau keterangan Terakreditasi/Akreditasi pada Transkrip = MS; tanpa keduanya: PTN = MS, PTS cek di BAN-PT/LAM; toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3o)",
       "Surat Keterangan Dokter RS/Faskes Pemerintah (termasuk Puskesmas) atau RS TNI-Polri (Disabilitas Fisik UU 8/2016, mandiri tanpa alat bantu/orang lain)",
       "Link Video YouTube di Biodata Diri Profil SSCASN (publik/bisa dibuka, bukan GDrive, tunjukkan kondisi fisik & aktivitas)"
     ],
     "OAP": [
       "e-KTP pada Akun SSCASN (Verifikasi NIK, Nama, dan Batas Usia per 27 Nov 2026; alasan TMS usia diinput di field Transkrip/Daftar Nilai)",
       "Surat Lamaran & Pernyataan (1 PDF, 2 hal, 11 butir, ttd tinta hitam/TTE, meterai Rp10.000)",
-      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; SS/sertifikat Akreditasi berlaku/jeda atau keterangan Terakreditasi/Akreditasi pada Transkrip = MS, toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3o)",
+      "Transkrip / Daftar Nilai Asli Berwarna + Akreditasi PT/Prodi (1 PDF jika PT; SS/sertifikat Akreditasi berlaku/jeda atau keterangan Terakreditasi/Akreditasi pada Transkrip = MS; tanpa keduanya: PTN = MS, PTS cek di BAN-PT/LAM; toleransi tanpa cap basah 6 PT & akreditasi salah satu; SLTA wajib Transkrip/Daftar Nilai/Transkrip Nilai Rapor/Semester, SKHU/SKHUN TMS 3o)",
       "Surat Keterangan OAP (Lurah/Kades/Kepala Kampung/Kepala Suku/Ketua MRP) + Akta Kelahiran/Suket Lahir Disdukcapil (1 PDF, nama pelamar & ortu konsisten)"
     ]
   },

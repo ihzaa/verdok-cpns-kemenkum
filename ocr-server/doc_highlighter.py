@@ -888,10 +888,23 @@ def build_document_highlights(
             if f_bw:
                 _add(tr_pages[0], [0.05, 0.015, 0.95, 0.05], "TMS", "page_banner", "TRANSKRIP B&W (3d)", f_bw["title"])
 
-            f_4a_tms = next((f for f in f_list if f.get("tms_id") == "4a" and f.get("severity") == "TMS"), None)
+            f_4a_tms = next((f for f in f_list if f.get("tms_id") in ("4a", "4b") and f.get("severity") == "TMS"), None)
             has_4a_any = any(f.get("tms_id") == "4a" for f in f_list)
             if f_4a_tms:
-                _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "TMS", "page_banner", "NO AKREDITASI (4a)", f_4a_tms["title"])
+                tid_ak = f_4a_tms.get("tms_id") or "4a"
+                _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "TMS", "page_banner", f"AKREDITASI TMS ({tid_ak})", f_4a_tms["title"])
+            elif not ak_pages and formasi != "Cum Laude" and chk.get("akred_ptn_ms"):
+                pt_lbl = chk.get("pt_matched_name") or "PTN"
+                _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "MS", "page_banner", "MS Akred PTN", f"PTN ({pt_lbl}) — MS Akreditasi")
+            elif not ak_pages and formasi != "Cum Laude" and chk.get("akred_lookup_ms"):
+                _add(
+                    tr_pages[0],
+                    [0.05, 0.93, 0.95, 0.98],
+                    "MS",
+                    "page_banner",
+                    "MS BAN-PT/LAM",
+                    chk.get("akred_lookup_detail") or "Terverifikasi online di BAN-PT Bianglala / LAM",
+                )
             elif not ak_pages and formasi != "Cum Laude" and (
                 (chk.get("akred_inline_ms") and not has_4a_any)
                 or (chk.get("akred_inline_detected") and has_4a_any)
@@ -925,6 +938,17 @@ def build_document_highlights(
                         "akred_inline",
                         hl_lbl,
                         chk.get("akred_inline_text") or "Keterangan akreditasi pada transkrip",
+                    )
+            elif not ak_pages and formasi != "Cum Laude" and has_4a_any:
+                f_4a_warn = next((f for f in f_list if f.get("tms_id") == "4a"), None)
+                if f_4a_warn:
+                    _add(
+                        tr_pages[0],
+                        [0.05, 0.93, 0.95, 0.98],
+                        "WARN",
+                        "page_banner",
+                        "CEK BAN-PT/LAM",
+                        f_4a_warn["title"],
                     )
 
         f_skl = next((f for f in f_list if f.get("tms_id") in ("3f", "3g")), None)

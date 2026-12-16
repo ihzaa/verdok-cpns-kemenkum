@@ -1,0 +1,4124 @@
+{
+  "source": "BAN-PT Bianglala + PDDIKTI Official State Higher Education Registry (PTN, PTKIN, PTKN, PTKL)",
+  "total": 445,
+  "entries": [
+    {
+      "kode": "001001",
+      "name": "Universitas Gadjah Mada",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Gadjah Mada",
+        "Universitas Gadjah Mada, Yogyakarta",
+        "UGM",
+        "Gadjah Mada University"
+      ]
+    },
+    {
+      "kode": "001002",
+      "name": "Universitas Indonesia",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Indonesia",
+        "Universitas Indonesia, Jakarta",
+        "UI",
+        "University of Indonesia"
+      ]
+    },
+    {
+      "kode": "001003",
+      "name": "Universitas Sumatera Utara",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Sumatera Utara",
+        "Universitas Sumatera Utara, Medan",
+        "USU"
+      ]
+    },
+    {
+      "kode": "001004",
+      "name": "Universitas Airlangga",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Airlangga",
+        "Universitas Airlangga, Banyuwangi",
+        "Universitas Airlangga, Surabaya",
+        "UNAIR",
+        "Airlangga University"
+      ]
+    },
+    {
+      "kode": "001005",
+      "name": "Universitas Hasanuddin",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Hasanuddin",
+        "Universitas Hasanuddin, Makassar",
+        "Universitas Hasanudin",
+        "Universitas Hassanudin",
+        "UNHAS",
+        "Hasanuddin University"
+      ]
+    },
+    {
+      "kode": "001006",
+      "name": "Universitas Andalas",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Andalas",
+        "Universitas Andalas Kampus Ii Payakumbuh",
+        "Universitas Andalas Kampus Iii Dharmasraya",
+        "Universitas Andalas, Padang",
+        "UNAND",
+        "Andalas University"
+      ]
+    },
+    {
+      "kode": "001007",
+      "name": "Universitas Padjadjaran",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Padjadjaran",
+        "Universitas Padjadjaran, Bandung",
+        "Universitas Padjadjaran,bandung",
+        "UNPAD",
+        "Padjadjaran University"
+      ]
+    },
+    {
+      "kode": "001008",
+      "name": "Universitas Diponegoro",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Diponegoro",
+        "Universitas Diponegoro, Semarang",
+        "UNDIP",
+        "Diponegoro University"
+      ]
+    },
+    {
+      "kode": "001009",
+      "name": "Universitas Sriwijaya",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Sriwijaya",
+        "Universitas Sriwijaya, Indralaya",
+        "Universitas Sriwijaya, Palembang",
+        "UNSRI",
+        "Sriwijaya University"
+      ]
+    },
+    {
+      "kode": "001010",
+      "name": "Universitas Lambung Mangkurat",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Lambung Mangkurat",
+        "Universitas Lambung Mangkurat, Banjarmasin",
+        "ULM",
+        "UNLAM"
+      ]
+    },
+    {
+      "kode": "001011",
+      "name": "Universitas Syiah Kuala",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Syiah Kuala",
+        "Universitas Syiah Kuala, Banda Aceh",
+        "USK",
+        "UNSYIAH",
+        "Universitas Syiah Kuala Banda Aceh"
+      ]
+    },
+    {
+      "kode": "001012",
+      "name": "Universitas Sam Ratulangi",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Sam Ratulangi",
+        "Universitas Sam Ratulangi, Manado",
+        "UNSRAT",
+        "Universitas Sam Ratulangi Manado"
+      ]
+    },
+    {
+      "kode": "001013",
+      "name": "Universitas Udayana",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Udayana",
+        "Universitas Udayana, Badung",
+        "Universitas Udayana, Bali",
+        "Universitas Udayana, Denpasar",
+        "UNUD",
+        "Udayana University"
+      ]
+    },
+    {
+      "kode": "001014",
+      "name": "Universitas Nusa Cendana",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Nusa Cendana",
+        "Universitas Nusa Cendana, Kupang",
+        "UNDANA",
+        "Universitas Nusa Cendana Kupang"
+      ]
+    },
+    {
+      "kode": "001015",
+      "name": "Universitas Mulawarman",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Mulawarman",
+        "Universitas Mulawarman, Samarinda",
+        "UNMUL",
+        "Universitas Mulawarman Samarinda"
+      ]
+    },
+    {
+      "kode": "001016",
+      "name": "Universitas Mataram",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Mataram",
+        "Universitas Mataram, Lombok",
+        "Universitas Mataram, Mataram",
+        "UNRAM"
+      ]
+    },
+    {
+      "kode": "001017",
+      "name": "Universitas Riau",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Riau",
+        "Universitas Riau, Pekanbaru",
+        "UNRI",
+        "UR"
+      ]
+    },
+    {
+      "kode": "001018",
+      "name": "Universitas Cenderawasih",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Cenderawasih",
+        "Universitas Cenderawasih, Jayapura",
+        "UNCEN",
+        "Universitas Cendrawasih",
+        "Universitas Cenderawasih Jayapura"
+      ]
+    },
+    {
+      "kode": "001019",
+      "name": "Universitas Brawijaya",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Brawijaya",
+        "Universitas Brawijaya, Malang",
+        "UB",
+        "UNIBRAW",
+        "Brawijaya University",
+        "Universitas Brawijaya Malang"
+      ]
+    },
+    {
+      "kode": "001020",
+      "name": "Universitas Jambi",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Jambi",
+        "Universitas Jambi, Jambi",
+        "UNJA"
+      ]
+    },
+    {
+      "kode": "001021",
+      "name": "Universitas Pattimura",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Pattimura",
+        "Universitas Pattimura, Ambon",
+        "UNPATTI",
+        "Universitas Pattimura Ambon"
+      ]
+    },
+    {
+      "kode": "001022",
+      "name": "Universitas Tanjungpura",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Tanjungpura",
+        "Universitas Tanjung Pura",
+        "Universitas Tanjungpura, Pontianak",
+        "UNTAN",
+        "Universitas Tanjungpura Pontianak"
+      ]
+    },
+    {
+      "kode": "001023",
+      "name": "Universitas Jenderal Soedirman",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Jenderal Soedirman",
+        "Universitas Jenderal Soedirman, Banyumas",
+        "Universitas Jenderal Soedirman, Purwokerto",
+        "UNSOED",
+        "Universitas Jenderal Soedirman Purwokerto",
+        "Universitas Jendral Soedirman"
+      ]
+    },
+    {
+      "kode": "001024",
+      "name": "Universitas Palangka Raya",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Palangka Raya",
+        "Universitas Palangka Raya, Palangka Raya",
+        "UPR",
+        "Universitas Palangkaraya"
+      ]
+    },
+    {
+      "kode": "001025",
+      "name": "Universitas Jember",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Jember",
+        "Universitas Jember, Jember",
+        "UNEJ"
+      ]
+    },
+    {
+      "kode": "001026",
+      "name": "Universitas Lampung",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Lampung",
+        "Universitas Lampung, Bandar Lampung",
+        "UNILA",
+        "Universitas Lampung Bandar Lampung"
+      ]
+    },
+    {
+      "kode": "001027",
+      "name": "Universitas Sebelas Maret",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Sebelas Maret",
+        "Universitas Sebelas Maret, Surakarta",
+        "UNS",
+        "Universitas Sebelas Maret Surakarta",
+        "Universitas Sebelas Maret Solo"
+      ]
+    },
+    {
+      "kode": "001028",
+      "name": "Universitas Tadulako",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Tadulako",
+        "Universitas Tadulako, Palu",
+        "UNTAD",
+        "Universitas Tadulako Palu"
+      ]
+    },
+    {
+      "kode": "001029",
+      "name": "Universitas Halu Oleo",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Halu Oleo",
+        "Universitas Halu Oleo, Kendari",
+        "Universitas Haluoleo",
+        "Universitas Haluoleo, Kendari",
+        "UHO",
+        "UNHALU",
+        "Universitas Halu Oleo Kendari"
+      ]
+    },
+    {
+      "kode": "001030",
+      "name": "Universitas Bengkulu",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Bengkulu",
+        "Universitas Bengkulu, Bengkulu",
+        "UNIB"
+      ]
+    },
+    {
+      "kode": "001031",
+      "name": "Universitas Terbuka",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Terbuka",
+        "UT",
+        "Universitas Terbuka Jakarta",
+        "Universitas Terbuka Tangerang Selatan"
+      ]
+    },
+    {
+      "kode": "001032",
+      "name": "Universitas Negeri Padang",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Padang",
+        "Universitas Negeri Padang - Upp Air Tawar",
+        "Universitas Negeri Padang - Upp Bandar Buat",
+        "Universitas Negeri Padang - Upp Bukit Tinggi",
+        "Universitas Negeri Padang, Padang",
+        "Universitas Negeri Padang, Pariaman",
+        "Universitas Negeri Padang, Pariaman (psdku Pariaman)",
+        "UNP"
+      ]
+    },
+    {
+      "kode": "001033",
+      "name": "Universitas Negeri Malang",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Malang",
+        "Universitas Negeri Malang, Malang",
+        "UM"
+      ]
+    },
+    {
+      "kode": "001034",
+      "name": "Universitas Pendidikan Indonesia",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Pendidikan Indonesia",
+        "Universitas Pendidikan Indonesia Kampus Cibiru",
+        "Universitas Pendidikan Indonesia Kampus Purwakarta",
+        "Universitas Pendidikan Indonesia Kampus Serang",
+        "Universitas Pendidikan Indonesia Kampus Sumedang",
+        "Universitas Pendidikan Indonesia Kampus Tasikmalaya",
+        "Universitas Pendidikan Indonesia, Bandung",
+        "UPI",
+        "Universitas Pendidikan Indonesia Bandung"
+      ]
+    },
+    {
+      "kode": "001035",
+      "name": "Universitas Negeri Manado",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Manado",
+        "Universitas Manado",
+        "Universitas Negeri Manado, Tondano",
+        "UNIMA"
+      ]
+    },
+    {
+      "kode": "001036",
+      "name": "Universitas Negeri Makassar",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Makassar",
+        "Universitas Negeri Makassar - Upp Pare-pare",
+        "Universitas Negeri Makassar - Upp Tidung",
+        "Universitas Negeri Makassar - Upp Watampone",
+        "Universitas Negeri Makassar, Makassar",
+        "UNM"
+      ]
+    },
+    {
+      "kode": "001037",
+      "name": "Universitas Negeri Jakarta",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Jakarta",
+        "UNJ"
+      ]
+    },
+    {
+      "kode": "001038",
+      "name": "Universitas Negeri Yogyakarta",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Yogyakarta",
+        "Universitas Negeri Yogyakarta, Yogyakarta",
+        "UNY"
+      ]
+    },
+    {
+      "kode": "001039",
+      "name": "Universitas Negeri Surabaya",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Surabaya",
+        "Universitas Negeri Surabaya, Surabaya",
+        "UNESA"
+      ]
+    },
+    {
+      "kode": "001040",
+      "name": "Universitas Negeri Medan",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Medan",
+        "Universitas Negeri Medan, Medan",
+        "UNIMED"
+      ]
+    },
+    {
+      "kode": "001041",
+      "name": "Universitas Negeri Semarang",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Semarang",
+        "Universitas Negeri Semarang, Semarang",
+        "UNNES"
+      ]
+    },
+    {
+      "kode": "001042",
+      "name": "Universitas Sultan Ageng Tirtayasa",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Sultan Ageng Tirtayasa",
+        "Universitas Sultan Ageng Tirtayasa, Serang",
+        "UNTIRTA",
+        "Universitas Sultan Ageng Tirtayasa Banten",
+        "Universitas Sultan Ageng Tirtayasa Serang"
+      ]
+    },
+    {
+      "kode": "001043",
+      "name": "Universitas Trunojoyo Madura",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Trunojoyo Madura",
+        "Universitas Trunodjoyo Madura",
+        "Universitas Trunojoyo",
+        "UTM",
+        "Universitas Trunodjoyo"
+      ]
+    },
+    {
+      "kode": "001044",
+      "name": "Universitas Khairun",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Khairun",
+        "Universitas Khairun Ternate",
+        "Universitas Khairun, Ternate",
+        "UNKHAIR"
+      ]
+    },
+    {
+      "kode": "001045",
+      "name": "Universitas Papua",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Papua",
+        "Universitas Negeri Papua",
+        "Universitas Papua, Manokwari",
+        "Universitas Papua, Papua",
+        "UNIPA",
+        "Universitas Papua Manokwari"
+      ]
+    },
+    {
+      "kode": "001046",
+      "name": "Universitas Malikussaleh",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Malikussaleh",
+        "Universitas Malikussaleh, Aceh Utara",
+        "Universitas Malikussaleh, Lhokseumawe",
+        "UNIMAL",
+        "Universitas Malikussaleh Lhokseumawe",
+        "Universitas Malikussaleh Aceh Utara"
+      ]
+    },
+    {
+      "kode": "001047",
+      "name": "Universitas Negeri Gorontalo",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Negeri Gorontalo",
+        "Universitas Negeri Gorontalo, Gorontalo",
+        "UNG"
+      ]
+    },
+    {
+      "kode": "001048",
+      "name": "Universitas Pendidikan Ganesha",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Pendidikan Ganesha",
+        "Universitas Pendidikan Ganesha, Buleleng",
+        "UNDIKSHA",
+        "Universitas Pendidikan Ganesha Singaraja"
+      ]
+    },
+    {
+      "kode": "001049",
+      "name": "Universitas Bangka Belitung",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Bangka Belitung",
+        "Universitas Bangka Belitung, Bangka",
+        "Universitas Bangka Belitung, Pangkalpinang",
+        "UBB"
+      ]
+    },
+    {
+      "kode": "001050",
+      "name": "Universitas Borneo Tarakan",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Borneo Tarakan",
+        "Universitas Borneo Tarakan, Tarakan",
+        "UBT"
+      ]
+    },
+    {
+      "kode": "001051",
+      "name": "Universitas Musamus Merauke",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Musamus Merauke",
+        "Universitas Musamus",
+        "UNMUS"
+      ]
+    },
+    {
+      "kode": "001052",
+      "name": "Universitas Maritim Raja Ali Haji",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Maritim Raja Ali Haji",
+        "Universitas Maritim Raja Ali Haji (umrah)",
+        "Universitas Maritim Raja Ali Haji, Tanjungpinang",
+        "UMRAH",
+        "Universitas Maritim Raja Ali Haji Tanjungpinang",
+        "Universitas Maritim Raja Ali Haji Tanjung Pinang"
+      ]
+    },
+    {
+      "kode": "001053",
+      "name": "Universitas Samudra",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Samudra",
+        "UNSAM",
+        "Universitas Samudra Langsa"
+      ]
+    },
+    {
+      "kode": "001054",
+      "name": "Universitas Sulawesi Barat",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Sulawesi Barat",
+        "Universitas Sulawesi Barat, Majene",
+        "UNSULBAR"
+      ]
+    },
+    {
+      "kode": "001055",
+      "name": "Universitas Sembilanbelas November Kolaka",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Sembilanbelas November Kolaka",
+        "Universitas Sembilanbelas November Kolaka, Kolaka",
+        "USN",
+        "USN Kolaka",
+        "Universitas Sembilan Belas November Kolaka",
+        "Universitas Sembilanbelas November"
+      ]
+    },
+    {
+      "kode": "001056",
+      "name": "Universitas Tidar",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Tidar",
+        "Universitas Tidar, Magelang",
+        "UNTIDAR",
+        "Universitas Tidar Magelang"
+      ]
+    },
+    {
+      "kode": "001057",
+      "name": "Universitas Siliwangi",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Siliwangi",
+        "Universitas Siliwangi, Tasikmalaya",
+        "UNSIL",
+        "Universitas Siliwangi Tasikmalaya"
+      ]
+    },
+    {
+      "kode": "001058",
+      "name": "Universitas Teuku Umar",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Teuku Umar",
+        "Universitas Teuku Umar Meulaboh",
+        "Universitas Teuku Umar, Aceh Barat",
+        "Universitas Teuku Umar, Meulaboh",
+        "UTU"
+      ]
+    },
+    {
+      "kode": "001059",
+      "name": "Universitas Pembangunan Nasional Veteran Jawa Timur",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Pembangunan Nasional Veteran Jawa Timur",
+        "Universitas Pembangunan Nasional \"veteran\" Jawa Timur",
+        "Universitas Pembangunan Nasional \"veteran\" Jawa Timur, Surabaya",
+        "Universitas Pembangunan Nasional Veteran Jawa Timur, Surabaya",
+        "UPN Veteran Jawa Timur",
+        "UPN Veteran Jatim",
+        "UPNVJT",
+        "Universitas Pembangunan Nasional Veteran Jatim"
+      ]
+    },
+    {
+      "kode": "001060",
+      "name": "Universitas Timor",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Timor",
+        "Universitas Timor, Timor Tengah Utara",
+        "UNIMOR",
+        "Universitas Timor Kefamenanu"
+      ]
+    },
+    {
+      "kode": "001061",
+      "name": "Universitas Pembangunan Nasional Veteran Jakarta",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Pembangunan Nasional Veteran Jakarta",
+        "Universitas Pembangunan Nasional \"veteran\" Jakarta, Jakarta",
+        "Universitas Pembangunan Nasional Veteran Jakarta, Jakarta",
+        "UPN Veteran Jakarta",
+        "UPNVJ"
+      ]
+    },
+    {
+      "kode": "001062",
+      "name": "Universitas Pembangunan Nasional Veteran Yogyakarta",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Pembangunan Nasional Veteran Yogyakarta",
+        "Universitas Pembanguan Nasional Veteran Yogyakarta",
+        "Universitas Pembangunan Veteran Yogyakarta",
+        "UPN Veteran Yogyakarta",
+        "UPNVY"
+      ]
+    },
+    {
+      "kode": "001063",
+      "name": "Universitas Singaperbangsa Karawang",
+      "category": "PTN",
+      "aliases": [
+        "Universitas Singaperbangsa Karawang",
+        "Universitas Singaperbangsa",
+        "Universitas Singaperbangsa Karawang, Karawang",
+        "UNSIKA"
+      ]
+    },
+    {
+      "kode": "002001",
+      "name": "Institut Teknologi Bandung",
+      "category": "PTN",
+      "aliases": [
+        "Institut Teknologi Bandung",
+        "Institut Teknologi Bandung, Bandung",
+        "ITB",
+        "Bandung Institute of Technology"
+      ]
+    },
+    {
+      "kode": "002002",
+      "name": "Institut Teknologi Sepuluh Nopember",
+      "category": "PTN",
+      "aliases": [
+        "Institut Teknologi Sepuluh Nopember",
+        "Institut Teknologi Sepuluh Nopember, Surabaya",
+        "Institut Teknologi Sepuluh November",
+        "ITS",
+        "Institut Teknologi Sepuluh Nopember Surabaya"
+      ]
+    },
+    {
+      "kode": "002003",
+      "name": "Institut Pertanian Bogor",
+      "category": "PTN",
+      "aliases": [
+        "Institut Pertanian Bogor",
+        "Institut Pertanian Bogor, Bogor",
+        "IPB",
+        "IPB University"
+      ]
+    },
+    {
+      "kode": "002005",
+      "name": "Institut Seni Indonesia Yogyakarta",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Indonesia Yogyakarta"
+      ]
+    },
+    {
+      "kode": "002007",
+      "name": "Institut Seni Indonesia Denpasar",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Indonesia Denpasar"
+      ]
+    },
+    {
+      "kode": "002008",
+      "name": "Institut Seni Indonesia Surakarta",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Indonesia Surakarta"
+      ]
+    },
+    {
+      "kode": "002009",
+      "name": "Institut Seni Indonesia Padang Panjang",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Indonesia Padang Panjang"
+      ]
+    },
+    {
+      "kode": "002010",
+      "name": "Institut Seni Budaya Indonesia Bandung",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Budaya Indonesia Bandung"
+      ]
+    },
+    {
+      "kode": "002011",
+      "name": "Institut Seni Budaya Indonesia Aceh",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Budaya Indonesia Aceh"
+      ]
+    },
+    {
+      "kode": "002012",
+      "name": "Institut Seni Budaya Indonesia Tanah Papua",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Budaya Indonesia Tanah Papua"
+      ]
+    },
+    {
+      "kode": "002013",
+      "name": "Institut Teknologi Kalimantan",
+      "category": "PTN",
+      "aliases": [
+        "Institut Teknologi Kalimantan",
+        "ITK",
+        "Institut Teknologi Kalimantan Balikpapan"
+      ]
+    },
+    {
+      "kode": "002014",
+      "name": "Institut Teknologi Sumatera",
+      "category": "PTN",
+      "aliases": [
+        "Institut Teknologi Sumatera",
+        "Institut Teknologi Sumatera, Lampung Selatan",
+        "ITERA",
+        "Institut Teknologi Sumatera Lampung"
+      ]
+    },
+    {
+      "kode": "002015",
+      "name": "Institut Teknologi Bacharuddin Jusuf Habibie",
+      "category": "PTN",
+      "aliases": [
+        "Institut Teknologi Bacharuddin Jusuf Habibie",
+        "ITH",
+        "Institut Teknologi B.J. Habibie",
+        "Institut Teknologi BJ Habibie",
+        "Institut Teknologi Bacharuddin Jusuf Habibie Parepare"
+      ]
+    },
+    {
+      "kode": "002016",
+      "name": "Institut Seni Indonesia Bali",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Indonesia Bali"
+      ]
+    },
+    {
+      "kode": "003002",
+      "name": "Institut Seni Indonesia Padang Panjang",
+      "category": "PTN",
+      "aliases": [
+        "Institut Seni Indonesia Padang Panjang"
+      ]
+    },
+    {
+      "kode": "005001",
+      "name": "Politeknik Manufaktur Bandung",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Manufaktur Bandung",
+        "Politeknik Manufaktur Negeri Bandung"
+      ]
+    },
+    {
+      "kode": "005002",
+      "name": "Politeknik Negeri Jakarta",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Jakarta"
+      ]
+    },
+    {
+      "kode": "005003",
+      "name": "Politeknik Negeri Medan",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Medan"
+      ]
+    },
+    {
+      "kode": "005004",
+      "name": "Politeknik Negeri Bandung",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Bandung"
+      ]
+    },
+    {
+      "kode": "005005",
+      "name": "Politeknik Negeri Semarang",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Semarang"
+      ]
+    },
+    {
+      "kode": "005006",
+      "name": "Politeknik Negeri Sriwijaya",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Sriwijaya"
+      ]
+    },
+    {
+      "kode": "005007",
+      "name": "Politeknik Negeri Lampung",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Lampung",
+        "Politeknik Negeri Lampung, Bandar Lampung"
+      ]
+    },
+    {
+      "kode": "005008",
+      "name": "Politeknik Negeri Ambon",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Ambon"
+      ]
+    },
+    {
+      "kode": "005009",
+      "name": "Politeknik Negeri Padang",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Padang"
+      ]
+    },
+    {
+      "kode": "005010",
+      "name": "Politeknik Negeri Bali",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Bali"
+      ]
+    },
+    {
+      "kode": "005011",
+      "name": "Politeknik Negeri Pontianak",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Pontianak"
+      ]
+    },
+    {
+      "kode": "005012",
+      "name": "Politeknik Negeri Ujung Pandang",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Ujung Pandang"
+      ]
+    },
+    {
+      "kode": "005013",
+      "name": "Politeknik Negeri Manado",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Manado"
+      ]
+    },
+    {
+      "kode": "005014",
+      "name": "Politeknik Perkapalan Negeri Surabaya",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Perkapalan Negeri Surabaya"
+      ]
+    },
+    {
+      "kode": "005015",
+      "name": "Politeknik Negeri Banjarmasin",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Banjarmasin"
+      ]
+    },
+    {
+      "kode": "005016",
+      "name": "Politeknik Negeri Lhokseumawe",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Lhokseumawe"
+      ]
+    },
+    {
+      "kode": "005017",
+      "name": "Politeknik Negeri Kupang",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Kupang"
+      ]
+    },
+    {
+      "kode": "005018",
+      "name": "Politeknik Elektronik Negeri Surabaya",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Elektronik Negeri Surabaya",
+        "Politeknik Elektronika Negeri Surabaya",
+        "Politeknik Elektronika Surabaya"
+      ]
+    },
+    {
+      "kode": "005019",
+      "name": "Politeknik Negeri Jember",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Jember",
+        "Politeknik Negeri Jember, Jember"
+      ]
+    },
+    {
+      "kode": "005020",
+      "name": "Politeknik Pertanian Negeri Pangkajene Dan Kepulauan",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Pertanian Negeri Pangkajene Dan Kepulauan",
+        "Politeknik Pertanian Negeri Pangkajene Kepulauan"
+      ]
+    },
+    {
+      "kode": "005021",
+      "name": "Politeknik Pertanian Negeri Kupang",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Pertanian Negeri Kupang"
+      ]
+    },
+    {
+      "kode": "005022",
+      "name": "Politeknik Perikanan Negeri Tual",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Perikanan Negeri Tual"
+      ]
+    },
+    {
+      "kode": "005023",
+      "name": "Politeknik Negeri Malang",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Malang"
+      ]
+    },
+    {
+      "kode": "005024",
+      "name": "Politeknik Pertanian Negeri Samarinda",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Pertanian Negeri Samarinda"
+      ]
+    },
+    {
+      "kode": "005025",
+      "name": "Politeknik Pertanian Negeri Payakumbuh",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Pertanian Negeri Payakumbuh",
+        "Politeknik Pertanian Negeri Payakumbuh, Lima Puluh Kota"
+      ]
+    },
+    {
+      "kode": "005026",
+      "name": "Politeknik Negeri Samarinda",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Samarinda"
+      ]
+    },
+    {
+      "kode": "005027",
+      "name": "Politeknik Negeri Media Kreatif",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Media Kreatif"
+      ]
+    },
+    {
+      "kode": "005028",
+      "name": "Politeknik Manufaktur Negeri Bangka Belitung",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Manufaktur Negeri Bangka Belitung",
+        "Politeknik Manufaktur Negeri Bangka Belitung, Bangka"
+      ]
+    },
+    {
+      "kode": "005029",
+      "name": "Politeknik Negeri Batam",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Batam"
+      ]
+    },
+    {
+      "kode": "005030",
+      "name": "Politeknik Negeri Nusa Utara",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Nusa Utara",
+        "Politeknik Negeri Nusa Utara, Tahuna Sulawesi Utara"
+      ]
+    },
+    {
+      "kode": "005031",
+      "name": "Politeknik Negeri Bengkalis",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Bengkalis"
+      ]
+    },
+    {
+      "kode": "005032",
+      "name": "Politeknik Negeri Balikpapan",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Balikpapan"
+      ]
+    },
+    {
+      "kode": "005033",
+      "name": "Politeknik Negeri Madura",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Madura",
+        "Politeknik Negeri Madura, Sampang"
+      ]
+    },
+    {
+      "kode": "005034",
+      "name": "Politeknik Maritim Negeri Indonesia",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Maritim Negeri Indonesia"
+      ]
+    },
+    {
+      "kode": "005035",
+      "name": "Politeknik Negeri Banyuwangi",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Banyuwangi"
+      ]
+    },
+    {
+      "kode": "005036",
+      "name": "Politeknik Negeri Madiun",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Madiun"
+      ]
+    },
+    {
+      "kode": "005037",
+      "name": "Politeknik Negeri Fakfak",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Fakfak"
+      ]
+    },
+    {
+      "kode": "005038",
+      "name": "Politeknik Negeri Sambas",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Sambas"
+      ]
+    },
+    {
+      "kode": "005039",
+      "name": "Politeknik Negeri Tanah Laut",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Tanah Laut"
+      ]
+    },
+    {
+      "kode": "005040",
+      "name": "Politeknik Negeri Subang",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Subang",
+        "Politeknik Negeri Subang, Subang"
+      ]
+    },
+    {
+      "kode": "005041",
+      "name": "Politeknik Negeri Ketapang",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Ketapang"
+      ]
+    },
+    {
+      "kode": "005042",
+      "name": "Politeknik Negeri Cilacap",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Cilacap"
+      ]
+    },
+    {
+      "kode": "005043",
+      "name": "Politeknik Negeri Indramayu",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Indramayu",
+        "Politeknik Negeri Indramayu, Indramayu"
+      ]
+    },
+    {
+      "kode": "005044",
+      "name": "Politeknik Negeri Nunukan",
+      "category": "PTN",
+      "aliases": [
+        "Politeknik Negeri Nunukan"
+      ]
+    },
+    {
+      "kode": "006001",
+      "name": "Akademi Komunitas Negeri Pacitan",
+      "category": "PTN",
+      "aliases": [
+        "Akademi Komunitas Negeri Pacitan"
+      ]
+    },
+    {
+      "kode": "006002",
+      "name": "Akademi Komunitas Negeri Putra Sang Fajar Blitar",
+      "category": "PTN",
+      "aliases": [
+        "Akademi Komunitas Negeri Putra Sang Fajar Blitar"
+      ]
+    },
+    {
+      "kode": "006003",
+      "name": "Akademi Komunitas Negeri Aceh Barat",
+      "category": "PTN",
+      "aliases": [
+        "Akademi Komunitas Negeri Aceh Barat"
+      ]
+    },
+    {
+      "kode": "006004",
+      "name": "Akademi Komunitas Negeri Rejang Lebong",
+      "category": "PTN",
+      "aliases": [
+        "Akademi Komunitas Negeri Rejang Lebong"
+      ]
+    },
+    {
+      "kode": "006005",
+      "name": "Akademi Komunitas Negeri Seni Dan Budaya Yogyakarta",
+      "category": "PTN",
+      "aliases": [
+        "Akademi Komunitas Negeri Seni Dan Budaya Yogyakarta"
+      ]
+    },
+    {
+      "kode": "201001",
+      "name": "Universitas Islam Negeri Syarif Hidayatullah",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Syarif Hidayatullah",
+        "Universitas Islam Negeri Syarif Hidayatullah Jakarta",
+        "Universitas Islam Negeri Syarif Hidayatullah Jakarta, Jakarta",
+        "Universitas Islam Negeri Syarif Hidayatullah Jakarta, Tangerang Selatan",
+        "Universitas Islam Negeri Syarif Hidayatullah, Tangerang Selatan"
+      ]
+    },
+    {
+      "kode": "201002",
+      "name": "Universitas Islam Negeri (uin) Sunan Kalijaga Yogyakarta",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri (uin) Sunan Kalijaga Yogyakarta",
+        "Universitas Islam Negeri Suinan Kalijaga",
+        "Universitas Islam Negeri Sunan Kalijaga",
+        "Universitas Islam Negeri Sunan Kalijaga Yogyakarta",
+        "Universitas Islam Negeri Sunan Kalijaga Yogyakarta, Sleman"
+      ]
+    },
+    {
+      "kode": "201003",
+      "name": "Universitas Islam Negeri Maulana Malik Ibrahim",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Maulana Malik Ibrahim",
+        "Universitas Islam Negeri Maulana Malik Ibrahim Malang",
+        "Universitas Islam Negeri Maulana Malik Ibrahim Malang, Malang",
+        "Universitas Islam Negeri Maulana Malik Ibrahim Malang. Malang",
+        "Universitas Islam Negeri Maulana Malik Ibrahim, Malang"
+      ]
+    },
+    {
+      "kode": "201004",
+      "name": "Universitas Islam Negeri Sunan Gunung Djati",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sunan Gunung Djati",
+        "Universitas Islam Negeri Sunan Gunung Djati Bandung",
+        "Universitas Islam Negeri Sunan Gunung Jati",
+        "Universitas Islam Negeri Sunan Gunung Jati Bandung"
+      ]
+    },
+    {
+      "kode": "201005",
+      "name": "Universitas Islam Negeri Sultan Syarif Kasim",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sultan Syarif Kasim",
+        "Universitas Islam Negeri Sultan Syarif Kasim Riau",
+        "Universitas Islam Negeri Sultan Syarif Kasim Riau, Pekanbaru",
+        "Universitas Islam Negeri Sulthan Syarif Kasim",
+        "Universitas Islam Negeri Sulthan Syarif Kasim Riau"
+      ]
+    },
+    {
+      "kode": "201006",
+      "name": "Universitas Islam Negeri Alauddin",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Alauddin",
+        "Universitas Islam Negeri Alauddin Makassar",
+        "Universitas Islam Negeri Alauddin Makassar, Makassar",
+        "Universitas Islam Negeri Alauddin, Makassar"
+      ]
+    },
+    {
+      "kode": "201007",
+      "name": "Universitas Islam Negeri Sunan Ampel",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sunan Ampel",
+        "Universitas Islam Negeri Sunan Ampel Surabaya",
+        "Universitas Islam Negeri Sunan Ampel Surabaya, Surabaya"
+      ]
+    },
+    {
+      "kode": "201008",
+      "name": "Universitas Islam Negeri Sumatera Utara",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sumatera Utara",
+        "Universitas Islam Negeri Sumatera Utara Medan",
+        "Universitas Islam Negeri Sumatera Utara Medan, Medan"
+      ]
+    },
+    {
+      "kode": "201009",
+      "name": "Universitas Islam Negeri Raden Fatah",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Raden Fatah",
+        "Universitas Islam Negeri Raden Fatah Palembang"
+      ]
+    },
+    {
+      "kode": "201010",
+      "name": "Universitas Islam Negeri Walisongo",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Walisongo",
+        "Universitas Islam Negeri Walisongo Semarang",
+        "Universitas Islam Negeri Walisongo Semarang, Semarang",
+        "Universitas Islam Negeri Walisongo Semarang,semarang",
+        "Universitas Walisongo Semarang"
+      ]
+    },
+    {
+      "kode": "201011",
+      "name": "Universitas Islam Negeri Ar-raniry Banda Aceh",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Ar-raniry Banda Aceh"
+      ]
+    },
+    {
+      "kode": "201012",
+      "name": "Universitas Islam Negeri Sultan Maulana Hasanuddin Banten",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sultan Maulana Hasanuddin Banten"
+      ]
+    },
+    {
+      "kode": "201013",
+      "name": "Universitas Islam Negeri Imam Bonjol",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Imam Bonjol",
+        "Universitas Islam Negeri Imam Bonjol Padang",
+        "Institut Agama Islam Negeri Imam Bonjol"
+      ]
+    },
+    {
+      "kode": "201014",
+      "name": "Universitas Islam Negeri Raden Intan",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Raden Intan",
+        "Universitas Islam Negeri Raden Intan Lampung",
+        "Universitas Islam Negeri Raden Intan Lampung, Bandar Lampung"
+      ]
+    },
+    {
+      "kode": "201015",
+      "name": "Universitas Islam Negeri Mataram",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Mataram",
+        "Universitas Islam Negeri Mataram, Mataram"
+      ]
+    },
+    {
+      "kode": "201016",
+      "name": "Universitas Islam Negeri Sultan Thaha Saifuddin Jambi",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sultan Thaha Saifuddin Jambi",
+        "Universitas Islam Negeri Sulthan Thaha Saifuddin",
+        "Universitas Islam Negeri Sulthan Thaha Saifuddin Jambi",
+        "Universitas Islam Negeri Sulthan Thaha Saifuddin Jambi, Muaro Jambi"
+      ]
+    },
+    {
+      "kode": "201017",
+      "name": "Universitas Islam Negeri Antasari Banjarmasin",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Antasari Banjarmasin"
+      ]
+    },
+    {
+      "kode": "201018",
+      "name": "Universitas Islam Internasional Indonesia",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Internasional Indonesia"
+      ]
+    },
+    {
+      "kode": "201019",
+      "name": "Universitas Islam Negeri Sayyid Ali Rahmatullah Tulungagung",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sayyid Ali Rahmatullah Tulungagung"
+      ]
+    },
+    {
+      "kode": "201020",
+      "name": "Universitas Islam Negeri Profesor Kiai Haji Saifuddin",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Profesor Kiai Haji Saifuddin",
+        "Universitas Islam Negeri Profesor Kiai Haji Saifuddin Zuhri Purwokerto"
+      ]
+    },
+    {
+      "kode": "201021",
+      "name": "Universitas Islam Negeri Raden Mas Said Surakarta",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Raden Mas Said Surakarta"
+      ]
+    },
+    {
+      "kode": "201022",
+      "name": "Universitas Islam Negeri Sultan Aji Muhammad Idris",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sultan Aji Muhammad Idris",
+        "Universitas Islam Negeri Sultan Aji Muhammad Idris Samarinda"
+      ]
+    },
+    {
+      "kode": "201023",
+      "name": "Universitas Islam Negeri Kiai Haji Achmad Siddiq Jember",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Kiai Haji Achmad Siddiq Jember"
+      ]
+    },
+    {
+      "kode": "201024",
+      "name": "Universitas Islam Negeri Fatmawati Sukarno Bengkulu",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Fatmawati Sukarno Bengkulu"
+      ]
+    },
+    {
+      "kode": "201025",
+      "name": "Universitas Islam Negeri Datokarama Palu",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Datokarama Palu"
+      ]
+    },
+    {
+      "kode": "201026",
+      "name": "Universitas Islam Negeri Mahmud Yunus Batusangkar",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Mahmud Yunus Batusangkar"
+      ]
+    },
+    {
+      "kode": "201027",
+      "name": "Universitas Islam Negeri Sjech M Djamil Djambek Bukittinggi",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sjech M Djamil Djambek Bukittinggi",
+        "Universitas Islam Negeri Sjech M. Djamil Djambek Bukittinggi"
+      ]
+    },
+    {
+      "kode": "201028",
+      "name": "Universitas Islam Negeri K.h. Abdurrahman Wahid Pekalongan",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri K.h. Abdurrahman Wahid Pekalongan",
+        "Universitas Islam Negeri K.h. Abdurrahman Wahid Pekalongan, Pekalongan"
+      ]
+    },
+    {
+      "kode": "201029",
+      "name": "Universitas Islam Negeri Syekh Aii Hasan Ahmad Addary Padangsidimpuan",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Syekh Aii Hasan Ahmad Addary Padangsidimpuan",
+        "Universitas Islam Negeri Syekh Ali Hasan Ahmad Addary Padangsidempuan",
+        "Universitas Islam Negeri Syekh Ali Hasan Ahmad Addary Padangsidimpuan"
+      ]
+    },
+    {
+      "kode": "201030",
+      "name": "Universitas Islam Negeri Salatiga",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Salatiga"
+      ]
+    },
+    {
+      "kode": "201031",
+      "name": "Universitas Islam Negeri Siber Syekh Nurjati Cirebon",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Siber Syekh Nurjati Cirebon",
+        "Institut Agama Islam Negeri Syekh Nurjati Cirebon"
+      ]
+    },
+    {
+      "kode": "201032",
+      "name": "Universitas Islam Negeri Kiai Ageng Muhammad Besari Ponorogo",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Kiai Ageng Muhammad Besari Ponorogo",
+        "Institut Agama Islam Negeri Ponorogo"
+      ]
+    },
+    {
+      "kode": "201033",
+      "name": "Universitas Islam Negeri Jurai Siwo Lampung",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Jurai Siwo Lampung",
+        "Institut Agama Islam Negeri Metro"
+      ]
+    },
+    {
+      "kode": "201034",
+      "name": "Universitas Islam Negeri Palangka Raya",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Palangka Raya"
+      ]
+    },
+    {
+      "kode": "201035",
+      "name": "Universitas Islam Negeri Syekh Wasil Kediri",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Syekh Wasil Kediri",
+        "Universitas Isluniversitas Islam Negeri Syekh Wasil Kediri",
+        "Institut Agama Islam Negeri Kediri"
+      ]
+    },
+    {
+      "kode": "201036",
+      "name": "Universitas Islam Negeri Madura",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Madura"
+      ]
+    },
+    {
+      "kode": "201037",
+      "name": "Universitas Islam Negeri Sultanah Nahrasiyah Lhokseumawe",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sultanah Nahrasiyah Lhokseumawe"
+      ]
+    },
+    {
+      "kode": "201038",
+      "name": "Universitas Islam Negeri Abdul Muthalib Sangadji Ambon",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Abdul Muthalib Sangadji Ambon"
+      ]
+    },
+    {
+      "kode": "201039",
+      "name": "Universitas Islam Negeri Palopo",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Palopo"
+      ]
+    },
+    {
+      "kode": "201040",
+      "name": "Universitas Islam Negeri Sunan Kudus",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sunan Kudus"
+      ]
+    },
+    {
+      "kode": "201041",
+      "name": "Universitas Islam Negeri Kendari",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Kendari"
+      ]
+    },
+    {
+      "kode": "202001",
+      "name": "Institut Agama Islam Negeri Imam Bonjol",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Imam Bonjol"
+      ]
+    },
+    {
+      "kode": "202002",
+      "name": "Institut Agama Islam Negeri Raden Fatah Palembang",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Raden Fatah Palembang"
+      ]
+    },
+    {
+      "kode": "202003",
+      "name": "Institut Agama Islam Negeri Sultan Maulana Hasanuddin",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Sultan Maulana Hasanuddin",
+        "Institut Agama Islam Negeri Sultan Maulana Hasanuddin Banten"
+      ]
+    },
+    {
+      "kode": "202004",
+      "name": "Institut Agama Islam Negeri Sultan Thaha Saifudin Jambi",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Sultan Thaha Saifudin Jambi",
+        "Institut Agama Islam Negeri Sulthan Thaha Saifuddin"
+      ]
+    },
+    {
+      "kode": "202005",
+      "name": "Universitas Islam Negeri Sunan Ampel Surabaya",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Sunan Ampel Surabaya",
+        "Institut Agama Islam Negeri (iain) Sunan Ampel",
+        "Institut Agama Islam Negeri Sunan Ampel Surabaya"
+      ]
+    },
+    {
+      "kode": "202006",
+      "name": "Institut Agama Islam Negeri Surakarta",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Surakarta"
+      ]
+    },
+    {
+      "kode": "202007",
+      "name": "Institut Agama Islam Negeri Syekh Nurjati Cirebon",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Syekh Nurjati Cirebon",
+        "Sekolah Tinggi Agama Islam Negeri (stain) Cirebon"
+      ]
+    },
+    {
+      "kode": "202008",
+      "name": "Institut Agama Islam Negeri Walisongo Semarang",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Walisongo Semarang"
+      ]
+    },
+    {
+      "kode": "202009",
+      "name": "Institut Agama Islam Negeri Ambon",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Ambon",
+        "Sekolah Tinggi Agama Islam Negeri (stain) Ambon"
+      ]
+    },
+    {
+      "kode": "202010",
+      "name": "Institut Agama Islam Negeri Sultan Amai Gorontalo",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Sultan Amai Gorontalo"
+      ]
+    },
+    {
+      "kode": "202011",
+      "name": "Institut Agama Islam Negeri Antasari",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Antasari",
+        "Institut Agama Islam Negeri Antasari Banjarmasin"
+      ]
+    },
+    {
+      "kode": "202012",
+      "name": "Institut Agama Islam Negeri (iain) Sumatera Utara",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri (iain) Sumatera Utara",
+        "Institut Agama Islam Negeri Sumatera Utara"
+      ]
+    },
+    {
+      "kode": "202013",
+      "name": "Institut Agama Islam Negeri Raden Intan",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Raden Intan",
+        "Institut Agama Islam Negeri Raden Intan Bandar Lampung"
+      ]
+    },
+    {
+      "kode": "202014",
+      "name": "Universitas Islam Negeri Mataram",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Mataram",
+        "Institut Agama Islam Negeri Mataram"
+      ]
+    },
+    {
+      "kode": "202015",
+      "name": "Universitas Islam Negeri Ar-raniry Banda Aceh",
+      "category": "PTKIN",
+      "aliases": [
+        "Universitas Islam Negeri Ar-raniry Banda Aceh",
+        "Institut Agama Islam Negeri Ar-raniry"
+      ]
+    },
+    {
+      "kode": "202016",
+      "name": "Institut Agama Islam Negeri Bengkulu",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Bengkulu"
+      ]
+    },
+    {
+      "kode": "202017",
+      "name": "Institut Agama Islam Negeri Tulungagung",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Tulungagung"
+      ]
+    },
+    {
+      "kode": "202018",
+      "name": "Institut Agama Islam Negeri Padangsidimpuan",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Padangsidimpuan"
+      ]
+    },
+    {
+      "kode": "202019",
+      "name": "Institut Agama Islam Negeri Palu",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Palu"
+      ]
+    },
+    {
+      "kode": "202020",
+      "name": "Institut Agama Islam Negeri Manado",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Manado"
+      ]
+    },
+    {
+      "kode": "202021",
+      "name": "Institut Agama Islam Negeri Palopo",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Palopo"
+      ]
+    },
+    {
+      "kode": "202022",
+      "name": "Institut Agama Islam Negeri Kendari",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Kendari"
+      ]
+    },
+    {
+      "kode": "202023",
+      "name": "Institut Agama Islam Negeri Salatiga",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Salatiga",
+        "Sekolah Tinggi Agama Islam Negeri Salatiga"
+      ]
+    },
+    {
+      "kode": "202024",
+      "name": "Institut Agama Islam Negeri Ternate",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Ternate"
+      ]
+    },
+    {
+      "kode": "202025",
+      "name": "Institut Agama Islam Negeri Langsa",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Langsa"
+      ]
+    },
+    {
+      "kode": "202026",
+      "name": "Institut Agama Islam Negeri Palangkaraya",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Palangkaraya"
+      ]
+    },
+    {
+      "kode": "202027",
+      "name": "Institut Agama Islam Negeri Samarinda",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Samarinda"
+      ]
+    },
+    {
+      "kode": "202028",
+      "name": "Institut Agama Islam Negeri Jember",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Jember"
+      ]
+    },
+    {
+      "kode": "202029",
+      "name": "Institut Agama Islam Negeri Purwokerto",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Purwokerto"
+      ]
+    },
+    {
+      "kode": "202030",
+      "name": "Institut Agama Islam Negeri Pontianak",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Pontianak"
+      ]
+    },
+    {
+      "kode": "202031",
+      "name": "Institut Agama Islam Negeri Bukit Tinggi",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Bukit Tinggi",
+        "Institut Agama Islam Negeri Bukittinggi"
+      ]
+    },
+    {
+      "kode": "202032",
+      "name": "Institut Agama Islam Negeri Batusangkar",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Batusangkar",
+        "Institut Agama Islam Negeri Mahmud Yunus Batusangkar"
+      ]
+    },
+    {
+      "kode": "202033",
+      "name": "Institut Agama Islam Negeri Metro",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Metro"
+      ]
+    },
+    {
+      "kode": "202034",
+      "name": "Institut Agama Islam Negeri Pekalongan",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Pekalongan"
+      ]
+    },
+    {
+      "kode": "202035",
+      "name": "Institut Agama Islam Negeri Ponorogo",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Ponorogo"
+      ]
+    },
+    {
+      "kode": "202036",
+      "name": "Institut Agama Islam Negeri Kerinci",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Kerinci"
+      ]
+    },
+    {
+      "kode": "202037",
+      "name": "Institut Agama Islam Negeri Lhokseumawe",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Lhokseumawe"
+      ]
+    },
+    {
+      "kode": "202038",
+      "name": "Institut Agama Islam Negeri Parepare",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Parepare"
+      ]
+    },
+    {
+      "kode": "202039",
+      "name": "Institut Agama Islam Negeri Curup",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Curup"
+      ]
+    },
+    {
+      "kode": "202040",
+      "name": "Institut Agama Islam Negeri Fattahul Muluk Papua",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Fattahul Muluk Papua"
+      ]
+    },
+    {
+      "kode": "202041",
+      "name": "Institut Agama Islam Negeri Kudus",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Kudus"
+      ]
+    },
+    {
+      "kode": "202042",
+      "name": "Institut Agama Islam Negeri Madura",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Madura"
+      ]
+    },
+    {
+      "kode": "202043",
+      "name": "Institut Agama Islam Negeri Syaikh Abdurrahman Siddik Bangka Belitung",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Syaikh Abdurrahman Siddik Bangka Belitung"
+      ]
+    },
+    {
+      "kode": "202044",
+      "name": "Institut Agama Islam Negeri Bone",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Bone"
+      ]
+    },
+    {
+      "kode": "202045",
+      "name": "Institut Agama Islam Negeri Kediri",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Kediri",
+        "Sekolah Tinggi Agama Islam Negeri Kediri"
+      ]
+    },
+    {
+      "kode": "202046",
+      "name": "Institut Agama Islam Negeri Sorong",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Sorong"
+      ]
+    },
+    {
+      "kode": "202047",
+      "name": "Institut Agama Islam Negeri Takengon",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Takengon"
+      ]
+    },
+    {
+      "kode": "202048",
+      "name": "Institut Agama Islam Negeri Datuk Laksemana Bengkalis",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Datuk Laksemana Bengkalis"
+      ]
+    },
+    {
+      "kode": "203001",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Surakarta",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Surakarta"
+      ]
+    },
+    {
+      "kode": "203002",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Prof. Dr. Mahmud Yunus",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Prof. Dr. Mahmud Yunus",
+        "Sekolah Tinggi Agama Islam Negeri Batusangkar"
+      ]
+    },
+    {
+      "kode": "203004",
+      "name": "Sekolah Tinggi Agama Islam Negeri Manado",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Manado"
+      ]
+    },
+    {
+      "kode": "203005",
+      "name": "Institut Agama Islam Negeri Padangsidempuan",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Padangsidempuan",
+        "Institut Agama Islam Negeri Padangsidimpuan",
+        "Sekolah Tinggi Agama Islam Negeri (stain) Padang Sidempuan Sumatra Utara",
+        "Sekolah Tinggi Agama Islam Negeri Padang Sidempuan"
+      ]
+    },
+    {
+      "kode": "203006",
+      "name": "Sekolah Tinggi Agama Islam Negeri Palopo",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Palopo"
+      ]
+    },
+    {
+      "kode": "203007",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Pamekasan",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Pamekasan",
+        "Sekolah Tinggi Agama Islam Negeri Pamekasan"
+      ]
+    },
+    {
+      "kode": "203008",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Pare-pare",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Pare-pare",
+        "Sekolah Tinggi Agama Islam Negeri Pare-pare"
+      ]
+    },
+    {
+      "kode": "203009",
+      "name": "Sekolah Tinggi Agama Islam Negeri Pekalongan",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Pekalongan"
+      ]
+    },
+    {
+      "kode": "203010",
+      "name": "Institut Agama Islam Negeri Ponorogo",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Ponorogo",
+        "Sekolah Tinggi Agama Islam Negeri Ponorogo"
+      ]
+    },
+    {
+      "kode": "203011",
+      "name": "Sekolah Tinggi Agama Islam Negeri Pontianak",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Pontianak"
+      ]
+    },
+    {
+      "kode": "203012",
+      "name": "Sekolah Tinggi Agama Islam Negeri Bukittinggi",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Bukittinggi",
+        "Sekolah Tinggi Agama Islam Negeri Sjech M. Djamil Djambek"
+      ]
+    },
+    {
+      "kode": "203013",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Sultan Qaimuddin",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Sultan Qaimuddin",
+        "Sekolah Tinggi Agama Islam Negeri Sultan Qaimuddin",
+        "Sekolah Tinggi Agama Islam Negeri Sultan Qaimuddin Kendari"
+      ]
+    },
+    {
+      "kode": "203014",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Abdurrahman Siddik Bangka Belitung",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Abdurrahman Siddik Bangka Belitung",
+        "Sekolah Tinggi Agama Islam Negeri (stain) Syaikh Abdurrahman Siddik Bangka Belitung",
+        "Sekolah Tinggi Agama Islam Negeri Syaikh Abdurrahman Siddik Bangka Belitung"
+      ]
+    },
+    {
+      "kode": "203015",
+      "name": "Sekolah Tinggi Agama Islam Negeri Tulungagung",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Tulungagung"
+      ]
+    },
+    {
+      "kode": "203016",
+      "name": "Sekolah Tinggi Agama Islam Negeri Salatiga",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Salatiga"
+      ]
+    },
+    {
+      "kode": "203017",
+      "name": "Sekolah Tinggi Agama Islam Negeri Kudus",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Kudus"
+      ]
+    },
+    {
+      "kode": "203018",
+      "name": "Sekolah Tinggi Agama Islam Negeri Malikussaleh",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Malikussaleh",
+        "Sekolah Tinggi Agama Islam Negeri Malikussaleh Lhokseumawe"
+      ]
+    },
+    {
+      "kode": "203019",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Al-fatah Jayapura",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Al-fatah Jayapura",
+        "Sekolah Tinggi Agama Islam Negeri Al-fatah Jayapura"
+      ]
+    },
+    {
+      "kode": "203020",
+      "name": "Sekolah Tinggi Agama Islam Negeri Zawiyah Cot Kala Langsa",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Zawiyah Cot Kala Langsa"
+      ]
+    },
+    {
+      "kode": "203021",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Bengkulu",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Bengkulu",
+        "Sekolah Tinggi Agama Islam Negeri Curup"
+      ]
+    },
+    {
+      "kode": "203022",
+      "name": "Institut Agama Islam Negeri Ternate",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Ternate",
+        "Sekolah Tinggi Agama Islam Negeri Ternate"
+      ]
+    },
+    {
+      "kode": "203023",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Watampone",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Watampone",
+        "Sekolah Tinggi Agama Islam Negeri Watampone"
+      ]
+    },
+    {
+      "kode": "203024",
+      "name": "Institut Agama Islam Negeri Palu",
+      "category": "PTKIN",
+      "aliases": [
+        "Institut Agama Islam Negeri Palu",
+        "Sekolah Tinggi Agama Islam Negeri Datokarama Palu"
+      ]
+    },
+    {
+      "kode": "203025",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Palangkaraya",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Palangkaraya",
+        "Sekolah Tinggi Agama Islam Negeri Palangka Raya"
+      ]
+    },
+    {
+      "kode": "203026",
+      "name": "Sekolah Tinggi Agama Islam Negeri Samarinda",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Samarinda"
+      ]
+    },
+    {
+      "kode": "203027",
+      "name": "Sekolah Tinggi Agama Islam Negeri Kerinci",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Kerinci",
+        "Sekolah Tinggi Agama Islam Negeri Kerinci Sungai Penuh"
+      ]
+    },
+    {
+      "kode": "203028",
+      "name": "Sekolah Tinggi Agama Islam Negeri Jurai Siwo Metro",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Jurai Siwo Metro"
+      ]
+    },
+    {
+      "kode": "203029",
+      "name": "Sekolah Tinggi Agama Islam Negeri Jember",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Jember"
+      ]
+    },
+    {
+      "kode": "203030",
+      "name": "Sekolah Tinggi Agama Islam Negeri (stain) Kediri",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri (stain) Kediri",
+        "Sekolah Tinggi Agama Islam Negeri Kediri"
+      ]
+    },
+    {
+      "kode": "203031",
+      "name": "Sekolah Tinggi Agama Islam Negeri Purwokerto",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Purwokerto"
+      ]
+    },
+    {
+      "kode": "203032",
+      "name": "Sekolah Tinggi Agama Islam Negeri Sorong",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Sorong"
+      ]
+    },
+    {
+      "kode": "203033",
+      "name": "Sekolah Tinggi Agama Islam Gajah Putih Takengon",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Gajah Putih Takengon",
+        "Sekolah Tinggi Agama Islam Negeri Gajah Putih Takengon"
+      ]
+    },
+    {
+      "kode": "203034",
+      "name": "Sekolah Tinggi Agama Islam Negeri Teungku Dirundeng Meulaboh",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Teungku Dirundeng Meulaboh"
+      ]
+    },
+    {
+      "kode": "203035",
+      "name": "Sekolah Tinggi Agama Islam Negeri Bengkalis",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Bengkalis"
+      ]
+    },
+    {
+      "kode": "203036",
+      "name": "Sekolah Tinggi Agama Islam Negeri Majene",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Majene"
+      ]
+    },
+    {
+      "kode": "203037",
+      "name": "Sekolah Tinggi Agama Islam Negeri Mandailing Natal",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Mandailing Natal"
+      ]
+    },
+    {
+      "kode": "203038",
+      "name": "Sekolah Tinggi Agama Islam Negeri Sultan Abdurrahman Kepulauan Riau",
+      "category": "PTKIN",
+      "aliases": [
+        "Sekolah Tinggi Agama Islam Negeri Sultan Abdurrahman Kepulauan Riau"
+      ]
+    },
+    {
+      "kode": "222001",
+      "name": "Institut Agama Kristen Negeri Tarutung",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Kristen Negeri Tarutung"
+      ]
+    },
+    {
+      "kode": "222002",
+      "name": "Institut Agama Kristen Negeri Manado",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Kristen Negeri Manado"
+      ]
+    },
+    {
+      "kode": "222003",
+      "name": "Institut Agama Kristen Negeri Ambon",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Kristen Negeri Ambon"
+      ]
+    },
+    {
+      "kode": "222004",
+      "name": "Institut Agama Kristen Negeri Toraja",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Kristen Negeri Toraja"
+      ]
+    },
+    {
+      "kode": "222005",
+      "name": "Institut Agama Kristen Negeri Kupang",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Kristen Negeri Kupang"
+      ]
+    },
+    {
+      "kode": "222006",
+      "name": "Institut Agama Kristen Negeri Palangka Raya",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Kristen Negeri Palangka Raya"
+      ]
+    },
+    {
+      "kode": "223001",
+      "name": "Sekolah Tinggi Agama Kristen Protestan Negeri Tarutung",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Kristen Protestan Negeri Tarutung"
+      ]
+    },
+    {
+      "kode": "223002",
+      "name": "Sekolah Tinggi Agama Kristen Negeri Palangka Raya",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Kristen Negeri Palangka Raya"
+      ]
+    },
+    {
+      "kode": "223003",
+      "name": "Sekolah Tinggi Agama Kristen Negeri Manado",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Kristen Negeri Manado"
+      ]
+    },
+    {
+      "kode": "223004",
+      "name": "Sekolah Tinggi Agama Kristen Negeri Ambon",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Kristen Negeri Ambon",
+        "Sekolah Tinggi Agama Kristen Protestan Negeri Ambon"
+      ]
+    },
+    {
+      "kode": "223005",
+      "name": "Sekolah Tinggi Agama Kristen Negeri Kupang",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Kristen Negeri Kupang"
+      ]
+    },
+    {
+      "kode": "223006",
+      "name": "Sekolah Tinggi Agama Kristen Negeri Sentani",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Kristen Negeri Sentani",
+        "Sekolah Tinggi Agama Kristen Protestan Negeri (stakpn) Sentani",
+        "Sekolah Tinggi Agama Kristen Protestan Negeri Sentani",
+        "Sekolah Tinggi Agama Kristen Protestan Negeri Sentani Papua"
+      ]
+    },
+    {
+      "kode": "223007",
+      "name": "Sekolah Tinggi Agama Kristen Negeri Toraja",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Kristen Negeri Toraja"
+      ]
+    },
+    {
+      "kode": "223008",
+      "name": "Sekolah Tinggi Agama Kristen Negeri Mesias Sorong",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Kristen Negeri Mesias Sorong"
+      ]
+    },
+    {
+      "kode": "241001",
+      "name": "Universitas Hindu Negeri I Gusti Bagus Sugriwa Denpasar",
+      "category": "PTKN",
+      "aliases": [
+        "Universitas Hindu Negeri I Gusti Bagus Sugriwa Denpasar",
+        "Universitas Hindu Negeri I Gusti Bagus Sugriwa Denpasar, Denpasar"
+      ]
+    },
+    {
+      "kode": "242001",
+      "name": "Institut Hindu Dharma Negeri Denpasar",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Hindu Dharma Negeri Denpasar"
+      ]
+    },
+    {
+      "kode": "242002",
+      "name": "Institut Agama Hindu Negeri Tampung Penyang Palangka Raya",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Hindu Negeri Tampung Penyang Palangka Raya"
+      ]
+    },
+    {
+      "kode": "242003",
+      "name": "Institut Agama Hindu Negeri Gde Pudja Mataram",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Hindu Negeri Gde Pudja Mataram"
+      ]
+    },
+    {
+      "kode": "242004",
+      "name": "Institut Agama Hindu Negeri Mpu Kuturan",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Hindu Negeri Mpu Kuturan"
+      ]
+    },
+    {
+      "kode": "243001",
+      "name": "Sekolah Tinggi Agama Hindu Negeri Gde Pudja Mataram",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Hindu Negeri Gde Pudja Mataram"
+      ]
+    },
+    {
+      "kode": "243002",
+      "name": "Institut Agama Hindu Negeri Tampung Penyang",
+      "category": "PTKN",
+      "aliases": [
+        "Institut Agama Hindu Negeri Tampung Penyang",
+        "Sekolah Tinggi Agama Hindu Negeri Tampung Penyang"
+      ]
+    },
+    {
+      "kode": "243008",
+      "name": "Sekolah Tinggi Agama Hindu Negeri Mpu Kuturan Singaraja Bali",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Hindu Negeri Mpu Kuturan Singaraja Bali"
+      ]
+    },
+    {
+      "kode": "243010",
+      "name": "Sekolah Tinggi Agama Hindu Negeri Jawa Dwipa Klaten Jawa Tengah",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Hindu Negeri Jawa Dwipa Klaten Jawa Tengah"
+      ]
+    },
+    {
+      "kode": "263001",
+      "name": "Sekolah Tinggi Agama Katolik Negeri Pontianak",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Katolik Negeri Pontianak"
+      ]
+    },
+    {
+      "kode": "283001",
+      "name": "Sekolah Tinggi Agama Buddha Negeri Sriwijaya",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Buddha Negeri Sriwijaya",
+        "Sekolah Tinggi Agama Buddha Negeri Sriwijaya Tangerang"
+      ]
+    },
+    {
+      "kode": "283002",
+      "name": "Sekolah Tinggi Agama Buddha Negeri Raden Wijaya",
+      "category": "PTKN",
+      "aliases": [
+        "Sekolah Tinggi Agama Buddha Negeri Raden Wijaya"
+      ]
+    },
+    {
+      "kode": "303001",
+      "name": "Sekolah Tinggi Meteorologi Klimatologi Dan Geofisika",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Meteorologi Klimatologi Dan Geofisika",
+        "STMKG"
+      ]
+    },
+    {
+      "kode": "304001",
+      "name": "Akademi Meteorologi Dan Geofisika",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Meteorologi Dan Geofisika"
+      ]
+    },
+    {
+      "kode": "313001",
+      "name": "Sekolah Tinggi Pertanahan Nasional",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Pertanahan Nasional",
+        "Sekolah Tinggi Pertanahan Nasional Yogyakarta",
+        "STPN"
+      ]
+    },
+    {
+      "kode": "315001",
+      "name": "Politeknik Agraria Stpn",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Agraria Stpn"
+      ]
+    },
+    {
+      "kode": "323001",
+      "name": "Sekolah Tinggi Teknologi Nuklir Yogyakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Teknologi Nuklir Yogyakarta"
+      ]
+    },
+    {
+      "kode": "325001",
+      "name": "Politeknik Teknologi Nuklir Indonesia",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Teknologi Nuklir Indonesia"
+      ]
+    },
+    {
+      "kode": "333001",
+      "name": "Sekolah Tinggi Ilmu Statistik",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Ilmu Statistik"
+      ]
+    },
+    {
+      "kode": "335001",
+      "name": "Politeknik Statistika Stis",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Statistika Stis",
+        "Sekolah Tinggi Ilmu Statistik",
+        "Polstat STIS",
+        "STIS",
+        "Politeknik Statistika STIS"
+      ]
+    },
+    {
+      "kode": "342001",
+      "name": "Institut Ilmu Pemerintahan (iip)",
+      "category": "PTKL",
+      "aliases": [
+        "Institut Ilmu Pemerintahan (iip)",
+        "Institut Pemerintahan Dalam Negeri",
+        "Institut Pemerintahan Dalam Negeri (ipdn)",
+        "Institut Pemerintahan Dalam Negeri Jatinangor"
+      ]
+    },
+    {
+      "kode": "355001",
+      "name": "Politeknik Energi Dan Mineral Akamigas",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Energi Dan Mineral Akamigas"
+      ]
+    },
+    {
+      "kode": "355002",
+      "name": "Politeknik Energi Dan Pertambangan Bandung",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Energi Dan Pertambangan Bandung"
+      ]
+    },
+    {
+      "kode": "365001",
+      "name": "Politeknik Ilmu Pemasyarakatan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Ilmu Pemasyarakatan",
+        "POLTEKIP"
+      ]
+    },
+    {
+      "kode": "365002",
+      "name": "Politeknik Imigrasi",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Imigrasi",
+        "POLTEKIM"
+      ]
+    },
+    {
+      "kode": "365003",
+      "name": "Politeknik Pengayoman Indonesia",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pengayoman Indonesia",
+        "POLTEKPIN"
+      ]
+    },
+    {
+      "kode": "373001",
+      "name": "Sekolah Tinggi Multi Media \"mmtc\" Yogyakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Multi Media \"mmtc\" Yogyakarta",
+        "Sekolah Tinggi Multi Media 'mmtc' Yogyakarta",
+        "Sekolah Tinggi Multi Media Mmtc Yogyakarta"
+      ]
+    },
+    {
+      "kode": "383001",
+      "name": "Sekolah Tinggi Pariwisata Bali",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Pariwisata Bali",
+        "Sekolah Tinggi Pariwisata Nusa Dua Bali"
+      ]
+    },
+    {
+      "kode": "383002",
+      "name": "Sekolah Tinggi Pariwisata Bandung",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Pariwisata Bandung"
+      ]
+    },
+    {
+      "kode": "383003",
+      "name": "Akademi Pariwisata Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Pariwisata Makassar"
+      ]
+    },
+    {
+      "kode": "383004",
+      "name": "Akademi Pariwisata Medan",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Pariwisata Medan"
+      ]
+    },
+    {
+      "kode": "385001",
+      "name": "Politeknik Pariwisata Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pariwisata Makassar"
+      ]
+    },
+    {
+      "kode": "385002",
+      "name": "Politeknik Pariwisata Medan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pariwisata Medan"
+      ]
+    },
+    {
+      "kode": "385003",
+      "name": "Politeknik Pariwisata Lombok",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pariwisata Lombok"
+      ]
+    },
+    {
+      "kode": "385004",
+      "name": "Politeknik Pariwisata Palembang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pariwisata Palembang"
+      ]
+    },
+    {
+      "kode": "385005",
+      "name": "Politeknik Pariwisata Bali",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pariwisata Bali"
+      ]
+    },
+    {
+      "kode": "385006",
+      "name": "Politeknik Pariwisata Nhi Bandung",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pariwisata Nhi Bandung"
+      ]
+    },
+    {
+      "kode": "393001",
+      "name": "Sekolah Tinggi Perikanan",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Perikanan",
+        "Sekolah Tinggi Perikanan Jakarta"
+      ]
+    },
+    {
+      "kode": "394002",
+      "name": "Akademi Perikanan Bitung",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Perikanan Bitung"
+      ]
+    },
+    {
+      "kode": "394003",
+      "name": "Akademi Perikanan Sidoarjo",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Perikanan Sidoarjo"
+      ]
+    },
+    {
+      "kode": "394004",
+      "name": "Akademi Perikanan Sorong",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Perikanan Sorong"
+      ]
+    },
+    {
+      "kode": "395001",
+      "name": "Politeknik Kelautan Dan Perikanan Sorong",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Sorong"
+      ]
+    },
+    {
+      "kode": "395002",
+      "name": "Politeknik Kelautan Dan Perikanan Bitung",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Bitung"
+      ]
+    },
+    {
+      "kode": "395003",
+      "name": "Politeknik Kelautan Dan Perikanan Sidoarjo",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Sidoarjo"
+      ]
+    },
+    {
+      "kode": "395004",
+      "name": "Politeknik Kelautan Dan Perikanan Karawang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Karawang"
+      ]
+    },
+    {
+      "kode": "395005",
+      "name": "Politeknik Kelautan Dan Perikanan Bone",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Bone"
+      ]
+    },
+    {
+      "kode": "395006",
+      "name": "Politeknik Kelautan Dan Perikanan Kupang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Kupang"
+      ]
+    },
+    {
+      "kode": "395007",
+      "name": "Politeknik Kelautan Dan Perikanan Dumai",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Dumai"
+      ]
+    },
+    {
+      "kode": "395008",
+      "name": "Politeknik Kelautan Dan Perikanan Pangandaran",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Pangandaran"
+      ]
+    },
+    {
+      "kode": "395009",
+      "name": "Politeknik Kelautan Dan Perikanan Jembrana",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kelautan Dan Perikanan Jembrana"
+      ]
+    },
+    {
+      "kode": "395010",
+      "name": "Politeknik Ahli Usaha Perikanan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Ahli Usaha Perikanan"
+      ]
+    },
+    {
+      "kode": "396001",
+      "name": "Akademi Komunitas Kelautan Dan Perikanan Wakatobi",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Komunitas Kelautan Dan Perikanan Wakatobi"
+      ]
+    },
+    {
+      "kode": "405001",
+      "name": "Politeknik Kesehatan Kemenkes Aceh",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Aceh",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh (kampus Langsa)",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh (kampus Meulaboh)",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh, Aceh Besar",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh, Banda Aceh",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh, Banda Aceh (kampus Aceh Selatan)",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh, Banda Aceh (kampus Aceh Tenggara)",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh, Banda Aceh (kampus Langsa)",
+        "Politeknik Kesehatan Kementerian Kesehatan Aceh, Banda Aceh (kampus Meulaboh)",
+        "Politeknik Kesehatan Kementerian Kesehatan Nad"
+      ]
+    },
+    {
+      "kode": "405002",
+      "name": "Politeknik Kesehatan Kementerian Kesehatan Medan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kementerian Kesehatan Medan",
+        "Politeknik Kesehatan Kementerian Kesehatan Medan (kampus Kabanjahe)",
+        "Politeknik Kesehatan Kementerian Kesehatan Medan (kampus P. Sidempuan)",
+        "Politeknik Kesehatan Kementerian Kesehatan Medan, Medan",
+        "Politeknik Kesehatan Kementerian Kesehatan Medan, Medan (kampus Kab. Dairi)",
+        "Politeknik Kesehatan Kementerian Kesehatan Medan, Medan (kampus Kab. Tapanuli Tengah)",
+        "Politeknik Kesehatan Kementerian Kesehatan Medan, Medan (kampus Kota Gunung Sitoli)"
+      ]
+    },
+    {
+      "kode": "405003",
+      "name": "Politeknik Kesehatan Kemenkes Riau",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Riau",
+        "Politeknik Kesehatan Kementerian Kesehatan Riau",
+        "Politeknik Kesehatan Kementerian Kesehatan Riau, Riau"
+      ]
+    },
+    {
+      "kode": "405004",
+      "name": "Politeknik Kesehatan Kemenkes Padang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Padang",
+        "Politeknik Kesehatan Kementerian Kesehatan Padang",
+        "Politeknik Kesehatan Kementerian Kesehatan Padang (kampus Bukittinggi)",
+        "Politeknik Kesehatan Kementerian Kesehatan Padang, Padang"
+      ]
+    },
+    {
+      "kode": "405005",
+      "name": "Politeknik Kesehatan Kemenkes Jambi",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Jambi",
+        "Politeknik Kesehatan Kementerian Kesehatan Jambi, Jambi",
+        "Politeknik Kesehatan Kementerian Kesehatan Jambi"
+      ]
+    },
+    {
+      "kode": "405006",
+      "name": "Politeknik Kesehatan Kemenkes Bengkulu",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Bengkulu",
+        "Politeknik Kesehatan Kementerian Kesehatan Bengkulu",
+        "Politeknik Kesehatan Kementerian Kesehatan Bengkulu (kampus Curup)",
+        "Politeknik Kesehatan Kementerian Kesehatan Bengkulu, Bengkulu",
+        "Politeknik Kesehatan Kementerian Kesehatan Bengkulu, Bengkulu (kampus Curup)"
+      ]
+    },
+    {
+      "kode": "405007",
+      "name": "Politeknik Kesehatan Kemenkes Palembang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Palembang",
+        "Politeknik Kesehatan Kementerian Kesehatan Palembang",
+        "Politeknik Kesehatan Kementerian Kesehatan Palembang (kampus Batu Raja)",
+        "Politeknik Kesehatan Kementerian Kesehatan Palembang (kampus Lubuk Linggau)",
+        "Politeknik Kesehatan Kementerian Kesehatan Palembang, Palembang",
+        "Politeknik Kesehatan Kementerian Kesehatan Palembang, Palembang (kampus Kab Lahat)"
+      ]
+    },
+    {
+      "kode": "405008",
+      "name": "Politeknik Kesehatan Kemenkes Jakarta I",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Jakarta I",
+        "Politeknik Kesehatan Kementerian Kesehatan Jakarta I",
+        "Politeknik Kesehatan Kementerian Kesehatan Jakarta I, Jakarta"
+      ]
+    },
+    {
+      "kode": "405009",
+      "name": "Politeknik Kesehatan Jakarta Ii",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Jakarta Ii",
+        "Politeknik Kesehatan Kemenkes Jakarta Ii",
+        "Politeknik Kesehatan Kementerian Kesehatan Jakarta Ii, Jakarta",
+        "Politeknik Kesehatan Kementrian Kesehatan Jakarta Ii"
+      ]
+    },
+    {
+      "kode": "405010",
+      "name": "Politeknik Kesehatan Jakarta Iii",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Jakarta Iii",
+        "Politeknik Kesehatan Kemenkes Jakarta Iii",
+        "Politeknik Kesehatan Kementerian Kesehatan Jakarta Iii",
+        "Politeknik Kesehatan Kementerian Kesehatan Jakarta Iii (kampus Pondok Gede)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jakarta Iii, Bekasi",
+        "Politeknik Kesehatan Kementerian Kesehatan Jakarta Iii, Jakarta",
+        "Politeknik Kesehatan Kementerian Kesehatan Jakarta Iii, Jakarta (kampus Pondok Gede)"
+      ]
+    },
+    {
+      "kode": "405011",
+      "name": "Politeknik Kesehatan Kemenkes Bandung",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Bandung",
+        "Politeknik Kesehatan Kementerian Kesehatan Bandung",
+        "Politeknik Kesehatan Kementerian Kesehatan Bandung, Bandung",
+        "Politeknik Kesehatan Kementerian Kesehatan Bandung, Bandung (kampus Bogor)",
+        "Politeknik Kesehatan Kementerian Kesehatan Bandung, Bandung (kampus Karawang)"
+      ]
+    },
+    {
+      "kode": "405012",
+      "name": "Politeknik Kesehatan Kemenkes Tasikmalaya",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Tasikmalaya",
+        "Politeknik Kesehatan Kementerian Kesehatan Tasikmalaya",
+        "Politeknik Kesehatan Kementerian Kesehatan Tasikmalaya (kampus Cirebon)",
+        "Politeknik Kesehatan Kementerian Kesehatan Tasikmalaya, Tasikmalaya",
+        "Politeknik Kesehatan Kementerian Kesehatan Tasikmalaya, Tasikmalaya (kampus Cirebon)",
+        "Politeknik Kesehatan Tasikmalaya"
+      ]
+    },
+    {
+      "kode": "405013",
+      "name": "Politeknik Kesehatan Kemenkes Semarang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Semarang",
+        "Politeknik Kesehatan Kementerian Kesehatan Semarang",
+        "Politeknik Kesehatan Kementerian Kesehatan Semarang (kampus Blora)",
+        "Politeknik Kesehatan Kementerian Kesehatan Semarang (kampus Magelang)",
+        "Politeknik Kesehatan Kementerian Kesehatan Semarang (kampus Pekalongan)",
+        "Politeknik Kesehatan Kementerian Kesehatan Semarang (kampus Purwokerto)",
+        "Politeknik Kesehatan Kementerian Kesehatan Semarang, Semarang",
+        "Politeknik Kesehatan Kementerian Kesehatan Semarang, Semarang (kampus Blora)",
+        "Politeknik Kesehatan Kementerian Kesehatan Semarang, Semarang (kampus Purwokerto)",
+        "Politeknik Kesehatan Semarang"
+      ]
+    },
+    {
+      "kode": "405014",
+      "name": "Politeknik Kesehatan Kemenkes Surakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Surakarta",
+        "Politeknik Kesehatan Kementerian Kesehatan Surakarta (kampus Klaten)",
+        "Politeknik Kesehatan Kementerian Kesehatan Surakarta, Surakarta",
+        "Politeknik Kesehatan Kementerian Kesehatan Surakarta, Surakarta (kampus Klaten)"
+      ]
+    },
+    {
+      "kode": "405015",
+      "name": "Politeknik Kesehatan Kemenkes Yogyakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Yogyakarta",
+        "Politeknik Kesehatan Kementerian Kesehatan Yogyakarta",
+        "Politeknik Kesehatan Kementerian Kesehatan Yogyakarta, Sleman",
+        "Politeknik Kesehatan Kementerian Kesehatan Yogyakarta, Yogyakarta"
+      ]
+    },
+    {
+      "kode": "405016",
+      "name": "Politeknik Kesehatan Kemenkes Surabaya",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Surabaya",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya (kampus Sutopo)",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya, Surabaya",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya, Surabaya (kampus Kab Bojonegoro)",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya, Surabaya (kampus Magetan)",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya, Surabaya (kampus Soetomo)",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya, Surabaya (kampus Soetopo)",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya, Surabaya (kampus Surabaya)",
+        "Politeknik Kesehatan Kementerian Kesehatan Surabaya, Surabaya (kampus Tuban)",
+        "Politeknik Kesehatan Kementrian Kesehatan Surabaya"
+      ]
+    },
+    {
+      "kode": "405017",
+      "name": "Politeknik Kesehatan Kemenkes Malang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Malang",
+        "Politeknik Kesehatan Kementerian Kesehatan Malang",
+        "Politeknik Kesehatan Kementerian Kesehatan Malang (kampus Kediri)",
+        "Politeknik Kesehatan Kementerian Kesehatan Malang Kampus Jember",
+        "Politeknik Kesehatan Kementerian Kesehatan Malang, Malang",
+        "Politeknik Kesehatan Kementerian Kesehatan Malang, Malang (kampus Jember)",
+        "Politeknik Kesehatan Kementerian Kesehatan Malang, Malang (kampus Kab. Trenggalek)"
+      ]
+    },
+    {
+      "kode": "405018",
+      "name": "Politeknik Kesehatan Denpasar",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Denpasar",
+        "Politeknik Kesehatan Kemenkes Denpasar",
+        "Politeknik Kesehatan Kementerian Kesehatan Denpasar",
+        "Politeknik Kesehatan Kementerian Kesehatan Denpasar, Denpasar"
+      ]
+    },
+    {
+      "kode": "405019",
+      "name": "Politeknik Kesehatan Kemenkes Mataram",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Mataram",
+        "Politeknik Kesehatan Kementerian Kesehatan Mataram",
+        "Politeknik Kesehatan Kementerian Kesehatan Mataram (kampus Bima)",
+        "Politeknik Kesehatan Kementerian Kesehatan Mataram, Mataram",
+        "Politeknik Kesehatan Kementerian Kesehatan Mataram, Mataram (kampus Bima)"
+      ]
+    },
+    {
+      "kode": "405020",
+      "name": "Politeknik Kesehatan Kementerian Kesehatan Kupang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kementerian Kesehatan Kupang",
+        "Politeknik Kesehatan Kementerian Kesehatan Kupang (kampus Ende)",
+        "Politeknik Kesehatan Kementerian Kesehatan Kupang, Kupang"
+      ]
+    },
+    {
+      "kode": "405021",
+      "name": "Politeknik Kesehatan Kemenkes Pontianak",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Pontianak",
+        "Politeknik Kesehatan Kementerian Kesehatan Pontianak",
+        "Politeknik Kesehatan Kementerian Kesehatan Pontianak (kampus Singkawang)",
+        "Politeknik Kesehatan Kementerian Kesehatan Pontianak, Pontianak"
+      ]
+    },
+    {
+      "kode": "405022",
+      "name": "Politeknik Kesehatan Kemenkes Banjarmasin",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Banjarmasin",
+        "Politeknik Kesehatan Kementerian Kesehatan Banjarmasin",
+        "Politeknik Kesehatan Kementerian Kesehatan Banjarmasin, Banjarbaru"
+      ]
+    },
+    {
+      "kode": "405023",
+      "name": "Politeknik Kesehatan Kemenkes Palangka Raya",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Palangka Raya",
+        "Politeknik Kesehatan Kementerian Kesehatan Palangkaraya",
+        "Politeknik Kesehatan Kementerian Kesehatan Palangkaraya, Palangkaraya"
+      ]
+    },
+    {
+      "kode": "405024",
+      "name": "Politeknik Kesehatan Kementerian Kesehatan Kalimantan Timur",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kementerian Kesehatan Kalimantan Timur",
+        "Politeknik Kesehatan Kementerian Kesehatan Kalimantan Timur (kampus Balikpapan)",
+        "Politeknik Kesehatan Kementerian Kesehatan Kalimantan Timur, Samarinda"
+      ]
+    },
+    {
+      "kode": "405025",
+      "name": "Politeknik Kesehatan Kemenkes Manado",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Manado",
+        "Politeknik Kesehatan Kementerian Kesehatan Manado",
+        "Politeknik Kesehatan Kementerian Kesehatan Manado, Manado"
+      ]
+    },
+    {
+      "kode": "405026",
+      "name": "Politeknik Kesehatan Kemenkes Palu",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Palu",
+        "Politeknik Kesehatan Kementerian Kesehatan Palu",
+        "Politeknik Kesehatan Kementerian Kesehatan Palu (kampus Poso)",
+        "Politeknik Kesehatan Kementerian Kesehatan Palu, Palu",
+        "Politeknik Kesehatan Kementerian Kesehatan Palu, Palu (kampus Kab Luwuk)",
+        "Politeknik Kesehatan Kementerian Kesehatan Palu, Palu (kampus Poso)"
+      ]
+    },
+    {
+      "kode": "405027",
+      "name": "Politeknik Kesehatan Kemenkes Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Makassar",
+        "Politeknik Kesehatan Kementerian Kesehatan Makassar",
+        "Politeknik Kesehatan Kementerian Kesehatan Makassar (kampus Pare-pare)",
+        "Politeknik Kesehatan Kementerian Kesehatan Makassar, Makassar",
+        "Politeknik Kesehatan Kementerian Kesehatan Makassar, Makassar (kampus Pare-pare)"
+      ]
+    },
+    {
+      "kode": "405028",
+      "name": "Politeknik Kesehatan Kemenkes Kendari",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Kendari",
+        "Politeknik Kesehatan Kementerian Kesehatan Kendari",
+        "Politeknik Kesehatan Kementerian Kesehatan Kendari, Kendari"
+      ]
+    },
+    {
+      "kode": "405029",
+      "name": "Politeknik Kesehatan Kemenkes Maluku",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Maluku",
+        "Politeknik Kesehatan Kementerian Kesehatan Maluku (kampus Tual)",
+        "Politeknik Kesehatan Kementerian Kesehatan Maluku",
+        "Politeknik Kesehatan Kementerian Kesehatan Maluku (kampus Saumlaki)",
+        "Politeknik Kesehatan Kementerian Kesehatan Maluku, Ambon"
+      ]
+    },
+    {
+      "kode": "405030",
+      "name": "Politeknik Kesehatan Kemenkes Ternate",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Ternate",
+        "Politeknik Kesehatan Kementerian Kesehatan Ternate",
+        "Politeknik Kesehatan Kementerian Kesehatan Ternate, Ternate",
+        "Politeknik Kesehatan Ternate"
+      ]
+    },
+    {
+      "kode": "405031",
+      "name": "Politeknik Kesehatan Kemenkes Jayapura",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Jayapura",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura (kampus Biak)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura (kampus Merauke)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura (kampus Mimika)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura (kampus Nabire)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura (kampus Wamena)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura (kepulauan Yapen)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura, Jayapura",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura, Jayapura (kampus Biak)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura, Jayapura (kampus Merauke)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura, Jayapura (kampus Mimika)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura, Jayapura (kampus Mimka)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura, Jayapura (kampus Nabire)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura, Jayapura (kampus Wamena)",
+        "Politeknik Kesehatan Kementerian Kesehatan Jayapura, Jayapura (kepulauan Yapen)"
+      ]
+    },
+    {
+      "kode": "405032",
+      "name": "Politeknik Kesehatan Kemenkes Gorontalo",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Gorontalo",
+        "Politeknik Kesehatan Kementerian Kesehatan Gorontalo",
+        "Politeknik Kesehatan Kementerian Kesehatan Gorontalo, Gorontalo"
+      ]
+    },
+    {
+      "kode": "405033",
+      "name": "Politeknik Kesehatan Kementerian Kesehatan Banten",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kementerian Kesehatan Banten",
+        "Politeknik Kesehatan Kementerian Kesehatan Banten (kampus Rangkasbitung)",
+        "Politeknik Kesehatan Kementerian Kesehatan Banten, Banten"
+      ]
+    },
+    {
+      "kode": "405034",
+      "name": "Politeknik Kesehatan Kemenkes Tanjungkarang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Tanjungkarang",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Karang",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Karang (kampus Kota Bumi)",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Karang (kampus Metro)",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Karang, Bandar Lampung",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Karang, Tanjung Karang",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Karang, Tanjung Karang (kampus Metro)",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjungkarang, Bandar Lampung"
+      ]
+    },
+    {
+      "kode": "405035",
+      "name": "Politeknik Kesehatan Kemenkes Pangkal Pinang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Pangkal Pinang",
+        "Politeknik Kesehatan Kementerian Kesehatan Pangkal Pinang, Pangkal Pinang",
+        "Politeknik Kesehatan Kemenkes Pangkalpinang",
+        "Politeknik Kesehatan Kementerian Kesehatan Pangkal Pinang"
+      ]
+    },
+    {
+      "kode": "405036",
+      "name": "Politeknik Kesehatan Kementerian Kesehatan Tanjung Pinang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Pinang",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Pinang, Tanjung Pinang",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Pinang,Â Tanjung Pinang",
+        "Politeknik Kesehatan Kementerian Kesehatan Tanjung Pinang, tanjung Pinang"
+      ]
+    },
+    {
+      "kode": "405037",
+      "name": "Politeknik Kesehatan Kemenkes Mamuju",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kemenkes Mamuju",
+        "Politeknik Kesehatan Kementerian Kesehatan Mamuju, Mamuju"
+      ]
+    },
+    {
+      "kode": "405038",
+      "name": "Politeknik Kesehatan Kementerian Kesehatan Sorong",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesehatan Kementerian Kesehatan Sorong",
+        "Politeknik Kesehatan Kementerian Kesehatan Sorong (kampus Fak-fak)",
+        "Politeknik Kesehatan Kementerian Kesehatan Sorong (kampus Manokwari)",
+        "Politeknik Kesehatan Kementerian Kesehatan Sorong, Sorong"
+      ]
+    },
+    {
+      "kode": "413001",
+      "name": "Sekolah Tinggi Akuntansi Negara",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Akuntansi Negara"
+      ]
+    },
+    {
+      "kode": "415001",
+      "name": "Politeknik Keuangan Negara Stan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Keuangan Negara Stan",
+        "PKN STAN",
+        "Politeknik Keuangan Negara STAN",
+        "STAN"
+      ]
+    },
+    {
+      "kode": "423001",
+      "name": "Sekolah Tinggi Ilmu Pelayaran Jakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Ilmu Pelayaran Jakarta"
+      ]
+    },
+    {
+      "kode": "423002",
+      "name": "Sekolah Tinggi Penerbangan Indonesia",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Penerbangan Indonesia",
+        "Sekolah Tinggi Penerbangan Indonesia Curug"
+      ]
+    },
+    {
+      "kode": "423003",
+      "name": "Sekolah Tinggi Transportasi Darat",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Transportasi Darat",
+        "Sekolah Tinggi Transportasi Darat Bekasi"
+      ]
+    },
+    {
+      "kode": "424004",
+      "name": "Akademi Teknik Dan Keselamatan Penerbangan Medan",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Teknik Dan Keselamatan Penerbangan Medan"
+      ]
+    },
+    {
+      "kode": "424005",
+      "name": "Akademi Teknik Dan Keselamatan Penerbangan Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Teknik Dan Keselamatan Penerbangan Makassar"
+      ]
+    },
+    {
+      "kode": "424006",
+      "name": "Akademi Teknik Dan Keselamatan Penerbangan",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Teknik Dan Keselamatan Penerbangan",
+        "Akademi Teknik Dan Keselamatan Penerbangan Surabaya"
+      ]
+    },
+    {
+      "kode": "424007",
+      "name": "Akademi Perkeretaapian Indonesia Madiun",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Perkeretaapian Indonesia Madiun"
+      ]
+    },
+    {
+      "kode": "424008",
+      "name": "Politeknik Pelayaran Barombong",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pelayaran Barombong"
+      ]
+    },
+    {
+      "kode": "424009",
+      "name": "Akademi Penerbang Indonesia Banyuwangi",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Penerbang Indonesia Banyuwangi"
+      ]
+    },
+    {
+      "kode": "425006",
+      "name": "Politeknik Keselamatan Transportasi Jalan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Keselamatan Transportasi Jalan"
+      ]
+    },
+    {
+      "kode": "425007",
+      "name": "Politeknik Ilmu Pelayaran Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Ilmu Pelayaran Makassar"
+      ]
+    },
+    {
+      "kode": "425008",
+      "name": "Politeknik Ilmu Pelayaran Semarang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Ilmu Pelayaran Semarang"
+      ]
+    },
+    {
+      "kode": "425009",
+      "name": "Politeknik Pelayaran Surabaya",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pelayaran Surabaya"
+      ]
+    },
+    {
+      "kode": "425010",
+      "name": "Politeknik Penerbangan Surabaya",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Penerbangan Surabaya"
+      ]
+    },
+    {
+      "kode": "425011",
+      "name": "Politeknik Pelayaran Sumatera Barat",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pelayaran Sumatera Barat"
+      ]
+    },
+    {
+      "kode": "425012",
+      "name": "Politeknik Transportasi Sungai Danau Dan Penyeberangan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Transportasi Sungai Danau Dan Penyeberangan",
+        "Politeknik Transportasi Sungai, Danau, Dan Penyebrangan"
+      ]
+    },
+    {
+      "kode": "425013",
+      "name": "Politeknik Pelayaran Banten",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pelayaran Banten"
+      ]
+    },
+    {
+      "kode": "425014",
+      "name": "Politeknik Transportasi Darat Bali",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Transportasi Darat Bali"
+      ]
+    },
+    {
+      "kode": "425015",
+      "name": "Politeknik Pelayaran Sorong",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pelayaran Sorong"
+      ]
+    },
+    {
+      "kode": "425016",
+      "name": "Politeknik Pelayaran Malahayati",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pelayaran Malahayati"
+      ]
+    },
+    {
+      "kode": "425017",
+      "name": "Politeknik Perkeretaapian Indonesia Madiun",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Perkeretaapian Indonesia Madiun"
+      ]
+    },
+    {
+      "kode": "425018",
+      "name": "Politeknik Penerbangan Indonesia Curug",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Penerbangan Indonesia Curug"
+      ]
+    },
+    {
+      "kode": "425019",
+      "name": "Politeknik Penerbangan Palembang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Penerbangan Palembang"
+      ]
+    },
+    {
+      "kode": "425020",
+      "name": "Politeknik Penerbangan Jayapura",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Penerbangan Jayapura"
+      ]
+    },
+    {
+      "kode": "425021",
+      "name": "Politeknik Penerbangan Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Penerbangan Makassar"
+      ]
+    },
+    {
+      "kode": "425022",
+      "name": "Politeknik Penerbangan Medan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Penerbangan Medan"
+      ]
+    },
+    {
+      "kode": "425023",
+      "name": "Politeknik Pelayaran Sulawesi Utara",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pelayaran Sulawesi Utara"
+      ]
+    },
+    {
+      "kode": "425024",
+      "name": "Politeknik Transportasi Darat Indonesia - Sttd",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Transportasi Darat Indonesia - Sttd"
+      ]
+    },
+    {
+      "kode": "433001",
+      "name": "Sekolah Tinggi Manajemen Industri",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Manajemen Industri"
+      ]
+    },
+    {
+      "kode": "433002",
+      "name": "Sekolah Tinggi Teknologi Tekstil Bandung",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Teknologi Tekstil Bandung"
+      ]
+    },
+    {
+      "kode": "434003",
+      "name": "Akademi Kimia Analisis (aka) Bogor",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Kimia Analisis (aka) Bogor",
+        "Akademi Kimia Analisis Bogor"
+      ]
+    },
+    {
+      "kode": "434004",
+      "name": "Akademi Pimpinan Perusahaan",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Pimpinan Perusahaan"
+      ]
+    },
+    {
+      "kode": "434005",
+      "name": "Akademi Teknik Industri Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Teknik Industri Makassar"
+      ]
+    },
+    {
+      "kode": "434006",
+      "name": "Politeknik Ati Padang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Ati Padang",
+        "Akademi Teknologi Industri Padang"
+      ]
+    },
+    {
+      "kode": "434007",
+      "name": "Akademi Teknologi Kulit",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Teknologi Kulit",
+        "Akademi Teknologi Kulit Yogyakarta"
+      ]
+    },
+    {
+      "kode": "434009",
+      "name": "Akademi Komunitas Industri Tekstil Dan Produk Tekstil Surakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Komunitas Industri Tekstil Dan Produk Tekstil Surakarta"
+      ]
+    },
+    {
+      "kode": "435001",
+      "name": "Politeknik Teknologi Kimia Industri",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Teknologi Kimia Industri",
+        "Politeknik Teknologi Kimia Industri Medan"
+      ]
+    },
+    {
+      "kode": "435002",
+      "name": "Politeknik Stmi Jakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Stmi Jakarta"
+      ]
+    },
+    {
+      "kode": "435003",
+      "name": "Politeknik Ati Padang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Ati Padang"
+      ]
+    },
+    {
+      "kode": "435004",
+      "name": "Politeknik Sttt Bandung",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Sttt Bandung"
+      ]
+    },
+    {
+      "kode": "435005",
+      "name": "Politeknik Aka Bogor",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Aka Bogor"
+      ]
+    },
+    {
+      "kode": "435006",
+      "name": "Politeknik App Jakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik App Jakarta"
+      ]
+    },
+    {
+      "kode": "435007",
+      "name": "Politeknik Atk Yogyakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Atk Yogyakarta"
+      ]
+    },
+    {
+      "kode": "435008",
+      "name": "Politeknik Ati Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Ati Makassar"
+      ]
+    },
+    {
+      "kode": "435009",
+      "name": "Politeknik Industri Logam Morowali",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Industri Logam Morowali"
+      ]
+    },
+    {
+      "kode": "435010",
+      "name": "Politeknik Industri Furnitur Dan Pengolahan Kayu",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Industri Furnitur Dan Pengolahan Kayu"
+      ]
+    },
+    {
+      "kode": "435011",
+      "name": "Politeknik Industri Petrokimia Banten",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Industri Petrokimia Banten"
+      ]
+    },
+    {
+      "kode": "436001",
+      "name": "Akademi Komunitas Industri Manufaktur Bantaeng",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Komunitas Industri Manufaktur Bantaeng"
+      ]
+    },
+    {
+      "kode": "443001",
+      "name": "Sekolah Tinggi Penyuluhan Pertanian (stpp) Magelang",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Penyuluhan Pertanian (stpp) Magelang",
+        "Sekolah Tinggi Penyuluhan Pertanian Magelang"
+      ]
+    },
+    {
+      "kode": "443002",
+      "name": "Sekolah Tinggi Penyuluhan Pertanian Bogor",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Penyuluhan Pertanian Bogor"
+      ]
+    },
+    {
+      "kode": "443003",
+      "name": "Sekolah Tinggi Penyuluhan Pertanian Gowa",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Penyuluhan Pertanian Gowa"
+      ]
+    },
+    {
+      "kode": "443004",
+      "name": "Sekolah Tinggi Penyuluhan Pertanian Malang",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Penyuluhan Pertanian Malang"
+      ]
+    },
+    {
+      "kode": "443005",
+      "name": "Sekolah Tinggi Penyuluhan Pertanian Medan",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Penyuluhan Pertanian Medan"
+      ]
+    },
+    {
+      "kode": "443006",
+      "name": "Sekolah Tinggi Penyuluhan Pertanian Manokwari",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Penyuluhan Pertanian Manokwari"
+      ]
+    },
+    {
+      "kode": "445001",
+      "name": "Politeknik Pembangunan Pertanian Malang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pembangunan Pertanian Malang"
+      ]
+    },
+    {
+      "kode": "445002",
+      "name": "Politeknik Pembangunan Pertanian Manokwari",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pembangunan Pertanian Manokwari"
+      ]
+    },
+    {
+      "kode": "445003",
+      "name": "Politeknik Pembangunan Pertanian Medan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pembangunan Pertanian Medan"
+      ]
+    },
+    {
+      "kode": "445004",
+      "name": "Politeknik Pembangunan Pertanian Magelang",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pembangunan Pertanian Magelang",
+        "Politeknik Pembangunan Pertanian Yogyakarta - Magelang",
+        "Politeknik Pembangunan Pertanian Yogyakarta Magelang",
+        "Politeknik Pembangunan Pertanian Yogyakarta-magelang"
+      ]
+    },
+    {
+      "kode": "445005",
+      "name": "Politeknik Pembangunan Pertanian Gowa",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pembangunan Pertanian Gowa"
+      ]
+    },
+    {
+      "kode": "445006",
+      "name": "Politeknik Pembangunan Pertanian Bogor",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pembangunan Pertanian Bogor",
+        "Politeknik Pembangunan Pertanian Bogor, Bogor"
+      ]
+    },
+    {
+      "kode": "445007",
+      "name": "Politeknik Enjiniring Pertanian Indonesia",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Enjiniring Pertanian Indonesia"
+      ]
+    },
+    {
+      "kode": "453001",
+      "name": "Sekolah Tinggi Kesejahteraan Sosial",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Kesejahteraan Sosial",
+        "Sekolah Tinggi Kesejahteraan Sosial (stks) Bandung"
+      ]
+    },
+    {
+      "kode": "455001",
+      "name": "Politeknik Kesejahteraan Sosial",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Kesejahteraan Sosial",
+        "Politeknik Kesejahteraan Sosial Bandung"
+      ]
+    },
+    {
+      "kode": "463001",
+      "name": "Sekolah Tinggi Sandi Negara",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Sandi Negara"
+      ]
+    },
+    {
+      "kode": "465001",
+      "name": "Politeknik Siber Dan Sandi Negara",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Siber Dan Sandi Negara",
+        "Poltek SSN",
+        "PSSN"
+      ]
+    },
+    {
+      "kode": "471001",
+      "name": "Universitas Pertahanan",
+      "category": "PTKL",
+      "aliases": [
+        "Universitas Pertahanan",
+        "Universitas Pertahanan Indonesia",
+        "Universitas Pertahanan Jakarta",
+        "Universitas Pertahanan, Bogor",
+        "Universitas Pertahanan, Jakarta",
+        "UNHAN",
+        "Universitas Pertahanan Republik Indonesia",
+        "Universitas Pertahanan RI"
+      ]
+    },
+    {
+      "kode": "473001",
+      "name": "Sekolah Tinggi Teknologi Angkatan Laut",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Teknologi Angkatan Laut"
+      ]
+    },
+    {
+      "kode": "473002",
+      "name": "Sekolah Tinggi Intelijen Negara",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Intelijen Negara",
+        "Sekolah Tinggi Intelijen Negara Bogor"
+      ]
+    },
+    {
+      "kode": "474001",
+      "name": "Akademi Militer Magelang",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Militer Magelang"
+      ]
+    },
+    {
+      "kode": "474002",
+      "name": "Akademi Angkatan Udara",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Angkatan Udara",
+        "Akademi Angkatan Udara (aau)",
+        "Akademi Angkatan Udara Yogyakarta"
+      ]
+    },
+    {
+      "kode": "474003",
+      "name": "Akademi Angkatan Laut Surabaya",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Angkatan Laut Surabaya"
+      ]
+    },
+    {
+      "kode": "475001",
+      "name": "Politeknik Angkatan Darat",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Angkatan Darat"
+      ]
+    },
+    {
+      "kode": "475002",
+      "name": "Politeknik Angkatan Laut",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Angkatan Laut",
+        "Politeknik Angkatan Laut, Surabaya"
+      ]
+    },
+    {
+      "kode": "483001",
+      "name": "Sekolah Tinggi Ilmu Kepolisian",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Ilmu Kepolisian",
+        "Sekolah Tinggi Ilmu Kepolisian Ptik"
+      ]
+    },
+    {
+      "kode": "484001",
+      "name": "Akademi Kepolisian",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Kepolisian",
+        "Akademi Kepolisian (akpol)"
+      ]
+    },
+    {
+      "kode": "493002",
+      "name": "Sekolah Tinggi Ilmu Administrasi Lembaga Administrasi Negara Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Ilmu Administrasi Lembaga Administrasi Negara Makassar"
+      ]
+    },
+    {
+      "kode": "493003",
+      "name": "Sekolah Tinggi Ilmu Administrasi Lan Jakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Ilmu Administrasi Lan Jakarta",
+        "Sekolah Tinggi Ilmu Administrasi Lembaga Administrasi Negara Jakarta"
+      ]
+    },
+    {
+      "kode": "495001",
+      "name": "Politeknik Stia Lan Jakarta",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Stia Lan Jakarta"
+      ]
+    },
+    {
+      "kode": "495002",
+      "name": "Politeknik Stia Lan Bandung",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Stia Lan Bandung"
+      ]
+    },
+    {
+      "kode": "495003",
+      "name": "Politeknik Stia Lan Makassar",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Stia Lan Makassar"
+      ]
+    },
+    {
+      "kode": "504001",
+      "name": "Akademi Metrologi Dan Instrumentasi",
+      "category": "PTKL",
+      "aliases": [
+        "Akademi Metrologi Dan Instrumentasi"
+      ]
+    },
+    {
+      "kode": "513001",
+      "name": "Sekolah Tinggi Intelijen Negara",
+      "category": "PTKL",
+      "aliases": [
+        "Sekolah Tinggi Intelijen Negara"
+      ]
+    },
+    {
+      "kode": "525001",
+      "name": "Politeknik Pekerjaan Umum",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Pekerjaan Umum"
+      ]
+    },
+    {
+      "kode": "535001",
+      "name": "Politeknik Ketenagakerjaan",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Ketenagakerjaan",
+        "Politeknik Ketenagakerjaan, Bekasi"
+      ]
+    },
+    {
+      "kode": "545001",
+      "name": "Politeknik Imigrasi Dan Pemasyarakatan Indonesia",
+      "category": "PTKL",
+      "aliases": [
+        "Politeknik Imigrasi Dan Pemasyarakatan Indonesia",
+        "Politeknik Imigrasi Dan Pemasyarakatan Indonesia Kota Tangerang"
+      ]
+    },
+    {
+      "kode": "342002",
+      "name": "Institut Pemerintahan Dalam Negeri",
+      "category": "PTKL",
+      "aliases": [
+        "Institut Pemerintahan Dalam Negeri",
+        "IPDN",
+        "Institut Pemerintahan Dalam Negeri Jatinangor"
+      ]
+    }
+  ]
+}

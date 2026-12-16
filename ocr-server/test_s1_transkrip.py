@@ -435,7 +435,7 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3d" for f in res["findings"]), res["findings"])
         self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "3i" for f in res["findings"]), res["findings"])
 
-    def test_single_page_transkrip_without_accreditation_flags_tms_4a(self):
+    def test_single_page_transkrip_without_accreditation_flags_warn_for_pts_not_immediate_tms(self):
         pdf_bytes = _make_digital_pdf([
             {
                 "lines": [
@@ -454,7 +454,13 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         res = analyze_bytes(pdf_bytes, "no_akred.pdf", "transkrip", "Umum", 8, self.ref)
         self.assertTrue(res["ok"])
         self.assertFalse(res["checks"]["akred_present"])
-        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+        self.assertEqual(res["checks"]["pt_status"], "pts")
+        self.assertFalse(res["checks"]["akred_ptn_ms"])
+        self.assertFalse(res["checks"]["akred_lookup_ms"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+        self.assertFalse(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+        warn_4a = next(f for f in res["findings"] if f["severity"] == "WARN" and f["tms_id"] == "4a")
+        self.assertTrue(any("banpt" in lnk["url"] for lnk in (warn_4a.get("links") or [])), warn_4a)
 
     def test_ipk_mismatch_and_prodi_mismatch_flag_warns_3k_and_3l(self):
         pdf_bytes = _make_digital_pdf([
@@ -1406,8 +1412,8 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertFalse(any(f.get("tms_id") == "4a" for f in res["findings"]), res["findings"])
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3d" for f in res["findings"]), res["findings"])
 
-    def test_single_page_course_mentioning_akreditasi_still_flags_tms_4a(self):
-        # Review Focus #3: course row mentioning "Akreditasi Rumah Sakit" must NOT suppress TMS 4a!
+    def test_single_page_course_mentioning_akreditasi_does_not_pass_inline_ms(self):
+        # Review Focus #3: course row mentioning "Akreditasi Rumah Sakit" must NOT pass as inline MS!
         pdf_bytes = _make_digital_pdf([
             {
                 "lines": [
@@ -1427,7 +1433,8 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertFalse(res["checks"]["akred_inline_detected"])
         self.assertFalse(res["checks"]["akred_inline_ms"])
-        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+        self.assertFalse(any(f["severity"] == "MS" and "Akreditasi" in f["title"] for f in res["findings"]), res["findings"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
 
     def test_multipage_transkrip_with_inline_akred_and_clean_page2_emits_ms(self):
         pdf_bytes = _make_digital_pdf([
@@ -1517,8 +1524,12 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         res_neg = analyze_bytes(pdf_neg, "negated_akred_1p.pdf", "transkrip", "Umum", 8, self.ref)
         self.assertFalse(res_neg["checks"]["akred_inline_detected"])
         self.assertFalse(res_neg["checks"]["akred_inline_ms"])
+        self.assertFalse(
+            any(f["severity"] == "MS" and "Akreditasi" in f["title"] for f in res_neg["findings"]),
+            res_neg["findings"],
+        )
         self.assertTrue(
-            any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res_neg["findings"]),
+            any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in res_neg["findings"]),
             res_neg["findings"],
         )
 
@@ -2341,8 +2352,12 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             res = analyze_bytes(pdf_bytes, "false_inline_1p.pdf", "transkrip", "Umum", 8, self.ref)
             self.assertFalse(res["checks"]["akred_inline_ms"], (line, res["checks"]))
             self.assertFalse(res["checks"]["akred_inline_detected"], (line, res["checks"]))
+            self.assertFalse(
+                any(f["severity"] == "MS" and "Akreditasi" in f["title"] for f in res["findings"]),
+                (line, res["findings"]),
+            )
             self.assertTrue(
-                any(f["severity"] == "TMS" and f["tms_id"] == "4a" for f in res["findings"]),
+                any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in res["findings"]),
                 (line, res["findings"]),
             )
 
@@ -2446,6 +2461,166 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
             ref_pt="Universitas Nusantara",
         )
         self.assertNotEqual(r_st2["validity_status"], "valid", r_st2)
+
+    def test_ptn_without_ss_or_inline_akred_passes_as_ms(self):
+        ref_ptn = {**self.ref, "perguruan_tinggi": "Universitas Gadjah Mada"}
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS GADJAH MADA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Mata Kuliah : Hukum Perdata SKS 4 Nilai A",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            }
+        ])
+        res = analyze_bytes(pdf_bytes, "ptn_no_akred.pdf", "transkrip", "Umum", 8, ref_ptn)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["checks"]["pt_status"], "ptn")
+        self.assertEqual(res["checks"]["pt_matched_name"], "Universitas Gadjah Mada")
+        self.assertTrue(res["checks"]["akred_ptn_ms"])
+        self.assertFalse(res["checks"]["akred_lookup_used"])
+        self.assertTrue(
+            any(f["severity"] == "MS" and "Perguruan Tinggi Negeri" in f["title"] for f in res["findings"]),
+            res["findings"],
+        )
+        self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in res["findings"]), res["findings"])
+
+    def test_ptn_explicit_negation_blocks_ptn_auto_ms(self):
+        ref_ptn = {**self.ref, "perguruan_tinggi": "Universitas Gadjah Mada"}
+        pdf_bytes = _make_digital_pdf([
+            {
+                "lines": [
+                    "UNIVERSITAS GADJAH MADA",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : BUDI SANTOSO",
+                    "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999",
+                    "Program Studi : Ilmu Hukum",
+                    "Status Akreditasi : Belum Terakreditasi",
+                    "Indeks Prestasi Kumulatif (IPK) : 3.52",
+                    "Dekan Fakultas Hukum",
+                ],
+                "color_stamp": True,
+            }
+        ])
+        res = analyze_bytes(pdf_bytes, "ptn_neg_akred.pdf", "transkrip", "Umum", 8, ref_ptn)
+        self.assertFalse(res["checks"]["akred_ptn_ms"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in res["findings"]), res["findings"])
+
+    def test_pts_without_ss_invokes_banpt_lam_lookup_for_ms_tms_and_warn(self):
+        from inspector import detect_transkrip_title, _SLTA_SKL_RE, _LEGALISIR_RE
+        from s1_transkrip import evaluate_s1_transkrip_document
+
+        tr_text = (
+            "UNIVERSITAS SWASTA CONTOH\n"
+            "TRANSKRIP AKADEMIK\n"
+            "Nama : BUDI SANTOSO\n"
+            "Program Studi : Ilmu Hukum\n"
+            "Tanggal Lulus : 15 Juli 2024\n"
+            "Indeks Prestasi Kumulatif (IPK) : 3.52\n"
+            "Dekan Fakultas Hukum"
+        )
+        ref_pts = {**self.ref, "perguruan_tinggi": "Universitas Swasta Contoh"}
+        q_ok = {
+            "any_color": True,
+            "max_color_ratio": 0.05,
+            "all_blurry": False,
+            "min_blur_score": 250.0,
+            "any_bottom_stamp": True,
+        }
+        p_info = [{"quality": {"is_color": True, "color_ratio": 0.05, "is_blurry": False, "blur_score": 250.0, "bottom_stamp": True}}]
+
+        # 1. verified_ms -> MS
+        f_ms, chk_ms, _ = evaluate_s1_transkrip_document(
+            full_text=tr_text,
+            page_texts=[tr_text],
+            pages_info=p_info,
+            page_count=1,
+            quality_summary=q_ok,
+            formasi="Umum",
+            reference=ref_pts,
+            pdf_sig_info=None,
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=lambda **kw: {
+                "status": "verified_ms",
+                "source": "BAN-PT Bianglala (PT & Prodi/LAM)",
+                "detail": "Terakreditasi A (2022-01-01 s.d. 2027-01-01).",
+                "links": [{"label": "Bianglala BAN-PT", "url": "https://service.banpt.or.id/bianglala/bianglala.php"}],
+                "pt_rows": [],
+                "prodi_rows": [],
+            },
+        )
+        self.assertTrue(chk_ms["akred_lookup_used"])
+        self.assertTrue(chk_ms["akred_lookup_ms"])
+        self.assertEqual(chk_ms["akred_lookup_status"], "verified_ms")
+        self.assertTrue(any(f["severity"] == "MS" and "Terverifikasi Online" in f["title"] for f in f_ms), f_ms)
+        self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in f_ms), f_ms)
+
+        # 2. unaccredited_tms -> TMS 4b
+        f_tms, chk_tms, _ = evaluate_s1_transkrip_document(
+            full_text=tr_text,
+            page_texts=[tr_text],
+            pages_info=p_info,
+            page_count=1,
+            quality_summary=q_ok,
+            formasi="Umum",
+            reference=ref_pts,
+            pdf_sig_info=None,
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=lambda **kw: {
+                "status": "unaccredited_tms",
+                "source": "BAN-PT Bianglala",
+                "matched_pt": "Universitas Swasta Contoh",
+                "detail": "Tercatat Tidak Terakreditasi pada 2024-07-15.",
+                "links": [{"label": "Bianglala BAN-PT", "url": "https://service.banpt.or.id/bianglala/bianglala.php"}],
+                "pt_rows": [],
+                "prodi_rows": [],
+            },
+        )
+        self.assertFalse(chk_tms["akred_lookup_ms"])
+        self.assertEqual(chk_tms["akred_lookup_status"], "unaccredited_tms")
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "4b" for f in f_tms), f_tms)
+
+        # 3. manual_check / not_found -> WARN 4a (never TMS!) with portal links
+        f_warn, chk_warn, _ = evaluate_s1_transkrip_document(
+            full_text=tr_text,
+            page_texts=[tr_text],
+            pages_info=p_info,
+            page_count=1,
+            quality_summary=q_ok,
+            formasi="Umum",
+            reference=ref_pts,
+            pdf_sig_info=None,
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=lambda **kw: {
+                "status": "manual_check",
+                "source": "BAN-PT Bianglala",
+                "detail": "Belum terkonfirmasi otomatis — cek LAM terkait.",
+                "links": [
+                    {"label": "Bianglala BAN-PT", "url": "https://service.banpt.or.id/bianglala/bianglala.php"},
+                    {"label": "PDDIKTI", "url": "https://pddikti.kemdiktisaintek.go.id/"},
+                ],
+                "pt_rows": [],
+                "prodi_rows": [],
+            },
+        )
+        self.assertFalse(chk_warn["akred_lookup_ms"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in f_warn), f_warn)
+        self.assertFalse(any(f["severity"] == "TMS" for f in f_warn), f_warn)
 
 
 if __name__ == "__main__":

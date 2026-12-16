@@ -1166,6 +1166,63 @@ test("evaluateS1StrictMsTranskrip passes on clean SS Akreditasi AND strong inlin
   const inlineRelaxed = { ...inlineMs, strictProdiIpk: false };
   assert.equal(engine.evaluateS1StrictMsTranskrip(inlineRelaxed).ok, true);
 
+  // 2b. 1-page PTN without SS & without inline (akred_ptn_ms: true) MUST PASS Auto-Valid & Strict MS Hunt!
+  const ptnMs = makeStrictMsTranskripInputs();
+  ptnMs.transkripData.page_count = 1;
+  ptnMs.transkripData.checks = {
+    ...inlineMs.transkripData.checks,
+    akred_inline_ms: false,
+    akred_inline_detected: false,
+    pt_status: "ptn",
+    pt_matched_name: "Universitas Gadjah Mada",
+    pt_category: "PTN",
+    akred_ptn_ms: true,
+    akred_lookup_ms: false,
+  };
+  ptnMs.transkripData.findings = [
+    { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+    { severity: "MS", title: "Perguruan Tinggi Negeri (PTN: Universitas Gadjah Mada) — MS Akreditasi", tms_id: "" },
+  ];
+  const ptnStrict = engine.evaluateS1StrictMsTranskrip(ptnMs);
+  assert.equal(ptnStrict.ok, true, ptnStrict.reason);
+  assert.match(ptnStrict.reason, /Akreditasi PTN/i);
+
+  // 2c. 1-page PTS without SS verified online via BAN-PT/LAM (akred_lookup_ms: true) MUST PASS!
+  const ptsLookupMs = makeStrictMsTranskripInputs();
+  ptsLookupMs.transkripData.page_count = 1;
+  ptsLookupMs.transkripData.checks = {
+    ...inlineMs.transkripData.checks,
+    akred_inline_ms: false,
+    akred_inline_detected: false,
+    pt_status: "pts",
+    akred_ptn_ms: false,
+    akred_lookup_used: true,
+    akred_lookup_status: "verified_ms",
+    akred_lookup_ms: true,
+    akred_lookup_source: "BAN-PT Bianglala (PT & Prodi/LAM)",
+  };
+  ptsLookupMs.transkripData.findings = [
+    { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+    { severity: "MS", title: "Akreditasi PTS Terverifikasi Online — BAN-PT Bianglala (PT & Prodi/LAM) (MS)", tms_id: "" },
+  ];
+  const ptsLookupRes = engine.evaluateS1StrictMsTranskrip(ptsLookupMs);
+  assert.equal(ptsLookupRes.ok, true, ptsLookupRes.reason);
+  assert.match(ptsLookupRes.reason, /BAN-PT/i);
+
+  // 2d. 1-page PTS without SS where lookup needs manual check MUST BLOCK Auto-Valid & Strict MS Hunt!
+  const ptsManual = makeStrictMsTranskripInputs();
+  ptsManual.transkripData.page_count = 1;
+  ptsManual.transkripData.checks = {
+    ...ptsLookupMs.transkripData.checks,
+    akred_lookup_status: "manual_check",
+    akred_lookup_ms: false,
+  };
+  ptsManual.transkripData.findings = [
+    { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+    { severity: "WARN", title: "PTS Tanpa SS Akreditasi — Cek Manual di BAN-PT / LAM", tms_id: "4a" },
+  ];
+  assert.equal(engine.evaluateS1StrictMsTranskrip(ptsManual).ok, false);
+
   // 3. Reject every loophole!
   // a) OCR didn't read Prodi / prodi_matches_ref: null
   const noProdiFound = makeStrictMsTranskripInputs();

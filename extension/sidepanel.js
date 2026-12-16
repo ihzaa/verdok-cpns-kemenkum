@@ -568,6 +568,39 @@ function renderFindingCard(item) {
     div.appendChild(q);
   }
 
+  // Render clickable external verification links (e.g. Bianglala BAN-PT, LAM, PDDIKTI)
+  const collectedLinks = [];
+  const seenLinkUrls = new Set();
+  const pushLinks = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const lnk of arr) {
+      const url = String(lnk?.url || "").trim();
+      const label = String(lnk?.label || "").trim();
+      if (!url || !label || !/^https?:\/\//i.test(url) || seenLinkUrls.has(url)) continue;
+      seenLinkUrls.add(url);
+      collectedLinks.push({ label, url });
+    }
+  };
+  pushLinks(item.links);
+  if (Array.isArray(item.findings)) {
+    for (const f of item.findings) pushLinks(f?.links);
+  }
+  if (collectedLinks.length > 0) {
+    const linksRow = document.createElement("div");
+    linksRow.className = "finding-links-row";
+    for (const lnk of collectedLinks) {
+      const a = document.createElement("a");
+      a.className = "finding-link-btn";
+      a.href = lnk.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = `🔗 ${lnk.label}`;
+      a.title = `Buka ${lnk.label} (${lnk.url})`;
+      linksRow.appendChild(a);
+    }
+    div.appendChild(linksRow);
+  }
+
   const rawTmsIds =
     Array.isArray(item.tms_ids) && item.tms_ids.length > 0
       ? item.tms_ids
@@ -4895,6 +4928,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         pageCount: Number(ocrData.page_count) || countRes.pageCount,
         skipReason: ocrData.checks?.akred_inline_ms
           ? "Transkrip 1 hal ada ket. Terakreditasi inline (MS)"
+          : ocrData.checks?.akred_ptn_ms
+          ? `PTN resmi (${ocrData.checks?.pt_matched_name || "Negeri"}) — MS Akreditasi`
+          : ocrData.checks?.akred_lookup_ms
+          ? `PTS terverifikasi MS via ${ocrData.checks?.akred_lookup_source || "BAN-PT/LAM"}`
+          : ocrData.checks?.pt_status === "pts" && !ocrData.checks?.akred_present
+          ? "PTS tanpa SS Akreditasi — perlu cek manual BAN-PT/LAM (bukan mutlak TMS)"
           : ocrData.checks?.akred_inline_detected
           ? "Transkrip 1 hal ada ket. akreditasi inline"
           : ocrData.checks?.akred_present

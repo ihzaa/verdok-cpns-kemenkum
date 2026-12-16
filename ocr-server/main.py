@@ -21,6 +21,8 @@ from pydantic import BaseModel
 
 import audit_log
 import auto_config
+from akred_lookup import lookup_banpt_lam
+from ptn_registry import classify_pt_status
 from inspector import (
     analyze_bytes,
     count_document_pages,
@@ -421,4 +423,40 @@ async def decode_qr_endpoint(file: UploadFile = File(...)):
     if len(raw) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Ukuran file QR terlalu besar (maks 10 MB).")
     return await asyncio.to_thread(_decode_qr_bytes, raw, file.filename or "")
+
+
+class AkredLookupRequest(BaseModel):
+    perguruan_tinggi: str = ""
+    prodi: str = ""
+    tgl_lulus: str = ""
+    tahun_lulus: str = ""
+
+
+@app.post("/lookup-akreditasi")
+async def lookup_akreditasi_endpoint(req: AkredLookupRequest):
+    """Classify PTN vs PTS and, for PTS, query BAN-PT Bianglala (incl. LAM data)."""
+    pt_info = classify_pt_status(ref_pt=req.perguruan_tinggi)
+    if pt_info["status"] == "ptn":
+        return {
+            "ok": True,
+            "pt_info": pt_info,
+            "lookup": {
+                "status": "verified_ptn",
+                "source": f"Daftar Resmi {pt_info['category'] or 'PTN'}",
+                "detail": f"Perguruan Tinggi Negeri resmi ({pt_info['matched_name']}) — MS Akreditasi.",
+                "links": [],
+            },
+        }
+    lookup = await asyncio.to_thread(
+        lookup_banpt_lam,
+        pt_name=req.perguruan_tinggi,
+        prodi_name=req.prodi,
+        tgl_lulus=req.tgl_lulus,
+        tahun_lulus=req.tahun_lulus,
+    )
+    return {
+        "ok": True,
+        "pt_info": pt_info,
+        "lookup": lookup,
+    }
 

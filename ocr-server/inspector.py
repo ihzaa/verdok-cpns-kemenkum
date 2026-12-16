@@ -34,6 +34,7 @@ import numpy as np
 import pymupdf  # PyMuPDF
 
 import audit_log
+from akred_lookup import lookup_banpt_lam
 from doc_highlighter import (
     build_document_highlights,
     render_annotated_pdf,
@@ -3085,7 +3086,7 @@ def _skip_tier2_for_slta_no_ttl_label(
     )
 
 
-_TIER2_TMS_RECHECK_IDS = ("2g", "2o", "3f", "3g", "3k", "3o", "3p", "3v", "4a", "5a", "6b")
+_TIER2_TMS_RECHECK_IDS = ("2g", "2o", "3f", "3g", "3k", "3o", "3p", "3v", "4a", "4b", "5a", "6b")
 
 
 def _needs_precision_recheck(
@@ -3160,6 +3161,8 @@ def _needs_precision_recheck(
             or f.get("tms_id") in ("3l", "3m")
             or "Halaman Akreditasi PT & Prodi Tidak Terbaca" in title
             or "Baru Terdeteksi Akreditasi" in title
+            or "PTS Tanpa SS Akreditasi" in title
+            or "Bukti Akreditasi Tidak Terbaca" in title
         ):
             return True
 
@@ -3338,6 +3341,8 @@ def _select_precision_recheck_pages(
                 f.get("tms_id") in ("3l", "3m")
                 or "Halaman Akreditasi PT & Prodi Tidak Terbaca" in f.get("title", "")
                 or "Baru Terdeteksi Akreditasi" in f.get("title", "")
+                or "PTS Tanpa SS Akreditasi" in f.get("title", "")
+                or "Bukti Akreditasi Tidak Terbaca" in f.get("title", "")
             )
             for f in findings
         )
@@ -3997,6 +4002,7 @@ def analyze_bytes(
             detect_qr_fn=lambda bgr: detect_qr_codes_fast(bgr, lower_only=False),
             skl_re=_SLTA_SKL_RE,
             legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=lookup_banpt_lam,
         )
     else:
         base_findings = inspect_document_rules(
@@ -4113,6 +4119,7 @@ def analyze_bytes(
                     detect_qr_fn=lambda bgr: detect_qr_codes_fast(bgr, lower_only=False),
                     skl_re=_SLTA_SKL_RE,
                     legalisir_re=_LEGALISIR_RE,
+                    akred_lookup_fn=lookup_banpt_lam,
                 )
             else:
                 s1_checks = None

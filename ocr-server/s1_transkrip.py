@@ -14,6 +14,9 @@ import re
 from difflib import SequenceMatcher
 from typing import Any, Callable
 
+from akred_lookup import build_portal_links
+from ptn_registry import classify_pt_status
+
 _BULAN_ALL = {
     "januari": 1, "january": 1, "jan": 1,
     "februari": 2, "february": 2, "feb": 2, "pebruari": 2,
@@ -298,6 +301,30 @@ def detect_inline_accreditation_strength(text: str) -> tuple[bool, bool, str]:
     if weak_snippet:
         return False, True, weak_snippet
     return False, False, ""
+
+
+def has_explicit_inline_akred_negation(text: str) -> bool:
+    """Return True if a non-course line explicitly states Not/Belum/Tidak Terakreditasi."""
+    unwrapped = re.sub(
+        r"(\bter)-\s*\n\s*(akred[il1]tas[il1]?\b)",
+        r"\1\2",
+        text or "",
+        flags=re.IGNORECASE,
+    )
+    lines = [re.sub(r"\s+", " ", raw).strip() for raw in unwrapped.splitlines()]
+    lines = [ln for ln in lines if ln]
+    for idx, line in enumerate(lines):
+        if _INLINE_COURSE_ROW_PREFIX_RE.match(line):
+            continue
+        if _INLINE_AKRED_NEGATION_RE.search(line):
+            return True
+        if (
+            idx + 1 < len(lines)
+            and (re.search(r"[:=\-–—]\s*$", line) or _INLINE_AKRED_HEADER_ONLY_RE.search(line))
+            and _INLINE_AKRED_NEGATION_RE.search(f"{line} {lines[idx + 1]}")
+        ):
+            return True
+    return False
 
 
 def detect_inline_accreditation(text: str) -> tuple[bool, str]:
@@ -1796,10 +1823,11 @@ def evaluate_s1_transkrip_document(
     detect_qr_fn: Callable[[Any], list[str]] | None,
     skl_re: re.Pattern[str],
     legalisir_re: re.Pattern[str],
-) -> tuple[list[dict[str, str]], dict[str, Any], float | None]:
+    akred_lookup_fn: Callable[..., dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], float | None]:
     """Run complete S-1/PT Transkrip + Akreditasi validation and return (findings, checks, ipk_found)."""
     ref = reference or {}
-    findings: list[dict[str, str]] = []
+    findings: list[dict[str, Any]] = []
 
     p_texts = page_texts if page_texts else ([full_text] if full_text else [])
     cls = classify_transkrip_pages(p_texts)
@@ -2165,6 +2193,21 @@ def evaluate_s1_transkrip_document(
             detect_inline_accreditation_strength(tr_text)
         )
 
+    pt_info: dict[str, Any] = (
+        classify_pt_status(ref_pt=ref_pt, doc_text=tr_text)
+        if not transkrip_missing
+        else {"status": "unknown", "matched_name": "", "kode_pt": "", "category": "", "input_pt": ref_pt, "source": ""}
+    )
+    akred_ptn_ms = False
+    akred_lookup_used = False
+    akred_lookup_status = ""
+    akred_lookup_ms = False
+    akred_lookup_source = ""
+    akred_lookup_detail = ""
+    akred_lookup_links: list[dict[str, str]] = []
+    akred_lookup_pt_rows: list[dict[str, str]] = []
+    akred_lookup_prodi_rows: list[dict[str, str]] = []
+
     if formasi == "Cum Laude" and not transkrip_missing:
         has_cumlaude = bool(re.search(r"dengan\s+pujian|cum\s*laude", tr_lower))
         findings.append({
@@ -2179,9 +2222,8 @@ def evaluate_s1_transkrip_document(
         ak_warn_4c = "" if transkrip_missing else "4c"
         ak_warn_4d = "" if transkrip_missing else "4d"
         if not akred_info["has_akred_doc"]:
-            inline_ms_allowed = bool(
-                akred_inline_ms and not (page_count >= 2 and (any_page_blurry or has_sparse_extra_page))
-            )
+            extra_page_blocked = bool(page_count >= 2 and (any_page_blurry or has_sparse_extra_page))
+            inline_ms_allowed = bool(akred_inline_ms and not extra_page_blocked)
             if inline_ms_allowed:
                 snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
                 findings.append({
@@ -2193,31 +2235,173 @@ def evaluate_s1_transkrip_document(
                     ),
                     "tms_id": "",
                 })
-            elif akred_inline_detected:
-                snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
-                findings.append({
-                    "severity": "WARN",
-                    "title": "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)",
-                    "detail": (
-                        f"Terbaca keterangan akreditasi inline pada halaman Transkrip{snippet_note} "
-                        f"(PDF {page_count} hal). Bukan mutlak TMS 4a — cek manual kesesuaian akreditasi/SK pada tahun kelulusan."
-                    ),
-                    "tms_id": ak_warn_4a,
-                })
-            elif page_count <= 1:
-                findings.append({
-                    "severity": "TMS",
-                    "title": "Bukti Akreditasi PT & Prodi Tidak Terlampir (Hanya 1 Halaman Transkrip)",
-                    "detail": "Untuk jenjang PT Formasi Umum, Dokumen Akreditasi PT & Prodi WAJIB digabung dalam 1 PDF bersama Transkrip Nilai atau tercantum keterangannya di Transkrip (TMS 4a).",
-                    "tms_id": "4a",
-                })
+            elif (
+                not transkrip_missing
+                and not ptln_info["is_ptln"]
+                and pt_info["status"] == "ptn"
+                and not has_explicit_inline_akred_negation(tr_text)
+            ):
+                pt_cat = pt_info.get("category") or "PTN"
+                pt_name_lbl = pt_info.get("matched_name") or pt_info.get("input_pt") or "Perguruan Tinggi Negeri"
+                kode_hint = f", kode {pt_info['kode_pt']}" if pt_info.get("kode_pt") else ""
+                if not extra_page_blocked:
+                    akred_ptn_ms = True
+                    findings.append({
+                        "severity": "MS",
+                        "title": f"Perguruan Tinggi Negeri ({pt_cat}: {pt_name_lbl}) — MS Akreditasi",
+                        "detail": (
+                            f"Tidak ada SS maupun keterangan akreditasi inline pada Transkrip (PDF {page_count} hal), "
+                            f"namun kampus terverifikasi sebagai {pt_cat} resmi ({pt_name_lbl}{kode_hint}) sehingga dinyatakan MS."
+                        ),
+                        "tms_id": "",
+                    })
+                else:
+                    findings.append({
+                        "severity": "WARN",
+                        "title": f"PTN Terdeteksi ({pt_name_lbl}) — Cek Halaman Tambahan Buram/Kosong",
+                        "detail": (
+                            f"Kampus terverifikasi sebagai {pt_cat} ({pt_name_lbl}{kode_hint}), namun PDF {page_count} halaman "
+                            "memiliki halaman tambahan buram/minim teks. Cek visual seluruh halaman terlebih dahulu."
+                        ),
+                        "tms_id": "",
+                    })
             else:
-                findings.append({
-                    "severity": "WARN",
-                    "title": "Halaman Akreditasi PT & Prodi Tidak Terbaca Otomatis",
-                    "detail": f"PDF berisi {page_count} halaman, tetapi bukti akreditasi BAN-PT/LAM-PT/Bianglala tidak terbaca OCR. Cek visual seluruh halaman (TMS 4a jika tidak ada).",
-                    "tms_id": ak_warn_4a,
-                })
+                # Non-PTN (PTS) or unknown PT without SS & without strong inline accreditation:
+                # NEVER immediately mark TMS 4a! Check BAN-PT / LAM directory for PTS first.
+                eff_prodi_for_lookup = ref_prodi or prodi_found
+                eff_pt_for_lookup = pt_info.get("input_pt") or ref_pt
+                lookup_res: dict[str, Any] | None = None
+                if (
+                    not transkrip_missing
+                    and not ptln_info["is_ptln"]
+                    and pt_info["status"] == "pts"
+                    and eff_pt_for_lookup
+                    and akred_lookup_fn is not None
+                ):
+                    akred_lookup_used = True
+                    try:
+                        lookup_res = akred_lookup_fn(
+                            pt_name=eff_pt_for_lookup,
+                            prodi_name=eff_prodi_for_lookup,
+                            tgl_lulus=eff_tgl_lulus,
+                            tahun_lulus=eff_tahun_lulus,
+                        )
+                    except Exception as exc:
+                        lookup_res = {
+                            "status": "error",
+                            "source": "BAN-PT Bianglala",
+                            "detail": f"Gagal menghubungi BAN-PT/LAM ({type(exc).__name__}). Cek manual di portal resmi.",
+                            "links": build_portal_links(eff_prodi_for_lookup, eff_pt_for_lookup),
+                            "pt_rows": [],
+                            "prodi_rows": [],
+                        }
+
+                if lookup_res is not None:
+                    akred_lookup_status = str(lookup_res.get("status") or "")
+                    akred_lookup_source = str(lookup_res.get("source") or "BAN-PT Bianglala")
+                    akred_lookup_detail = str(lookup_res.get("detail") or "")
+                    akred_lookup_links = list(lookup_res.get("links") or build_portal_links(eff_prodi_for_lookup, eff_pt_for_lookup))
+                    akred_lookup_pt_rows = list(lookup_res.get("pt_rows") or [])
+                    akred_lookup_prodi_rows = list(lookup_res.get("prodi_rows") or [])
+
+                    if akred_lookup_status == "verified_ptn":
+                        pt_info["status"] = "ptn"
+                        pt_info["matched_name"] = lookup_res.get("matched_pt") or eff_pt_for_lookup
+                        pt_info["kode_pt"] = lookup_res.get("kode_pt") or ""
+                        pt_info["category"] = "PTN"
+                        if not extra_page_blocked:
+                            akred_ptn_ms = True
+                            findings.append({
+                                "severity": "MS",
+                                "title": f"Perguruan Tinggi Negeri ({pt_info['matched_name']}) — MS Akreditasi",
+                                "detail": akred_lookup_detail,
+                                "tms_id": "",
+                                "links": akred_lookup_links,
+                            })
+                        else:
+                            findings.append({
+                                "severity": "WARN",
+                                "title": f"PTN Terdeteksi ({pt_info['matched_name']}) — Cek Halaman Tambahan Buram/Kosong",
+                                "detail": akred_lookup_detail + " Cek visual halaman tambahan yang buram/kosong.",
+                                "tms_id": "",
+                                "links": akred_lookup_links,
+                            })
+                    elif akred_lookup_status == "verified_ms":
+                        if not extra_page_blocked:
+                            akred_lookup_ms = True
+                            findings.append({
+                                "severity": "MS",
+                                "title": f"Akreditasi PTS Terverifikasi Online — {akred_lookup_source} (MS)",
+                                "detail": akred_lookup_detail,
+                                "tms_id": "",
+                                "links": akred_lookup_links,
+                            })
+                        else:
+                            findings.append({
+                                "severity": "WARN",
+                                "title": f"Akreditasi PTS Terverifikasi Online — Cek Halaman Tambahan Buram/Kosong",
+                                "detail": akred_lookup_detail + " Namun PDF 2+ halaman memiliki halaman tambahan buram/kosong.",
+                                "tms_id": "",
+                                "links": akred_lookup_links,
+                            })
+                    elif akred_lookup_status == "unaccredited_tms":
+                        findings.append({
+                            "severity": "TMS",
+                            "title": f"Akreditasi PTS Tidak Terpenuhi di BAN-PT ({lookup_res.get('matched_pt') or eff_pt_for_lookup})",
+                            "detail": akred_lookup_detail,
+                            "tms_id": "4b",
+                            "links": akred_lookup_links,
+                        })
+                    else:
+                        inline_hint = (
+                            f' (Terbaca petunjuk lemah di Transkrip: "{akred_inline_text}".)'
+                            if akred_inline_detected and akred_inline_text
+                            else ""
+                        )
+                        findings.append({
+                            "severity": "WARN",
+                            "title": f"PTS Tanpa SS Akreditasi — Cek Manual di BAN-PT / LAM ({eff_pt_for_lookup})",
+                            "detail": f"{akred_lookup_detail}{inline_hint}",
+                            "tms_id": ak_warn_4a,
+                            "links": akred_lookup_links,
+                        })
+                elif akred_inline_detected:
+                    snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
+                    akred_lookup_links = build_portal_links(eff_prodi_for_lookup, eff_pt_for_lookup)
+                    findings.append({
+                        "severity": "WARN",
+                        "title": "Ada Keterangan Akreditasi di Transkrip — Cek Manual (Bukan Mutlak TMS 4a)",
+                        "detail": (
+                            f"Terbaca keterangan akreditasi inline pada halaman Transkrip{snippet_note} "
+                            f"(PDF {page_count} hal). Bukan mutlak TMS 4a — cek manual kesesuaian akreditasi/SK pada tahun kelulusan di BAN-PT / LAM."
+                        ),
+                        "tms_id": ak_warn_4a,
+                        "links": akred_lookup_links,
+                    })
+                elif pt_info["status"] == "pts":
+                    akred_lookup_links = build_portal_links(eff_prodi_for_lookup, eff_pt_for_lookup)
+                    findings.append({
+                        "severity": "WARN",
+                        "title": f"PTS Tanpa SS Akreditasi — Wajib Cek di BAN-PT / LAM ({eff_pt_for_lookup})",
+                        "detail": (
+                            f"PDF {page_count} halaman tanpa SS maupun keterangan akreditasi inline pada Transkrip PTS ({eff_pt_for_lookup}). "
+                            "Tidak langsung TMS — wajib cek akreditasi PT/Prodi saat kelulusan di BAN-PT atau LAM terkait."
+                        ),
+                        "tms_id": ak_warn_4a,
+                        "links": akred_lookup_links,
+                    })
+                else:
+                    akred_lookup_links = build_portal_links(eff_prodi_for_lookup, eff_pt_for_lookup)
+                    findings.append({
+                        "severity": "WARN",
+                        "title": "Bukti Akreditasi Tidak Terbaca — Cek Status PTN/PTS & BAN-PT/LAM",
+                        "detail": (
+                            f"PDF {page_count} halaman tanpa SS maupun keterangan akreditasi inline, dan nama Perguruan Tinggi belum teridentifikasi sebagai PTN. "
+                            "Jika PTN maka MS; jika PTS wajib cek akreditasi PT/Prodi di BAN-PT atau LAM terkait (tidak langsung TMS)."
+                        ),
+                        "tms_id": ak_warn_4a,
+                        "links": akred_lookup_links,
+                    })
         else:
             # PT & Prodi completeness (Juknis Bab IV No. 4: Toleransi hanya melampirkan salah satu PT / Prodi utk Umum/Disab/OAP)
             akred_pages_lbl = ", ".join(str(i + 1) for i in ak_idxs)
@@ -2394,6 +2578,21 @@ def evaluate_s1_transkrip_document(
         "akred_inline_detected": akred_inline_detected,
         "akred_inline_ms": akred_inline_ms,
         "akred_inline_text": akred_inline_text,
+        "pt_status": pt_info.get("status", "unknown"),
+        "pt_matched_name": pt_info.get("matched_name", ""),
+        "pt_category": pt_info.get("category", ""),
+        "pt_kode": pt_info.get("kode_pt", ""),
+        "pt_input": pt_info.get("input_pt", ""),
+        "pt_source": pt_info.get("source", ""),
+        "akred_ptn_ms": akred_ptn_ms,
+        "akred_lookup_used": akred_lookup_used,
+        "akred_lookup_status": akred_lookup_status,
+        "akred_lookup_ms": akred_lookup_ms,
+        "akred_lookup_source": akred_lookup_source,
+        "akred_lookup_detail": akred_lookup_detail,
+        "akred_lookup_links": akred_lookup_links,
+        "akred_lookup_pt_rows": akred_lookup_pt_rows,
+        "akred_lookup_prodi_rows": akred_lookup_prodi_rows,
         "akred_pt_ok": akred_info["has_pt"],
         "akred_prodi_ok": akred_info["has_prodi"],
         "akred_any_ok": bool(akred_info["has_pt"] or akred_info["has_prodi"]),

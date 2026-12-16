@@ -840,24 +840,50 @@ window.VerdokRulesEngine = (function () {
       return { allow: false, reason: "Program Studi di Transkrip berbeda dengan inputan SSCASN (cek visual)." };
     }
 
-    // S-1 Formasi Umum accreditation checks: SS Akreditasi eksak ATAU keterangan Terakreditasi/Akreditasi inline kuat pada Transkrip
+    // S-1 Formasi Umum accreditation checks:
+    // 1) SS Akreditasi eksak, ATAU
+    // 2) Keterangan Terakreditasi/Akreditasi inline kuat pada Transkrip, ATAU
+    // 3) PTN resmi (tanpa SS/inline -> MS), ATAU
+    // 4) PTS terverifikasi online via BAN-PT Bianglala / LAM
     const pageCount = Number(transkripData.page_count) || 1;
-    const inlineBlockedByExtraPage =
+    const extraPageBlocked =
       pageCount >= 2 && (Boolean(checks.any_page_blurry) || Boolean(checks.has_sparse_extra_page));
     const akredInlineMsOk =
-      !checks.akred_present && checks.akred_inline_ms === true && !inlineBlockedByExtraPage;
+      !checks.akred_present && checks.akred_inline_ms === true && !extraPageBlocked;
+    const akredPtnMsOk =
+      !checks.akred_present && !akredInlineMsOk && checks.akred_ptn_ms === true && !extraPageBlocked;
+    const akredLookupMsOk =
+      !checks.akred_present && !akredInlineMsOk && !akredPtnMsOk && checks.akred_lookup_ms === true && !extraPageBlocked;
 
-    if (!checks.akred_present && !akredInlineMsOk) {
-      if (checks.akred_inline_ms === true && inlineBlockedByExtraPage) {
+    if (!checks.akred_present && !akredInlineMsOk && !akredPtnMsOk && !akredLookupMsOk) {
+      if (
+        (checks.akred_inline_ms === true || checks.akred_ptn_ms === true || checks.akred_lookup_ms === true) &&
+        extraPageBlocked
+      ) {
         return {
           allow: false,
-          reason: "PDF 2+ halaman dengan keterangan akreditasi inline memiliki halaman tambahan buram/kosong — cek visual manual.",
+          reason: "PDF 2+ halaman memiliki halaman tambahan buram/kosong — cek visual manual.",
+        };
+      }
+      if (checks.akred_lookup_used && checks.akred_lookup_status && checks.akred_lookup_status !== "verified_ms") {
+        return {
+          allow: false,
+          reason:
+            checks.akred_lookup_status === "unaccredited_tms"
+              ? "Hasil cek BAN-PT/LAM menunjukkan akreditasi PTS tidak terpenuhi saat kelulusan (TMS 4b)."
+              : "PTS tanpa SS Akreditasi — cek manual di BAN-PT / LAM terlebih dahulu.",
         };
       }
       if (checks.akred_inline_detected) {
         return {
           allow: false,
           reason: "Hanya terdeteksi petunjuk akreditasi lemah/inline pada Transkrip — cek visual bukti akreditasi.",
+        };
+      }
+      if (checks.pt_status === "pts") {
+        return {
+          allow: false,
+          reason: "PTS tanpa SS/keterangan akreditasi inline — wajib cek akreditasi di BAN-PT / LAM.",
         };
       }
       return { allow: false, reason: "Bukti Akreditasi PT / Prodi belum terdeteksi dalam PDF." };
@@ -948,6 +974,10 @@ window.VerdokRulesEngine = (function () {
     let akredLabel;
     if (akredInlineMsOk) {
       akredLabel = "Akreditasi Inline (Transkrip)";
+    } else if (akredPtnMsOk) {
+      akredLabel = `Akreditasi PTN (${checks.pt_matched_name || checks.pt_category || "Negeri"})`;
+    } else if (akredLookupMsOk) {
+      akredLabel = `Akreditasi PTS Online (${checks.akred_lookup_source || "BAN-PT/LAM"})`;
     } else {
       const akredScope =
         checks.akred_pt_ok && checks.akred_prodi_ok
@@ -1539,16 +1569,23 @@ window.VerdokRulesEngine = (function () {
         }
       } else {
         const pageCount = Number(transkripData.page_count) || 1;
-        if (checks.akred_inline_ms !== true) {
+        const hasAlternateAkredMs =
+          checks.akred_inline_ms === true ||
+          checks.akred_ptn_ms === true ||
+          checks.akred_lookup_ms === true;
+        if (!hasAlternateAkredMs) {
           return {
             ok: false,
-            reason: "Bukti Akreditasi tidak terlampir dan tidak ada keterangan Terakreditasi inline yang kuat.",
+            reason:
+              checks.pt_status === "pts"
+                ? "PTS tanpa SS Akreditasi — hasil cek BAN-PT/LAM belum terkonfirmasi MS."
+                : "Bukti Akreditasi tidak terlampir dan tidak memenuhi pengecualian inline/PTN/BAN-PT.",
           };
         }
         if (pageCount >= 2 && (checks.any_page_blurry || checks.has_sparse_extra_page)) {
           return {
             ok: false,
-            reason: "PDF 2+ halaman dengan akreditasi inline memiliki halaman tambahan buram/kosong.",
+            reason: "PDF 2+ halaman memiliki halaman tambahan buram/kosong.",
           };
         }
       }

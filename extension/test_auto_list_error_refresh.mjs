@@ -239,7 +239,7 @@ function makeSltaCard(nik, reg = "3038128475552443") {
 
 test("content.js roams across cards via excludeNiks, acks fading ERROR toast without false re-trigger on Card 2, and reports total vs available cards", async () => {
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const refreshBtn = new StubEl("button", { innerText: "Refresh" });
   const c1 = makeSltaCard("3317106207030001", "3038128475552441");
@@ -609,7 +609,7 @@ test("content.js and sidepanel.js detect 'Data Tidak Ditemukan', re-refresh fast
   // 1. content.js listEmptyState detection
   const emptyBody = new StubEl("body", {
     innerText:
-      "Daftar Pelamar\nFilter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\n" +
+      "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\n" +
       "Data Tidak Ditemukan\nPencarian dengan filter aktif tidak menemukan kecocokan pelamar.\nBersihkan Filter",
   });
   const { dispatch } = createContentHarness(
@@ -823,7 +823,7 @@ test("sidepanel.js uses cached OCR health on list ticks without blocking card cl
 
 test("end-to-end content.js + sidepanel.js: MutationObserver claims new card right after Refresh without double-clicking", async () => {
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\nData Tidak Ditemukan",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\nData Tidak Ditemukan",
   });
   const refreshBtn = new StubEl("button", { innerText: "Refresh" });
   body.appendChild(refreshBtn);
@@ -850,7 +850,7 @@ test("end-to-end content.js + sidepanel.js: MutationObserver claims new card rig
   // SSCASN renders card at t=+50ms -> MutationObserver immediately clicks VERIFIKASI!
   const newNik = "3317106207030888";
   const cNew = makeSltaCard(newNik, "3038128475558888");
-  body.innerText = "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  body.innerText = "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
   body.appendChild(cNew.card);
   ch.advanceMs(50);
   h.advanceMs(50);
@@ -867,7 +867,7 @@ test("end-to-end content.js + sidepanel.js: MutationObserver claims new card rig
 
 test("content.js CLICK_SSCASN_REFRESH_BUTTON supports icon-prefixed labels and distinguishes disabled vs missing", async () => {
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const refreshBtn = new StubEl("button", { innerText: "refresh Refresh", disabled: true });
   body.appendChild(refreshBtn);
@@ -900,7 +900,7 @@ test("content.js CLICK_SSCASN_REFRESH_BUTTON supports icon-prefixed labels and d
 
 test("content.js tracks refreshPending -> refreshSettled across loading transitions and DOM mutations", async () => {
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\nData Tidak Ditemukan",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\nData Tidak Ditemukan",
   });
   let loading = false;
   const refreshBtn = new StubEl("button", {
@@ -939,7 +939,7 @@ test("content.js tracks refreshPending -> refreshSettled across loading transiti
 test("content.js resetHandledListErrorState clears bodyFallbackSuppressedSig so identical bodyText error on Card 2 is caught", async () => {
   const body = new StubEl("body", {
     innerText:
-      "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\n" +
+      "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\n" +
       "ERROR\nPendaftar ini sedang diverifikasi oleh verifikator lain",
   });
   const c1 = makeSltaCard("3317106207030001", "3038128475552441");
@@ -978,7 +978,7 @@ test("content.js consults pelamarCache synchronously before badgeDashboardCards 
   const khususNik = "3317106207030088";
   const umumNik = "3317106207030089";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const initialCard = new StubEl("div", {
     innerText: `PELAMAR KHUSUS\nPENGADMINISTRASI PERKANTORAN\nNIK: ${khususNik}\nNomor Registrasi: 3038128475558888\nVERIFIKASI`,
@@ -1028,7 +1028,7 @@ test("content.js consults pelamarCache synchronously before badgeDashboardCards 
 
 test("content.js MutationObserver fast-claims newly mounted eligible card immediately after Refresh (emptyState)", async () => {
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\nData Tidak Ditemukan",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\nData Tidak Ditemukan",
   });
   const refreshBtn = new StubEl("button", { innerText: "Refresh" });
   body.appendChild(refreshBtn);
@@ -1053,7 +1053,7 @@ test("content.js MutationObserver fast-claims newly mounted eligible card immedi
   // SSCASN renders a new SLTA Umum card in DOM -> MutationObserver clicks VERIFIKASI immediately!
   const newNik = "3317106207030077";
   const cNew = makeSltaCard(newNik, "3038128475557777");
-  body.innerText = "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  body.innerText = "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
   body.appendChild(cNew.card);
   h.advanceMs(60);
   h.triggerMutations([{ type: "childList", addedNodes: [cNew.card] }]);
@@ -1080,7 +1080,7 @@ test("content.js fast-claim skips stale previousNiks mid-refresh while claiming 
   const oldNik = "3317106207030001";
   const newNik = "3317106207030099";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const refreshBtn = new StubEl("button", {
     innerText: "Refresh",
@@ -1120,7 +1120,7 @@ test("content.js fast-claim skips stale previousNiks mid-refresh while claiming 
 
 test("content.js MutationObserver fast-claim respects unhandled listError, pendingDetailClose, excludeNiks, STOP_FAST_CLAIM, and /detail", async () => {
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const c1 = makeSltaCard("3317106207030001", "3038128475550001");
   const c2 = makeSltaCard("3317106207030002", "3038128475550002");
@@ -1180,7 +1180,7 @@ test("content.js MutationObserver fast-claim respects unhandled listError, pendi
   h.win.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
   body.children = [c1.card, c2.card];
   c2.btn.clicks = 0;
-  body.innerText = "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  body.innerText = "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
   await h.dispatch({ type: "ARM_FAST_CLAIM", mode: "slta", excludeNiks: [] });
   h.triggerMutations([{ type: "childList", addedNodes: [c1.card, c2.card] }]);
   assert.equal(c1.btn.clicks, 0, "pendingDetailClose must prevent MutationObserver from re-opening closed card c1");
@@ -1223,7 +1223,7 @@ test("Audit C1: E2E 3-card roaming preserves allVisibleNiks so mid-refresh Mutat
   const nik2 = "3317106207030002";
   const nik3 = "3317106207030003";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   let toastSeq = 0;
   const makeLockingCard = (nik, reg) => {
@@ -1298,7 +1298,7 @@ test("Audit C2a: E2E Close on /detail -> return to list with MutationObserver ne
   const reg1 = "3038128475550011";
   const reg2 = "3038128475550012";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const c1 = makeSltaCard(nik1, reg1);
   const c2 = makeSltaCard(nik2, reg2);
@@ -1338,7 +1338,7 @@ test("Audit C2a: E2E Close on /detail -> return to list with MutationObserver ne
   body.appendChild(closeBtn);
   ch.simulateClick(closeBtn);
   ch.win.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
-  body.innerText = "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  body.innerText = "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
   body.children = [c1.card, c2.card];
   c1.btn.clicks = 0;
 
@@ -1359,7 +1359,7 @@ test("Audit C2b: E2E silent-fail guard keeps fastClaim disarmed across 950ms mut
   const nik1 = "3317106207030021";
   const nik2 = "3317106207030022";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const c1 = makeSltaCard(nik1, "3038128475550021");
   const c2 = makeSltaCard(nik2, "3038128475550022");
@@ -1413,7 +1413,7 @@ test("Audit C2b: E2E silent-fail guard keeps fastClaim disarmed across 950ms mut
 test("Audit C3: disabled Refresh button does NOT arm fastClaim without autoSltaSkippedNiks", async () => {
   const nik1 = "3317106207030031";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const c1 = makeSltaCard(nik1, "3038128475550031");
   c1.btn.onClick = () => {
@@ -1453,7 +1453,7 @@ test("Audit C3: disabled Refresh button does NOT arm fastClaim without autoSltaS
 test("Audit I1: slow Refresh (>650ms loading) still guards stale cards while refreshPending=true at t=700ms", async () => {
   const nik1 = "3317106207030041";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const c1 = makeSltaCard(nik1, "3038128475550041");
   c1.btn.onClick = () => {
@@ -1542,7 +1542,7 @@ test("Audit I2: slow filter activation does not pause prematurely within 2 secon
 
 test("Audit M1 & M2: badge child <span> mutations do not prematurely settle refresh, and MDC disabled Refresh is detected", async () => {
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const refreshBtn = new StubEl("button", { innerText: "Refresh" });
   const mdcDisabledBtn = new StubEl("button", { innerText: "Refresh", className: "mat-mdc-button-disabled" });
@@ -1577,7 +1577,7 @@ test("Fast Roaming (#1 & #2): MutationObserver roams Card 1 -> Card 2 -> Card 3 
   const nik3 = "3317106207030103";
   const nik4 = "3317106207030104";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const c1 = makeSltaCard(nik1, "3038128475550101");
   const c2 = makeSltaCard(nik2, "3038128475550102");
@@ -1689,7 +1689,7 @@ test("Fast Claim Guard Reset (#2) & STOP_FAST_CLAIM disarms fast-roaming cleanly
   const nik2 = "3317106207030202";
   const nikNew = "3317106207030209";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const refreshBtn = new StubEl("button", { innerText: "Refresh" });
   const c1 = makeSltaCard(nik1, "3038128475550201");

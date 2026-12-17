@@ -331,7 +331,7 @@ test("content.js detects page-level Close/Tutup on /detail, ignores PDF viewer/i
 
   // Navigate to list page (SPA)
   h.win.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
-  body.innerText = "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  body.innerText = "Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
   const stList = await h.dispatchMsg({ type: "GET_SSCASN_PAGE_STATE", mode: "slta" });
   assert.equal(stList.state.pageType, "list");
   assert.equal(stList.state.pendingDetailClose?.nik, nik);
@@ -347,7 +347,7 @@ test("content.js button with <mat-icon>close</mat-icon> + visible 'Close' text I
   const nik = "3317106207030055";
   const reg = "3038128475559999";
   const body = new StubEl("body", {
-    innerText: `Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\n${nik}\nNomor Registrasi: ${reg}`,
+    innerText: `Filter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\n${nik}\nNomor Registrasi: ${reg}`,
   });
 
   const btnWithIconAndText = new StubEl("button");

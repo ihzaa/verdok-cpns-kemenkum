@@ -8007,7 +8007,18 @@
 
   async function selectFilterDropdown(fieldName, contextRegex, optionRegex) {
     const triggers = findAllSelectTriggers();
-    const trigger = triggers.find((el) => contextRegex.test(getTriggerContextText(el)));
+    const matchingTriggers = triggers.filter((el) => contextRegex.test(getTriggerContextText(el)));
+    let trigger = matchingTriggers[0];
+    if (matchingTriggers.length > 1) {
+      trigger =
+        matchingTriggers.find(
+          (el) =>
+            el.tagName === "SELECT" &&
+            Array.from(el.options || []).some(
+              (o) => optionRegex.test((o.text || "").trim()) || optionRegex.test((o.value || "").trim())
+            )
+        ) || matchingTriggers[0];
+    }
 
     if (!trigger) {
       const seen = triggers.map((t) => getTriggerContextText(t).slice(0, 35)).join("; ");
@@ -8016,7 +8027,9 @@
 
     // Native <select>
     if (trigger.tagName === "SELECT") {
-      const opt = Array.from(trigger.options).find((o) => optionRegex.test((o.text || "").trim()));
+      const opt = Array.from(trigger.options).find(
+        (o) => optionRegex.test((o.text || "").trim()) || optionRegex.test((o.value || "").trim())
+      );
       if (!opt) return { ok: false, reason: `Opsi ${fieldName} tidak ada di dropdown` };
       trigger.value = opt.value;
       trigger.dispatchEvent(new Event("input", { bubbles: true }));
@@ -8034,7 +8047,11 @@
       return { ok: false, reason: `Menu opsi tidak muncul untuk ${fieldName}` };
     }
 
-    const target = options.find((el) => optionRegex.test((el.textContent || "").trim()));
+    const target = options.find(
+      (el) =>
+        optionRegex.test((el.textContent || "").trim()) ||
+        optionRegex.test((el.getAttribute?.("data-value") || "").trim())
+    );
     if (!target) {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       return { ok: false, reason: `Opsi target tidak ditemukan di ${fieldName} (${options.length} opsi)` };
@@ -8052,24 +8069,31 @@
   }
 
   async function applySltaUmumFilter() {
-    // Step 1: Open Filter Pencarian panel if Jabatan/Jenis Formasi dropdowns are not visible yet
+    // Step 1: Open Filter Pencarian panel if Status/Jabatan/Jenis Formasi dropdowns are not visible yet
     await ensureFilterPanelOpen();
 
-    // Step 2: Select Jabatan = PENGADMINISTRASI PERKANTORAN
+    // Step 2: Select Status = BELUM_VERIFIKASI
+    const statusRes = await selectFilterDropdown(
+      "Status",
+      /\bStatus(?:\s+Verifikasi)?\b|Status[\s_]?Verifikasi|byStatus|Semua\s+Status|BELUM[\s_]+(?:DI)?VERIFIKASI/i,
+      /\bBELUM[\s_]+(?:DI)?VERIFIKASI\b/i
+    );
+
+    // Step 3: Select Jabatan = PENGADMINISTRASI PERKANTORAN
     const jabRes = await selectFilterDropdown(
       "Jabatan",
       /\bJabatan\b|Semua\s+Jabatan/i,
       /PENGADMINISTRASI\s+PERKANTORAN/i
     );
 
-    // Step 3: Select Jenis Formasi = UMUM
+    // Step 4: Select Jenis Formasi = UMUM
     const jfRes = await selectFilterDropdown(
       "Jenis Formasi",
       /Jenis\s+Formasi|Semua\s+Jenis\s+Formasi/i,
       /^UMUM$/i
     );
 
-    // Step 4: If there is an Apply / Terapkan / Cari button inside the filter sidebar, click it
+    // Step 5: If there is an Apply / Terapkan / Cari button inside the filter sidebar, click it
     const applyBtn = Array.from(document.querySelectorAll("button")).find(
       (b) => b.offsetParent !== null && /^\s*(Terapkan|Cari|Terapkan\s+Filter)\s*$/i.test(b.textContent || "")
     );
@@ -8080,13 +8104,15 @@
     scheduleBadgeScan();
 
     const parts = [
+      `Status: ${statusRes.ok ? statusRes.selected + " ✓" : statusRes.reason}`,
       `Jabatan: ${jabRes.ok ? jabRes.selected + " ✓" : jabRes.reason}`,
       `Formasi: ${jfRes.ok ? jfRes.selected + " ✓" : jfRes.reason}`,
     ];
     return {
-      ok: Boolean(jabRes.ok && jfRes.ok),
-      partial: Boolean(jabRes.ok || jfRes.ok),
+      ok: Boolean(statusRes.ok && jabRes.ok && jfRes.ok),
+      partial: Boolean(statusRes.ok || jabRes.ok || jfRes.ok),
       message: parts.join(" | "),
+      status: statusRes,
       jabatan: jabRes,
       jenisFormasi: jfRes,
     };
@@ -8114,6 +8140,7 @@
   function isSltaUmumFilterActive() {
     const txt = getFilterStatusText();
     return (
+      /Status\s*:\s*BELUM[\s_]+(?:DI)?VERIFIKASI/i.test(txt) &&
       /Jabatan\s*:\s*PENGADMINISTRASI\s+PERKANTORAN/i.test(txt) &&
       /Jenis\s+Formasi\s*:\s*UMUM\b/i.test(txt)
     );
@@ -8167,17 +8194,22 @@
     const hasFilterFields = () =>
       findAllSelectTriggers().some((el) => /Jabatan|Jenis\s+Formasi/i.test(getTriggerContextText(el)));
     if (!hasFilterFields()) {
-      const filterBarRe = /Klik\s+di\s+sini\s+untuk\s+memfilter\s+data\s+pelamar/i;
-      const candidates = Array.from(document.querySelectorAll("div, button, input, span")).filter((el) => {
-        if (el.offsetParent === null) return false;
-        const t = el.textContent || el.placeholder || "";
-        return filterBarRe.test(t);
-      });
+      const findInnermostBar = (re) => {
+        const candidates = Array.from(document.querySelectorAll("div, button, input, span")).filter((el) => {
+          if (el.offsetParent === null) return false;
+          const t = el.textContent || el.placeholder || "";
+          return re.test(t);
+        });
+        return (
+          candidates.find(
+            (el) => !Array.from(el.children || []).some((ch) => re.test(ch.textContent || ch.placeholder || ""))
+          ) || candidates[0] || null
+        );
+      };
       // Pick the innermost matching element so we don't click an outer wrapper container
       const filterBar =
-        candidates.find(
-          (el) => !Array.from(el.children || []).some((ch) => filterBarRe.test(ch.textContent || ch.placeholder || ""))
-        ) || candidates[0];
+        findInnermostBar(/Klik\s+di\s+sini\s+untuk\s+memfilter\s+data\s+pelamar/i) ||
+        findInnermostBar(/Filter\s+Data\s*:/i);
       if (filterBar) {
         filterBar.click();
         await waitForCondition(hasFilterFields, 1000, 40);
@@ -9915,7 +9947,7 @@
       return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "Mode API Langsung sedang memproses pelamar..." };
     }
     if (!isSltaUmumFilterActive()) {
-      return { ok: false, error: "Filter SLTA (Pengadministrasi Perkantoran + Umum) belum aktif." };
+      return { ok: false, error: "Filter SLTA (Status: BELUM_VERIFIKASI + Pengadministrasi Perkantoran + Umum) belum aktif." };
     }
     if (apiDirectConfig.enabled || opts?.apiDirect) {
       triggerApiDirectLoop();

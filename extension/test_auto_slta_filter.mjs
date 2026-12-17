@@ -189,15 +189,21 @@ test("isSltaUmumFilterActive ignores Jabatan/Jenis Formasi text inside unfiltere
   assert.equal(stUnfiltered.ok, true);
   assert.equal(stUnfiltered.state.filterActive, false, "must NOT treat card text as active SLTA filter");
 
-  // Also ensure card1 (DISABILITAS) is rejected by findVisibleSltaUmumCards even if filter chip appears
+  // Missing Status: BELUM_VERIFIKASI must still keep filterActive false
   body.innerText =
     `Daftar Pelamar\nFilter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\n${card1.txt}`;
+  const stNoStatus = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta" });
+  assert.equal(stNoStatus.state.filterActive, false, "must require Status: BELUM_VERIFIKASI");
+
+  // Also ensure card1 (DISABILITAS) is rejected by findVisibleSltaUmumCards even if filter chip appears
+  body.innerText =
+    `Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM\n${card1.txt}`;
   const stFiltered = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta" });
   assert.equal(stFiltered.state.filterActive, true);
   assert.equal(stFiltered.state.sltaCardCount, 0, "must reject non-UMUM card based on Jenis Formasi text");
 });
 
-test("APPLY_SLTA_UMUM_FILTER clicks innermost filter bar and returns ok:false if Jenis Formasi fails", async () => {
+test("APPLY_SLTA_UMUM_FILTER clicks innermost filter bar, selects Status BELUM_VERIFIKASI + Jabatan + Jenis Formasi, and returns ok:false if any fails", async () => {
   let outerClicks = 0;
   let innerClicks = 0;
   const body = new StubEl("body", { innerText: "Daftar Pelamar" });
@@ -213,6 +219,14 @@ test("APPLY_SLTA_UMUM_FILTER clicks innermost filter bar and returns ok:false if
     textContent: "Klik di sini untuk memfilter data pelamar",
     onClick: () => {
       innerClicks += 1;
+      const selStatus = new StubEl("select", {
+        name: "status",
+        options: [
+          { value: "", text: "Semua Status" },
+          { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+          { value: "MS", text: "MS" },
+        ],
+      });
       const selJab = new StubEl("select", {
         name: "jabatan",
         options: [
@@ -225,6 +239,7 @@ test("APPLY_SLTA_UMUM_FILTER clicks innermost filter bar and returns ok:false if
         name: "jenis_formasi",
         options: [{ value: "", text: "Semua Jenis Formasi" }],
       });
+      outerWrapper.appendChild(selStatus);
       outerWrapper.appendChild(selJab);
       outerWrapper.appendChild(selJf);
     },
@@ -236,10 +251,77 @@ test("APPLY_SLTA_UMUM_FILTER clicks innermost filter bar and returns ok:false if
   const res = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER" });
   assert.equal(outerClicks, 0, "must not click outer wrapper div");
   assert.equal(innerClicks, 1, "must click innermost filter bar");
-  assert.ok(res && res.jabatan, `expected jabatan result, got: ${JSON.stringify(res)}`);
+  assert.ok(res && res.status && res.jabatan, `expected status & jabatan result, got: ${JSON.stringify(res)}`);
+  assert.equal(res.status.ok, true);
+  assert.equal(res.status.selected, "BELUM_VERIFIKASI");
   assert.equal(res.jabatan.ok, true);
   assert.equal(res.jenisFormasi.ok, false);
   assert.equal(res.ok, false, "must return ok:false when Jenis Formasi fails");
+});
+
+test("APPLY_SLTA_UMUM_FILTER opens Filter Data bar when chips already exist and selects Status BELUM_VERIFIKASI", async () => {
+  let barClicks = 0;
+  let applyClicks = 0;
+  let selStatus = null;
+  let selJab = null;
+  let selJf = null;
+  const body = new StubEl("body", {
+    innerText: "Daftar Pelamar\nFilter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+  });
+  const filterBar = new StubEl("div", {
+    className: "filter-bar",
+    textContent: "Filter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+  });
+  const filterLabel = new StubEl("span", {
+    textContent: "Filter Data:",
+    onClick: () => {
+      barClicks += 1;
+      selStatus = new StubEl("select", {
+        name: "status_verifikasi",
+        options: [
+          { value: "", text: "Semua Status" },
+          { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+        ],
+      });
+      selJab = new StubEl("select", {
+        name: "jabatan",
+        options: [
+          { value: "", text: "Semua Jabatan" },
+          { value: "1", text: "PENGADMINISTRASI PERKANTORAN" },
+        ],
+      });
+      selJf = new StubEl("select", {
+        name: "jenis_formasi",
+        options: [
+          { value: "", text: "Semua Jenis Formasi" },
+          { value: "1", text: "UMUM" },
+        ],
+      });
+      const applyBtn = new StubEl("button", {
+        textContent: "Terapkan",
+        onClick: () => {
+          applyClicks += 1;
+        },
+      });
+      body.appendChild(selStatus);
+      body.appendChild(selJab);
+      body.appendChild(selJf);
+      body.appendChild(applyBtn);
+    },
+  });
+  filterBar.appendChild(filterLabel);
+  body.appendChild(filterBar);
+
+  const { dispatch } = createContentHarness(body);
+  const res = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER" });
+  assert.equal(barClicks, 1, "must click Filter Data fallback when placeholder text is gone");
+  assert.equal(res.ok, true);
+  assert.equal(res.status.ok, true);
+  assert.equal(selStatus.value, "BELUM_VERIFIKASI");
+  assert.equal(selJab.value, "1");
+  assert.equal(selJf.value, "1");
+  assert.equal(applyClicks, 1);
+  assert.match(res.message, /Status: BELUM_VERIFIKASI ✓/);
 });
 
 test("sidepanel.js retries APPLY_SLTA_UMUM_FILTER on ok:false and waits for pre-filter stale cards to settle", async () => {
@@ -401,7 +483,7 @@ test("findApplicantCards & isSltaUmumFilterActive work when only 1 card sits und
   const body = new StubEl("body");
   const pageSection = new StubEl("div", { className: "list-page-section" });
   const headerBar = new StubEl("div", {
-    innerText: "Daftar Pelamar\nFilter Data: Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+    innerText: "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
   });
   const cardGrid = new StubEl("div", { className: "cards-grid" });
   const { card } = makeCard({

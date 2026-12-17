@@ -129,7 +129,9 @@ _LAMARAN_FIELD_ROW_RES: dict[str, tuple[str, str, re.Pattern[str]]] = {
         "lamaran_pt",
         "Asal PT/Sek",
         re.compile(
-            r"^\s*(?:(?:nama\s+|asal\s+)?perguruan\s+t[il1]ngg[il1]|asal\s+(?:sekolah|pt)|nama\s+sekolah)\b",
+            r"^\s*(?:(?:nama\s+|asal\s+)?perguruan\s+t[il1]ngg[il1]\b|asal\s+(?:sekolah|pt)\b|nama\s+sekolah\b|"
+            r"sek[o0][il1]ah(?:\s*/\s*(?:perguruan\s+t[il1]ngg[il1]|madrasah|pt|institusi))?"
+            r"(?=\s*[:;：]|\s*$|\s+(?!\s|(?:menengah|tinggi|dasar|kejuruan|negeri|swasta|islam|kristen|katolik|luar|no\.?\s*\d|rt\b|rw\b|blok\b|kav\b|gg\b)\b)))",
             re.IGNORECASE,
         ),
     ),

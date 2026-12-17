@@ -215,6 +215,39 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         for req_cat in ("tujuan_surat", "nik", "nama", "ttl", "lamaran_pendidikan", "lamaran_jabatan", "lamaran_penempatan", "pernyataan_point"):
             self.assertIn(req_cat, cats, f"Missing {req_cat} in {cats}")
 
+    def test_surat_lamaran_standalone_sekolah_label_highlighted_ms(self):
+        p1 = [
+            "SURAT LAMARAN",
+            "Yth. Menteri Hukum RI",
+            "di Jakarta",
+            "Nama : KEVIN KURNIAWAN",
+            "NIK : 1402010802020001",
+            "Tempat, tanggal lahir : RENGAT, 8 Februari 2002",
+            "Pendidikan : SLTA/SMA SEDERAJAT",
+            "Sekolah : SMK NEGERI 1 RENGAT",
+            "Jenis kebutuhan : Umum",
+            "Jabatan yang dilamar : PENGADMINISTRASI PERKANTORAN",
+            "Penempatan : Kementerian Hukum - Kantor Wilayah",
+        ]
+        pdf_bytes = _make_pdf([{"lines": p1, "color_banner": True}])
+        ref = {
+            "nik": "1402010802020001",
+            "nama": "KEVIN KURNIAWAN",
+            "tempat_lahir": "RENGAT",
+            "tgl_lahir": "2002-02-08",
+            "pendidikan": "SLTA/SMA SEDERAJAT",
+            "perguruan_tinggi": "SMK NEGERI 1 RENGAT",
+            "jenis_kebutuhan": "Umum",
+            "jabatan": "PENGADMINISTRASI PERKANTORAN",
+            "penempatan": "Kementerian Hukum - Kantor Wilayah",
+        }
+        res = inspector.analyze_bytes(pdf_bytes, "sl_sekolah.pdf", "surat_lamaran", "Umum", 8, ref)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["checks"]["lamaran_fields"]["has_issue"], res["checks"]["lamaran_fields"])
+        pt_hls = [h for h in (res.get("highlights") or []) if h["category"] == "lamaran_pt"]
+        self.assertTrue(pt_hls, res.get("highlights"))
+        self.assertEqual(pt_hls[0]["severity"], "MS")
+
     def test_extra_point_12_in_surat_pernyataan_highlighted_warn(self):
         p1 = ["SURAT LAMARAN", "Yth. Menteri Hukum RI", "di Jakarta", "Nama : BUDI SANTOSO", "NIK : 3273011910990001"]
         p2 = [

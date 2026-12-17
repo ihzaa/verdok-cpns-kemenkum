@@ -244,6 +244,59 @@ class TestSuratLamaranFieldsExtraction(unittest.TestCase):
         self.assertEqual(ev_prec["extracted"]["perguruan_tinggi"], "SMA N. 2 TOMA")
         self.assertEqual(ev_prec["findings"][0]["severity"], "MS")
 
+    def test_extracts_standalone_sekolah_label_for_slta_without_bleed(self):
+        text = """
+        Saya yang bertanda tangan di bawah ini:
+        Nama : KEVIN KURNIAWAN
+        NIK : 1402010802020001
+        Tempat, tanggal lahir : RENGAT, 8 Februari 2002
+        Pendidikan : SLTA/SMA SEDERAJAT
+        Sekolah : SMK NEGERI 1 RENGAT
+        Jenis kebutuhan : Umum
+        Jabatan yang dilamar : PENGADMINISTRASI PERKANTORAN
+        Penempatan : Kementerian Hukum - Kantor Wilayah
+        dengan ini menyampaikan surat lamaran
+        """
+        ref = {
+            "pendidikan": "SLTA/SMA SEDERAJAT",
+            "perguruan_tinggi": "SMK NEGERI 1 RENGAT",
+            "jenis_kebutuhan": "Umum",
+            "jabatan": "PENGADMINISTRASI PERKANTORAN",
+            "penempatan": "Kementerian Hukum - Kantor Wilayah",
+        }
+        ev = evaluate_surat_lamaran_fields(text, ref)
+        self.assertFalse(ev["has_issue"], ev)
+        self.assertEqual(ev["extracted"]["pendidikan"], "SLTA/SMA SEDERAJAT")
+        self.assertEqual(ev["extracted"]["perguruan_tinggi"], "SMK NEGERI 1 RENGAT")
+        self.assertEqual(ev["fields"]["perguruan_tinggi"]["status"], "match")
+
+        # Value starting with "Sekolah Menengah" after colon still works,
+        # and wrapped "Sekolah Tinggi ..." under Perguruan Tinggi is not treated as a label
+        wrapped_pt = """
+        Pendidikan : S-1 HUKUM
+        Perguruan Tinggi :
+        Sekolah Tinggi Ilmu Hukum Muhammadiyah
+        Jenis kebutuhan : Umum
+        """
+        f_pt = extract_surat_lamaran_fields(wrapped_pt)
+        self.assertEqual(f_pt["perguruan_tinggi"], "Sekolah Tinggi Ilmu Hukum Muhammadiyah")
+
+        smk_full = """
+        Pendidikan : SLTA/SMA SEDERAJAT
+        Sekolah : Sekolah Menengah Kejuruan Negeri 1 Rengat
+        Jenis kebutuhan : Umum
+        """
+        f_smk = extract_surat_lamaran_fields(smk_full)
+        self.assertEqual(f_smk["perguruan_tinggi"], "Sekolah Menengah Kejuruan Negeri 1 Rengat")
+
+        blank_sekolah = """
+        Pendidikan : SLTA/SMA SEDERAJAT
+        Sekolah :
+        Jenis kebutuhan : Umum
+        """
+        f_blank = extract_surat_lamaran_fields(blank_sekolah)
+        self.assertEqual(f_blank["perguruan_tinggi"], "")
+
 
 class TestSuratLamaranFieldMatchers(unittest.TestCase):
     def test_pendidikan_matching_rules(self):

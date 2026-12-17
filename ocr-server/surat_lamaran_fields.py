@@ -39,6 +39,8 @@ _ANY_LAMARAN_LABEL_RE = re.compile(
     r"pend[il1]k?d[il1]kan(?:\s+terakh[il1]r)?|"
     r"(?:nama\s+|asal\s+)?perguruan[\s.\-]+t[il1]ngg[il1](?:\s*/\s*(?:sekolah|institusi))?|"
     r"asal[\s.\-]+(?:sekolah|pt)|"
+    r"nama[\s.\-]+sekolah|"
+    r"sek[o0][il1]ah(?:\s*/\s*(?:perguruan[\s.\-]+t[il1]ngg[il1]|madrasah|pt|institusi))?(?=\s*[:;：]|\s*$|\s+(?!\s|(?:menengah|tinggi|dasar|kejuruan|negeri|swasta|islam|kristen|katolik|luar|no\.?\s*\d|rt\b|rw\b|blok\b|kav\b|gg\b)\b))|"
     r"jen[il1]s[\s.\-]+(?:kebutu[hn]an|formas[il1])|"
     r"jabatan(?:\s+(?:yang|yg)\s+[a-z0-9]{3,12})?|"
     r"(?:(?:un[il1]t|lokas[il1])[\s.\-]+)?penempatan|"
@@ -97,7 +99,10 @@ _FIELD_LABEL_RES: list[tuple[str, re.Pattern[str], int]] = [
         "perguruan_tinggi",
         re.compile(
             r"^(?:(?:nama\s+|asal\s+)?perguruan[\s.\-]+t[il1]ngg[il1](?:\s*/\s*(?:sekolah|institusi))?|"
-            r"asal[\s.\-]+(?:sekolah|pt)|nama[\s.\-]+sekolah)(?:\s*[:;：]\s*|\s+|$)",
+            r"asal[\s.\-]+(?:sekolah|pt)|nama[\s.\-]+sekolah|"
+            r"sek[o0][il1]ah(?:\s*/\s*(?:perguruan[\s.\-]+t[il1]ngg[il1]|madrasah|pt|institusi))?"
+            r"(?=\s*[:;：]|\s*$|\s+(?!\s|(?:menengah|tinggi|dasar|kejuruan|negeri|swasta|islam|kristen|katolik|luar|no\.?\s*\d|rt\b|rw\b|blok\b|kav\b|gg\b)\b)))"
+            r"(?:\s*[:;：]\s*|\s+|$)",
             re.IGNORECASE,
         ),
         3,
@@ -128,6 +133,7 @@ _FIELD_LABEL_RES: list[tuple[str, re.Pattern[str], int]] = [
 _FUZZY_LABELS: list[tuple[str, str, int]] = [
     ("pendidikan", "pendidikan", 2),
     ("perguruan_tinggi", "perguruan tinggi", 3),
+    ("perguruan_tinggi", "sekolah", 3),
     ("jenis_kebutuhan", "jenis kebutuhan", 2),
     ("jenis_kebutuhan", "jenis formasi", 2),
     ("jabatan", "jabatan yang dilamar", 3),

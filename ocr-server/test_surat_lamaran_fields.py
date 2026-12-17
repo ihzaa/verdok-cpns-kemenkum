@@ -441,10 +441,18 @@ class TestSuratLamaranFieldsEndToEndPdf(unittest.TestCase):
         jenis_kebutuhan="Umum",
         jabatan="PENGADMINISTRASI PERKANTORAN",
         penempatan="Kementerian Hukum - Kantor Wilayah",
+        attachment_item1="",
     ) -> bytes:
         nik = "3202015104050001"
         nama = "ANGGITA LUSYANA SARI"
         ttl = "Sukabumi, 11 April 2005"
+        attachment_block = (
+            f"Sebagai bahan pertimbangan, disampaikan dokumen kelengkapan yang telah diunggah sebagai berikut:\n"
+            f"1. {attachment_item1}\n"
+            f"2. Surat pernyataan dan surat lamaran sesuai ketentuan instansi masing-masing.\n\n"
+            if attachment_item1
+            else ""
+        )
         doc = pymupdf.open()
         try:
             p1 = doc.new_page(width=595, height=842)
@@ -469,6 +477,7 @@ class TestSuratLamaranFieldsEndToEndPdf(unittest.TestCase):
                 f"Penempatan : {penempatan}\n\n"
                 f"dengan ini menyampaikan surat lamaran untuk dapat menjadi Calon Pegawai Negeri Sipil di\n"
                 f"lingkungan Kementerian Hukum Tahun Anggaran 2026.\n\n"
+                f"{attachment_block}"
                 f"Selanjutnya, dengan ini saya menyatakan dengan sesungguhnya, bahwa saya:\n"
                 f"1. Tidak pernah dipidana dengan pidana penjara;\n"
                 f"2. Tidak pernah diberhentikan dengan hormat tidak atas permintaan sendiri;\n"
@@ -561,6 +570,44 @@ class TestSuratLamaranFieldsEndToEndPdf(unittest.TestCase):
         self.assertFalse(res["surat_lamaran_auth"]["eligible_auto_valid"])
         self.assertTrue(res["checks"]["lamaran_fields"]["has_issue"])
         self.assertEqual(res["checks"]["lamaran_fields"]["fields"]["penempatan"]["status"], "missing")
+
+    def test_sulam_format_1_and_format_2_both_pass_cleanly(self):
+        """Both Format I (5 Des 2026) and Format II (11 Des 2026) attachment item 1 wording must pass."""
+        ref = {
+            "nik": "3202015104050001",
+            "nama": "ANGGITA LUSYANA SARI",
+            "tempat_lahir": "SUKABUMI",
+            "tgl_lahir": "2005-04-11",
+            "pendidikan": "S-1 SISTEM INFORMASI",
+            "perguruan_tinggi": "Universitas Putra Indonesia YPTK",
+            "jenis_kebutuhan": "Umum",
+            "jabatan": "Pranata Komputer Ahli Pertama",
+            "penempatan": "Kementerian Hukum - Unit Utama",
+        }
+        format_variants = [
+            ("sl_fmt1.pdf", "Scan Transkrip Nilai Asli."),
+            (
+                "sl_fmt2.pdf",
+                "Scan Transkrip Nilai Asli beserta Bukti Akreditasi Perguruan Tinggi dan atau Program Studi "
+                "atau Surat Penyetaraan Ijazah dan Konversi Nilai IPK bagi Lulusan Perguruan Tinggi Luar Negeri.",
+            ),
+        ]
+        for fname, item1 in format_variants:
+            pdf = self._make_full_digital_lamaran_pdf(
+                pendidikan="S-1 SISTEM INFORMASI",
+                perguruan_tinggi="Universitas Putra Indonesia YPTK",
+                jenis_kebutuhan="Umum",
+                jabatan="Pranata Komputer Ahli Pertama",
+                penempatan="Kementerian Hukum - Unit Utama",
+                attachment_item1=item1,
+            )
+            res = analyze_bytes(pdf, fname, "surat_lamaran", "Umum", 8, ref)
+            self.assertTrue(res["ok"], fname)
+            self.assertTrue(
+                res["surat_lamaran_auth"]["eligible_auto_valid"],
+                f"{fname} should be eligible_auto_valid=True, got findings={res['findings']}",
+            )
+            self.assertFalse(res["checks"]["lamaran_fields"]["has_issue"], fname)
 
 
 if __name__ == "__main__":

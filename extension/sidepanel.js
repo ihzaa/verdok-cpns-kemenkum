@@ -23,6 +23,16 @@ let CURRENT_APPLICANT_META = {
   lokasi_formasi: "",
   perguruan_tinggi: "",
   meterai_info: "",
+  koreksi_info: {
+    is_koreksi: false,
+    alasan_verif_sebelumnya: "",
+    alasan_supervisi: "",
+    is_koreksi_akreditasi: false,
+  },
+  doc_valid_status: {
+    transkrip_valid: null,
+    surat_lamaran_valid: null,
+  },
 };
 
 function cleanMetaField(val) {
@@ -946,6 +956,16 @@ function resetActiveSidePanelResults(statusText = "") {
     lokasi_formasi: "",
     perguruan_tinggi: "",
     meterai_info: "",
+    koreksi_info: {
+      is_koreksi: false,
+      alasan_verif_sebelumnya: "",
+      alasan_supervisi: "",
+      is_koreksi_akreditasi: false,
+    },
+    doc_valid_status: {
+      transkrip_valid: null,
+      surat_lamaran_valid: null,
+    },
   };
   ["inProdi", "inTglKtp", "inTglIjazah", "inIpk", "inTglLulus", "inYoutube"].forEach((id) => {
     if ($(id)) $(id).value = "";
@@ -1229,6 +1249,16 @@ async function readFromActiveTab(prefetchedData = null, opts = {}) {
       lokasi_formasi: d.lokasi_formasi || "",
       perguruan_tinggi: d.perguruan_tinggi || "",
       meterai_info: d.meterai_info || "",
+      koreksi_info: d.koreksi_info || {
+        is_koreksi: false,
+        alasan_verif_sebelumnya: "",
+        alasan_supervisi: "",
+        is_koreksi_akreditasi: false,
+      },
+      doc_valid_status: d.doc_valid_status || {
+        transkrip_valid: null,
+        surat_lamaran_valid: null,
+      },
     };
 
     const formSnapshot = {
@@ -1565,8 +1595,8 @@ function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) 
         f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
           ? {
               severity: "MS",
-              title: `Prodi di Transkrip Sesuai (${prodiOcrFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
-              detail: `Program Studi "${prodiOcrFound}" pada Transkrip disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
+              title: `Prodi di Transkrip Sesuai (${prodiOcrFound} ↔ ${prodi} — Padanan Resmi MS)`,
+              detail: `Program Studi "${prodiOcrFound}" pada Transkrip setara MS dengan "${prodi}" (Kompulir Kualdik / Kepdirjendikti 96/2025 & Surat BKN 8625/2026) untuk jabatan ${jabatan}.`,
               tms_id: "",
             }
           : f
@@ -1587,8 +1617,8 @@ function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) 
         f && f.severity === "WARN" && /Prodi pada Akreditasi Berbeda/i.test(f.title || "")
           ? {
               severity: "MS",
-              title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Disepakati MS Kompulir)`,
-              detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi disepakati MS sebagai padanan "${prodi}" (KOMPULIR KUALDIK) untuk jabatan ${jabatan}.`,
+              title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Padanan Resmi MS)`,
+              detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi setara MS dengan "${prodi}" (Kompulir Kualdik / Kepdirjendikti 96/2025 & Surat BKN 8625/2026) untuk jabatan ${jabatan}.`,
               tms_id: "",
             }
           : f
@@ -3059,8 +3089,33 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         tahun_lulus: tahunLulusVal,
       };
 
-      const doneFlags = { ktp: false, tr: false, sl: false };
+      const koreksiInfo = CURRENT_APPLICANT_META.koreksi_info || {};
+      const docValidStatus = CURRENT_APPLICANT_META.doc_valid_status || {};
+      const koreksiFocus = Boolean(opts?.koreksiFocus ?? isS1KoreksiModeActive());
+      const koreksiNoteText = `${koreksiInfo.alasan_supervisi || ""} ${koreksiInfo.alasan_verif_sebelumnya || ""}`;
+      const koreksiMentionsOtherDocs =
+        /\b(?:e-?ktp|ktp|lamaran|pernyataan|meterai|identitas|usia|tgl\s*lahir|tanggal\s*lahir)\b/i.test(
+          koreksiNoteText
+        );
+      const skipNonTranskripInKoreksi = Boolean(
+        koreksiFocus &&
+          koreksiInfo.is_koreksi === true &&
+          docValidStatus.surat_lamaran_valid === true &&
+          !koreksiMentionsOtherDocs
+      );
+
+      const doneFlags = {
+        ktp: skipNonTranskripInKoreksi,
+        tr: false,
+        sl: skipNonTranskripInKoreksi,
+      };
       const updateProgressText = () => {
+        if (skipNonTranskripInKoreksi) {
+          loaderText.textContent = doneFlags.tr
+            ? "🔄 Mode Koreksi S-1: Transkrip+Akred ✓"
+            : "🔄 Mode Koreksi S-1: fokus scan Transkrip+Akreditasi (Lamaran sudah Valid)...";
+          return;
+        }
         const p = [
           doneFlags.ktp ? "KTP ✓" : "KTP…",
           doneFlags.tr ? "Transkrip+Akred ✓" : "Transkrip+Akred…",
@@ -3130,13 +3185,15 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
       updateProgressText();
 
-      // 0) Expand KARTU TANDA PENDUDUK (KTP) accordion
-      const expandKtpPromise = sendTabMessageSafe(tab.id, {
-        type: "EXPAND_KTP_SECTION",
-        waitForImg: !docKtp,
-      }).catch((err) => ({ ok: false, error: err.message }));
+      // 0) Expand KARTU TANDA PENDUDUK (KTP) accordion (skipped in Koreksi S-1 Transkrip-focus mode)
+      const expandKtpPromise = skipNonTranskripInKoreksi
+        ? Promise.resolve({ ok: false, skipped: true })
+        : sendTabMessageSafe(tab.id, {
+            type: "EXPAND_KTP_SECTION",
+            waitForImg: !docKtp,
+          }).catch((err) => ({ ok: false, error: err.message }));
 
-      // 1) Fire e-KTP OCR immediately
+      // 1) Fire e-KTP OCR immediately (skipped in Koreksi S-1 Transkrip-focus mode)
       const hasKtpOcrIdentityS1 = (ocrData) =>
         Boolean(ocrData?.identity?.nik || ocrData?.identity?.tgl_lahir || ocrData?.identity?.nama);
       const makeDirectKtpDocS1 = (url) => ({
@@ -3146,7 +3203,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         docType: "ktp",
         mode: "direct",
       });
-      const ktpTask = (async () => {
+      const ktpTask = skipNonTranskripInKoreksi
+        ? Promise.resolve({ skipped: true, skipLabel: "Mode Koreksi S-1: e-KTP dilewati (fokus Akreditasi/Transkrip)" })
+        : (async () => {
         let targetDocKtp = docKtp;
         let awaitedExpand = false;
         if (!targetDocKtp) {
@@ -3217,52 +3276,62 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         trOcrPromise = Promise.resolve({ errorResp: trBlobResp });
       }
 
-      const slExcludeUrls =
-        trBlobResp?.ok && trBlobResp.sourceUrl
-          ? [trBlobResp.sourceUrl]
-          : [];
-      let slBlobResp = await fetchDocFromTab(docSurat, { excludeUrls: slExcludeUrls }).catch((err) => ({
-        ok: false,
-        error: err.message,
-      }));
-      const isDuplicateSlOfTr = (resp) =>
-        Boolean(
-          trBlobResp?.ok &&
-            resp?.ok &&
-            ((resp.sourceUrl && resp.sourceUrl === trBlobResp.sourceUrl) ||
-              (trBlobResp.base64 &&
-                trBlobResp.base64.length >= 2048 &&
-                resp.base64 &&
-                resp.base64 === trBlobResp.base64))
-        );
-      if (isDuplicateSlOfTr(slBlobResp)) {
-        await new Promise((r) => setTimeout(r, 350));
-        const retryExclude = Array.from(new Set([...slExcludeUrls, slBlobResp.sourceUrl].filter(Boolean)));
-        const slRetry = await fetchDocFromTab(docSurat, { excludeUrls: retryExclude }).catch((err) => ({
+      let slBlobResp = null;
+      if (skipNonTranskripInKoreksi) {
+        doneFlags.sl = true;
+        slOcrPromise = Promise.resolve({
+          skipped: true,
+          alreadyValid: true,
+          skipLabel: "Surat Lamaran sudah berstatus Valid dari verifikasi sebelumnya (dilewati di Mode Koreksi S-1).",
+        });
+      } else {
+        const slExcludeUrls =
+          trBlobResp?.ok && trBlobResp.sourceUrl
+            ? [trBlobResp.sourceUrl]
+            : [];
+        slBlobResp = await fetchDocFromTab(docSurat, { excludeUrls: slExcludeUrls }).catch((err) => ({
           ok: false,
           error: err.message,
         }));
-        if (slRetry?.ok) slBlobResp = slRetry;
-      }
-      const duplicateViewerUrl = isDuplicateSlOfTr(slBlobResp);
-      if (slBlobResp?.ok && !duplicateViewerUrl) {
-        const s1LamaranRef = buildSuratLamaranRef(initialRef, "Umum");
-        slOcrPromise = postBlobToOcr(slBlobResp, "surat_lamaran", s1LamaranRef, "sl")
-          .then((data) => ({ data }))
-          .catch((err) => ({
-            errorResp: {
-              ok: false,
-              error: err.message,
-              isNetworkOrServerError: Boolean(err?.isNetworkOrServerError),
-            },
+        const isDuplicateSlOfTr = (resp) =>
+          Boolean(
+            trBlobResp?.ok &&
+              resp?.ok &&
+              ((resp.sourceUrl && resp.sourceUrl === trBlobResp.sourceUrl) ||
+                (trBlobResp.base64 &&
+                  trBlobResp.base64.length >= 2048 &&
+                  resp.base64 &&
+                  resp.base64 === trBlobResp.base64))
+          );
+        if (isDuplicateSlOfTr(slBlobResp)) {
+          await new Promise((r) => setTimeout(r, 350));
+          const retryExclude = Array.from(new Set([...slExcludeUrls, slBlobResp.sourceUrl].filter(Boolean)));
+          const slRetry = await fetchDocFromTab(docSurat, { excludeUrls: retryExclude }).catch((err) => ({
+            ok: false,
+            error: err.message,
           }));
-      } else {
-        doneFlags.sl = true;
-        slOcrPromise = Promise.resolve({
-          errorResp: duplicateViewerUrl
-            ? { ok: false, error: "PDF viewer masih menampilkan Transkrip (bukan Surat Lamaran) — buka manual lalu scan ulang." }
-            : slBlobResp,
-        });
+          if (slRetry?.ok) slBlobResp = slRetry;
+        }
+        const duplicateViewerUrl = isDuplicateSlOfTr(slBlobResp);
+        if (slBlobResp?.ok && !duplicateViewerUrl) {
+          const s1LamaranRef = buildSuratLamaranRef(initialRef, "Umum");
+          slOcrPromise = postBlobToOcr(slBlobResp, "surat_lamaran", s1LamaranRef, "sl")
+            .then((data) => ({ data }))
+            .catch((err) => ({
+              errorResp: {
+                ok: false,
+                error: err.message,
+                isNetworkOrServerError: Boolean(err?.isNetworkOrServerError),
+              },
+            }));
+        } else {
+          doneFlags.sl = true;
+          slOcrPromise = Promise.resolve({
+            errorResp: duplicateViewerUrl
+              ? { ok: false, error: "PDF viewer masih menampilkan Transkrip (bukan Surat Lamaran) — buka manual lalu scan ulang." }
+              : slBlobResp,
+          });
+        }
       }
 
       updateProgressText();
@@ -3338,6 +3407,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
 
       const renderDocCard = (resObj, labelPrefix, preferredTmsId = "") => {
+        if (resObj?.skipped) {
+          out.appendChild(
+            renderFindingCard({
+              severity: resObj.alreadyValid ? "MS" : "INFO",
+              title: resObj.alreadyValid
+                ? `✓ ${labelPrefix} — Sudah Valid (Dilewati)`
+                : `⏭️ ${labelPrefix} — Dilewati`,
+              detail: resObj.skipLabel || "Dilewati di Mode Koreksi S-1 agar fokus Transkrip & Akreditasi.",
+            })
+          );
+          return;
+        }
         const err = resObj?.errorResp;
         if (err) {
           hasWarn = true;
@@ -3695,6 +3776,50 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         })
       );
 
+      // Koreksi S-1 Akreditasi Summary Card (when in Koreksi mode or page has KOREKSI badge)
+      if (koreksiFocus || koreksiInfo.is_koreksi) {
+        const trChecks = transkripData?.checks || {};
+        const trFindings = transkripData?.findings || [];
+        const akredFinding = trFindings.find((f) => /akreditasi|ban-pt|lam-?pt|ptn|pts/i.test(`${f.title || ""} ${f.detail || ""}`));
+        let akredStatusLine = "Perlu cek visual bukti Akreditasi pada Transkrip";
+        let akredSev = "WARN";
+        if (trChecks.akred_ptn_ms) {
+          akredStatusLine = "✅ PTN Resmi (Auto-MS tanpa perlu SS Akreditasi)";
+          akredSev = "MS";
+        } else if (trChecks.akred_lookup_ms) {
+          akredStatusLine = "✅ PTS Terverifikasi BAN-PT / LAM (Auto-MS)";
+          akredSev = "MS";
+        } else if (trChecks.akred_inline_ms) {
+          akredStatusLine = "✅ Keterangan Akreditasi Inline Kuat pada Transkrip (MS)";
+          akredSev = "MS";
+        } else if (trChecks.akred_present && (!akredFinding || akredFinding.severity === "MS")) {
+          akredStatusLine = "✅ Bukti / Sertifikat Akreditasi Terlampir (MS)";
+          akredSev = "MS";
+        } else if (akredFinding) {
+          akredStatusLine = `${akredFinding.severity === "TMS" ? "⛔" : "⚠️"} ${akredFinding.title}`;
+          akredSev = akredFinding.severity === "TMS" ? "TMS" : "WARN";
+        }
+        const detailParts = [`Akreditasi: ${akredStatusLine}`];
+        if (koreksiInfo.alasan_supervisi) {
+          detailParts.push(`Supervisi: ${koreksiInfo.alasan_supervisi}`);
+        }
+        if (koreksiInfo.alasan_verif_sebelumnya) {
+          detailParts.push(`TMS sebelumnya: ${koreksiInfo.alasan_verif_sebelumnya}`);
+        }
+        if (docValidStatus.surat_lamaran_valid === true) {
+          detailParts.push("Surat Lamaran: Sudah Valid (fokus koreksi di Transkrip saja).");
+        } else if (docValidStatus.surat_lamaran_valid === false) {
+          detailParts.push("Surat Lamaran: Belum Valid (ikut diperiksa di bawah).");
+        }
+        out.prepend(
+          renderFindingCard({
+            severity: akredSev,
+            title: `🔄 KOREKSI S-1 — Status Akreditasi: ${akredSev}`,
+            detail: detailParts.join(" • "),
+          })
+        );
+      }
+
       const elapsedSec = ((performance.now() - tStart) / 1000).toFixed(2);
 
       const usiaTmsBannerS1 = usiaChecks.some((u) => u.severity === "TMS");
@@ -3851,6 +3976,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let s1MsHuntEnabled = false;
   let s1MsHuntStrictProdiIpk = true;
   let s1MsHuntStrictLamaran = false;
+  let s1KoreksiModeEnabled = false;
   const S1_HUNT_SKIPPED_MAX_ITEMS = 2000;
   const S1_HUNT_MAX_UNCHANGED_REFRESHES = 5;
   const S1_HUNT_UNCHANGED_BACKOFF_MS = 2000;
@@ -4356,13 +4482,20 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
   }
 
+  function isS1KoreksiModeActive() {
+    if (autoMode !== "s1") return false;
+    return $("chkS1KoreksiMode") ? Boolean($("chkS1KoreksiMode").checked) : s1KoreksiModeEnabled;
+  }
+
   function isS1TmsHuntActive() {
     if (autoMode !== "s1") return false;
+    if (isS1KoreksiModeActive()) return false;
     return $("chkS1TmsHunt") ? Boolean($("chkS1TmsHunt").checked) : s1TmsHuntEnabled;
   }
 
   function isS1MsHuntActive() {
     if (autoMode !== "s1") return false;
+    if (isS1KoreksiModeActive()) return false;
     return $("chkS1MsHunt") ? Boolean($("chkS1MsHunt").checked) : s1MsHuntEnabled;
   }
 
@@ -4434,8 +4567,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   function renderS1TmsHuntUi() {
     const isS1 = autoMode === "s1";
+    const koreksiOn = isS1KoreksiModeActive();
     const tmsHuntOn = isS1TmsHuntActive();
     const msHuntOn = isS1MsHuntActive();
+    const wrapKoreksiBox = $("wrapS1KoreksiMode");
+    const wrapKoreksiOpts = $("wrapS1KoreksiOptions");
     const wrapBox = $("wrapS1TmsHunt");
     const wrapOpts = $("wrapS1TmsHuntOptions");
     const badge = $("s1TmsHuntCounterBadge");
@@ -4444,6 +4580,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const msBadge = $("s1MsHuntCounterBadge");
     const skipSummaryEl = $("s1HuntSkipSummary");
     const lblNotif = $("lblAutoNotifSound");
+    if (wrapKoreksiBox) wrapKoreksiBox.classList.toggle("hidden", !isS1);
+    if (wrapKoreksiOpts) wrapKoreksiOpts.classList.toggle("hidden", !isS1 || !koreksiOn);
     if (wrapBox) wrapBox.classList.toggle("hidden", !isS1);
     if (wrapOpts) wrapOpts.classList.toggle("hidden", !isS1 || !tmsHuntOn);
     if (badge) {
@@ -5202,10 +5340,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   function buildFastClaimPayload({ previousNiks = [], emptyState = false, forTabId = null } = {}) {
     const { excludeNiks, excludeRegs } = getCombinedExcludeLists(forTabId);
+    const koreksiOnly = isS1KoreksiModeActive();
     return {
       enabled: true,
       mode: autoMode,
       targetJabatan: autoS1Jabatan,
+      koreksiOnly,
       excludeNiks,
       excludeRegs,
       previousNiks: Array.isArray(previousNiks) ? previousNiks : [],
@@ -5213,12 +5353,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       pickOrder: autoPickOrder,
       genderFilter: autoGenderFilter,
       rapidBurst: Boolean(autoRapidBurstEnabled),
-      apiDirect: Boolean(autoApiDirectEnabled),
+      apiDirect: koreksiOnly ? false : Boolean(autoApiDirectEnabled),
     };
   }
 
   function buildFastRoamPayload(forTabId = null) {
     const { excludeNiks, excludeRegs } = getCombinedExcludeLists(forTabId);
+    const koreksiOnly = isS1KoreksiModeActive();
     const canAutoRefresh =
       autoSltaRefreshSweepCount + 1 <= AUTO_LIST_REFRESH_MAX_SWEEPS &&
       !(autoMode === "s1" && (isAnyS1HuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0));
@@ -5227,6 +5368,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       enabled: Boolean(autoSltaEnabled),
       mode: autoMode,
       targetJabatan: autoS1Jabatan,
+      koreksiOnly,
       excludeNiks,
       excludeRegs,
       persistentExcludeNiks: getPersistentExcludeNiks(forTabId),
@@ -5234,7 +5376,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       pickOrder: autoPickOrder,
       genderFilter: autoGenderFilter,
       rapidBurst: Boolean(autoRapidBurstEnabled),
-      apiDirect: Boolean(autoApiDirectEnabled),
+      apiDirect: koreksiOnly ? false : Boolean(autoApiDirectEnabled),
       sharedFilterReq: sltaCap?.filterReq || null,
       sharedApiBase: sltaCap?.apiBase || "",
       sharedFilterResponseTemplate: sltaCap?.filterResponseTemplate || "",
@@ -5372,18 +5514,20 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   async function claimTopApplicantOnList(tabId, { isS1, topNikFallback = "" } = {}) {
     const clickLists = getCombinedExcludeLists(isMultiTabSltaActive() ? tabId : null);
+    const koreksiOnly = Boolean(isS1 && isS1KoreksiModeActive());
     const clickResp = await sendTabMessageSafe(
       tabId,
       isS1
         ? {
             type: "CLICK_TOP_S1_VERIFIKASI",
             targetJabatan: autoS1Jabatan,
+            koreksiOnly,
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
             pickOrder: autoPickOrder,
             genderFilter: autoGenderFilter,
             rapidBurst: Boolean(autoRapidBurstEnabled),
-            apiDirect: Boolean(autoApiDirectEnabled),
+            apiDirect: koreksiOnly ? false : Boolean(autoApiDirectEnabled),
           }
         : {
             type: "CLICK_TOP_SLTA_VERIFIKASI",
@@ -6816,7 +6960,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
     autoSltaInFlight = true;
     const isS1 = autoMode === "s1";
-    const modeLabel = isS1 ? "Auto S-1" : "Auto SLTA";
+    const koreksiOnly = isS1KoreksiModeActive();
+    const modeLabel = isS1 ? (koreksiOnly ? "Auto Koreksi S-1" : "Auto S-1") : "Auto SLTA";
     const multiTabOn = isMultiTabSltaActive();
     try {
       let targetTabId = null;
@@ -6926,13 +7071,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           knownDetailKey: autoSltaHandledDetailKey,
           mode: autoMode,
           targetJabatan: autoS1Jabatan,
+          koreksiOnly,
           excludeNiks,
           excludeRegs,
           previousNiks: prevNiksForGuard,
           pickOrder: autoPickOrder,
           genderFilter: autoGenderFilter,
           rapidBurst: Boolean(autoRapidBurstEnabled),
-          apiDirect: Boolean(autoApiDirectEnabled),
+          apiDirect: koreksiOnly ? false : Boolean(autoApiDirectEnabled),
           autoClaim:
             allowFastClaimArm &&
             !(autoSltaAwaitingRefreshUntil > 0 && Date.now() >= autoSltaAwaitingRefreshUntil),
@@ -7607,12 +7753,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         triggerAutoNotifSound("found", st.applicantKey || st.url || "detail");
         setAutoSltaStatus(
           isS1
-            ? "⚡ Menjalankan Mode Cepat S-1 (paralel)..."
+            ? koreksiOnly
+              ? "🔄 Menjalankan Mode Koreksi S-1 (fokus Akreditasi & Transkrip)..."
+              : "⚡ Menjalankan Mode Cepat S-1 (paralel)..."
             : "⚡ Menjalankan Mode Cepat SLTA (paralel)..."
         );
         const tQuick0 = Date.now();
         const summary = isS1
-          ? await runQuickS1Check(st.pageData || null)
+          ? await runQuickS1Check(st.pageData || null, { koreksiFocus: koreksiOnly })
           : await runQuickSltaCheck(st.pageData || null);
         emitAuditEvent("quick_check_done", {
           durationMs: Math.max(0, Date.now() - tQuick0),
@@ -7941,6 +8089,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "s1MsHuntEnabled",
       "s1MsHuntStrictProdiIpk",
       "s1MsHuntStrictLamaran",
+      "s1KoreksiModeEnabled",
       "autoNotifSound",
       "autoSltaMultiTab",
       "autoSltaStandbyCount",
@@ -8009,6 +8158,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       s1MsHuntStrictProdiIpk =
         typeof res?.s1MsHuntStrictProdiIpk === "boolean" ? res.s1MsHuntStrictProdiIpk : true;
       s1MsHuntStrictLamaran = Boolean(res?.s1MsHuntStrictLamaran);
+      s1KoreksiModeEnabled = Boolean(res?.s1KoreksiModeEnabled);
       autoNotifSoundEnabled =
         typeof res?.autoNotifSound === "boolean" ? res.autoNotifSound : true;
       autoSltaMultiTabEnabled = Boolean(res?.autoSltaMultiTab);
@@ -8026,6 +8176,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkS1MsHunt")) $("chkS1MsHunt").checked = s1MsHuntEnabled;
       if ($("chkS1MsHuntStrictProdiIpk")) $("chkS1MsHuntStrictProdiIpk").checked = s1MsHuntStrictProdiIpk;
       if ($("chkS1MsHuntStrictLamaran")) $("chkS1MsHuntStrictLamaran").checked = s1MsHuntStrictLamaran;
+      if ($("chkS1KoreksiMode")) $("chkS1KoreksiMode").checked = s1KoreksiModeEnabled;
       if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
       if ($("chkAutoSltaMultiTab")) $("chkAutoSltaMultiTab").checked = autoSltaMultiTabEnabled;
       if ($("inAutoSltaStandbyCount")) $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
@@ -8204,10 +8355,36 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
     });
   }
+  if ($("chkS1KoreksiMode")) {
+    $("chkS1KoreksiMode").addEventListener("change", () => {
+      s1KoreksiModeEnabled = Boolean($("chkS1KoreksiMode").checked);
+      const storageUpdate = { s1KoreksiModeEnabled };
+      if (s1KoreksiModeEnabled) {
+        if (s1TmsHuntEnabled) {
+          s1TmsHuntEnabled = false;
+          if ($("chkS1TmsHunt")) $("chkS1TmsHunt").checked = false;
+          storageUpdate.s1TmsHuntEnabled = false;
+        }
+        if (s1MsHuntEnabled) {
+          s1MsHuntEnabled = false;
+          if ($("chkS1MsHunt")) $("chkS1MsHunt").checked = false;
+          storageUpdate.s1MsHuntEnabled = false;
+        }
+      }
+      chrome.storage?.local?.set?.(storageUpdate);
+      renderS1TmsHuntUi();
+    });
+  }
   if ($("chkS1TmsHunt")) {
     $("chkS1TmsHunt").addEventListener("change", () => {
       s1TmsHuntEnabled = Boolean($("chkS1TmsHunt").checked);
-      chrome.storage?.local?.set?.({ s1TmsHuntEnabled });
+      const storageUpdate = { s1TmsHuntEnabled };
+      if (s1TmsHuntEnabled && s1KoreksiModeEnabled) {
+        s1KoreksiModeEnabled = false;
+        if ($("chkS1KoreksiMode")) $("chkS1KoreksiMode").checked = false;
+        storageUpdate.s1KoreksiModeEnabled = false;
+      }
+      chrome.storage?.local?.set?.(storageUpdate);
       if (s1TmsHuntEnabled || !s1MsHuntEnabled) {
         clearS1HuntSkipped();
       }
@@ -8229,7 +8406,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   if ($("chkS1MsHunt")) {
     $("chkS1MsHunt").addEventListener("change", () => {
       s1MsHuntEnabled = Boolean($("chkS1MsHunt").checked);
-      chrome.storage?.local?.set?.({ s1MsHuntEnabled });
+      const storageUpdate = { s1MsHuntEnabled };
+      if (s1MsHuntEnabled && s1KoreksiModeEnabled) {
+        s1KoreksiModeEnabled = false;
+        if ($("chkS1KoreksiMode")) $("chkS1KoreksiMode").checked = false;
+        storageUpdate.s1KoreksiModeEnabled = false;
+      }
+      chrome.storage?.local?.set?.(storageUpdate);
       if (s1MsHuntEnabled || !s1TmsHuntEnabled) {
         clearS1HuntSkipped();
       }

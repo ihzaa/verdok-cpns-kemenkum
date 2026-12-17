@@ -615,6 +615,10 @@ input[type="text"], input[type="date"], select {
   background: #f2fbf6;
   border-color: #5bb98c;
 }
+.s1-koreksi-box {
+  background: #fff7ed;
+  border-color: #fb923c;
+}
 .s1-hunt-sub {
   margin-top: 3px;
   padding-left: 18px;

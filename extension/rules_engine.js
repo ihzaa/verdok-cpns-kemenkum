@@ -302,6 +302,181 @@ window.VerdokRulesEngine = (function () {
     return "";
   }
 
+  // Official same-row nomenclature synonyms from Kepdirjendikti No. 96/B/KPT/2025 & Surat Dinas BKN No. 8625/B-KS.04.01/SD/K/2026
+  const OFFICIAL_SAME_ROW_SYNONYM_GROUPS = [
+    ["ilmu komunikasi", "sains komunikasi", "komunikasi"],
+    ["ilmu hubungan internasional", "hubungan internasional"],
+    ["ilmu politik", "sains politik"],
+    ["ilmu pemerintahan", "studi pemerintahan"],
+    ["agroekoteknologi", "agroteknologi"],
+    ["ilmu perikanan", "sains perikanan", "perikanan"],
+    ["ilmu ekonomi", "ekonomi"],
+    ["ilmu akuntansi", "sains akuntansi", "akuntansi"],
+    ["ilmu manajemen", "sains manajemen", "manajemen"],
+    ["ilmu lingkungan", "sains lingkungan"],
+    ["ilmu kelautan", "sains kelautan"],
+    ["ilmu pangan", "sains pangan"],
+    ["ilmu komputer", "informatika", "ilmu informatika"],
+    ["ilmu administrasi publik", "administrasi publik", "ilmu administrasi negara", "administrasi negara"],
+  ];
+
+  // Additional nomenclature groups accepted for cross-checking OCR vs SSCASN ONLY when BOTH sides are already MS on the jabatan
+  const OFFICIAL_BOTH_MS_EQUIV_GROUPS = [
+    [
+      "bahasa inggris",
+      "sastra inggris",
+      "bahasa dan sastra inggris",
+      "sastra dan bahasa inggris",
+      "bahasa dan kebudayaan inggris",
+    ],
+    ["teknik informatika", "informatika", "ilmu informatika", "ilmu komputer"],
+  ];
+
+  // Kepdirjendikti No. 96/B/KPT/2025 Lampiran I hal. 22: "Rekayasa (masih bisa menggunakan kata TEKNIK)" (Akademik S-1/S-2)
+  function getTeknikRekayasaCounterpart(bareNorm, jenjang = "") {
+    const j = String(jenjang || "").trim().toUpperCase();
+    if (j && j !== "S-1" && j !== "S-2") return "";
+    const s = String(bareNorm || "").trim();
+    if (/^rekayasa\s+\S/.test(s)) return s.replace(/^rekayasa\s+/, "teknik ");
+    if (/^teknik\s+\S/.test(s)) return s.replace(/^teknik\s+/, "rekayasa ");
+    return "";
+  }
+
+  function getOfficialNomenclatureCounterparts(bareNorm, jenjang = "") {
+    const out = [];
+    const add = (v) => {
+      if (v && v !== bareNorm && !out.includes(v)) out.push(v);
+    };
+    const tr = getTeknikRekayasaCounterpart(bareNorm, jenjang);
+    if (tr) add(tr);
+    for (const grp of OFFICIAL_SAME_ROW_SYNONYM_GROUPS) {
+      if (grp.includes(bareNorm)) {
+        for (const item of grp) add(item);
+      }
+    }
+    return out;
+  }
+
+  // Same-rumpun official prodi candidates from SK Dirdik Vokasi No. 27/D/M/2022 & Kepdirjendikti No. 96/B/KPT/2025
+  // that are NOT yet decided MS/TMS in KOMPULIR KUALDIK -> WARN PERLU KOMPULIR (Surat BKN 8625/B-KS.04.01/SD/K/2026)
+  const OFFICIAL_RUMPUN_KOMPULIR_SPECS = [
+    {
+      jabRe: /pranata\s+komputer|penata\s+kelola\s+informatika/i,
+      jenjang: "D-IV",
+      source: "SK Dirdik Vokasi No. 27/D/M/2022",
+      prodis: [
+        "rekayasa keamanan siber",
+        "rekayasa teknologi informasi",
+        "teknologi rekayasa jaringan",
+        "teknologi rekayasa informatika industri",
+        "teknologi rekayasa komputer grafis",
+        "teknologi rekayasa multimedia grafis",
+        "sistem informasi kota cerdas",
+        "rekayasa perangkat lunak aplikasi",
+        "keamanan sistem informasi",
+        "teknologi permainan",
+      ],
+    },
+    {
+      jabRe: /pranata\s+komputer|penata\s+kelola\s+informatika|analis\s+kekayaan\s+intelektual/i,
+      jenjang: "S-1",
+      source: "Kepdirjendikti No. 96/B/KPT/2025",
+      prodis: [
+        "rekayasa perangkat lunak",
+        "rekayasa sistem komputer",
+        "sistem dan teknologi informasi",
+        "sains data",
+        "sains data spasial",
+        "ilmu komputasi",
+        "sains komputasi",
+      ],
+    },
+    {
+      jabRe: /pengolah\s+data\s+dan\s+informasi/i,
+      jenjang: "D-III",
+      source: "SK Dirdik Vokasi No. 27/D/M/2022",
+      prodis: [
+        "teknologi informasi",
+        "teknologi komputer",
+        "teknologi komputer grafis",
+        "administrasi jaringan komputer",
+        "pengujian perangkat lunak",
+        "aplikasi perangkat lunak situs",
+        "pengembangan perangkat lunak situs",
+        "rekayasa perangkat lunak aplikasi",
+        "sistem informasi akuntansi",
+        "manajemen basis data",
+        "teknik jaringan komputer",
+        "operasionalisasi perkantoran digital",
+        "analisis keuangan",
+        "administrasi keuangan publik",
+        "manajemen operasi bisnis digital",
+        "akuntansi bisnis digital",
+      ],
+    },
+    {
+      jabRe: /penelaah\s+teknis\s+kebijakan/i,
+      jenjang: "D-IV",
+      source: "SK Dirdik Vokasi No. 27/D/M/2022",
+      prodis: [
+        "akuntansi",
+        "akuntansi bisnis digital",
+        "administrasi pemerintahan daerah",
+        "administrasi publik",
+        "administrasi keuangan publik",
+      ],
+    },
+    {
+      jabRe: /analis\s+kekayaan\s+intelektual|penerjemah/i,
+      jenjang: "S-1",
+      source: "Kepdirjendikti No. 96/B/KPT/2025",
+      prodis: ["linguistik terapan bahasa inggris", "kajian inggris"],
+    },
+    {
+      jabRe: /pemeriksa\s+paten/i,
+      jenjang: "S-1",
+      source: "Kepdirjendikti No. 96/B/KPT/2025",
+      prodis: [
+        "rekayasa minyak dan gas",
+        "teknik minyak dan gas",
+        "rekayasa geofisika",
+        "teknik geofisika",
+        "rekayasa geomatika",
+        "teknik geomatika",
+        "rekayasa geodesi",
+        "teknik geodesi",
+        "rekayasa fisika",
+        "teknik fisika",
+        "rekayasa manufaktur",
+        "teknik manufaktur",
+        "rekayasa mekatronika",
+        "teknik mekatronika",
+        "rekayasa kimia",
+        "teknik kimia",
+        "rekayasa biosistem",
+        "teknik biosistem",
+        "rekayasa infrastruktur dan lingkungan",
+        "teknik infrastruktur dan lingkungan",
+        "ilmu pangan",
+        "sains pangan",
+      ],
+    },
+  ];
+
+  function findOfficialRumpunKompulirMatch(jabatanName, bareNorm, effJenjang) {
+    if (!jabatanName || !bareNorm || !effJenjang) return null;
+    const jNorm = normalizeJabatanName(jabatanName);
+    const jenj = String(effJenjang || "").trim().toUpperCase();
+    for (const spec of OFFICIAL_RUMPUN_KOMPULIR_SPECS) {
+      if (spec.jenjang !== jenj) continue;
+      if (!spec.jabRe.test(jNorm)) continue;
+      if (spec.prodis.includes(bareNorm)) {
+        return spec;
+      }
+    }
+    return null;
+  }
+
   function isHukumSynonymPair(prodiA, prodiB) {
     const a = stripJenjangPrefix(normalizeProdi(prodiA || ""));
     const b = stripJenjangPrefix(normalizeProdi(prodiB || ""));
@@ -339,18 +514,39 @@ window.VerdokRulesEngine = (function () {
 
     // 2. Explicit KOMPULIR KUALDIK Col C <-> Col D ("Kualifikasi Pendidikan Diperbolehkan (MS)") mapping
     const eqMap = jab.prodi_ms_equivalents;
-    if (!eqMap || typeof eqMap !== "object") return false;
-    for (const [colC, colDList] of Object.entries(eqMap)) {
-      if (!Array.isArray(colDList) || !colDList.length) continue;
-      const groupMembers = [colC, ...colDList];
-      const matchesMember = (bare, jIn, member) => {
-        const mj = extractReqJenjang(member);
-        if (jIn && mj && jIn !== mj) return false;
-        return expandProdiMatchVariants(member, "ms").includes(bare);
-      };
-      const aInGroup = groupMembers.some((m) => matchesMember(bareA, jA, m));
-      const bInGroup = groupMembers.some((m) => matchesMember(bareB, jB, m));
-      if (aInGroup && bInGroup) return true;
+    if (eqMap && typeof eqMap === "object") {
+      for (const [colC, colDList] of Object.entries(eqMap)) {
+        if (!Array.isArray(colDList) || !colDList.length) continue;
+        const groupMembers = [colC, ...colDList];
+        const matchesMember = (bare, jIn, member) => {
+          const mj = extractReqJenjang(member);
+          if (jIn && mj && jIn !== mj) return false;
+          return expandProdiMatchVariants(member, "ms").includes(bare);
+        };
+        const aInGroup = groupMembers.some((m) => matchesMember(bareA, jA, m));
+        const bInGroup = groupMembers.some((m) => matchesMember(bareB, jB, m));
+        if (aInGroup && bInGroup) return true;
+      }
+    }
+
+    // 3. Official Kepdirjendikti No. 96/B/KPT/2025 & Surat Dinas BKN No. 8625/B-KS.04.01/SD/K/2026
+    //    nomenclature pair ONLY when BOTH prodis are MS for this jabatan (same jenjang).
+    const effJ = jA || jB || "";
+    const isDirectOrOfficialMs = (bare, jIn) => {
+      const variantsToCheck = [bare, ...getOfficialNomenclatureCounterparts(bare, jIn || effJ)];
+      return jab.prodi_ms.some((p) => {
+        const pj = extractReqJenjang(p);
+        if (jIn && pj && pj !== jIn) return false;
+        const msVars = expandProdiMatchVariants(p, "ms");
+        return variantsToCheck.some((v) => msVars.includes(v));
+      });
+    };
+    const bothMs = isDirectOrOfficialMs(bareA, jA || effJ) && isDirectOrOfficialMs(bareB, jB || effJ);
+    if (bothMs) {
+      if (getTeknikRekayasaCounterpart(bareA, effJ) === bareB) return true;
+      for (const grp of [...OFFICIAL_SAME_ROW_SYNONYM_GROUPS, ...OFFICIAL_BOTH_MS_EQUIV_GROUPS]) {
+        if (grp.includes(bareA) && grp.includes(bareB)) return true;
+      }
     }
 
     return false;
@@ -528,6 +724,30 @@ window.VerdokRulesEngine = (function () {
       };
     }
 
+    // 3b. Official direct nomenclature equivalence (Kepdirjendikti No. 96/B/KPT/2025 & Surat BKN No. 8625/B-KS.04.01/SD/K/2026)
+    //     e.g., Rekayasa <-> Teknik (S-1/S-2, hal. 22), Sains Komunikasi <-> Ilmu Komunikasi/Komunikasi,
+    //     Ilmu Hubungan Internasional <-> Hubungan Internasional, Agroekoteknologi <-> Agroteknologi.
+    //     Checked AFTER prodi_tms (Col F) and prodi_dibahas (Col E) so explicit Kompulir decisions always win!
+    if (normBare && !/\([^)]+\)/.test(String(prodiInput || ""))) {
+      const counterparts = getOfficialNomenclatureCounterparts(normBare, effJenjang);
+      if (counterparts.length > 0) {
+        const officialEqHit = jab.prodi_ms.find((p) => {
+          const reqJ = extractReqJenjang(p);
+          if (reqJ && effJenjang && reqJ !== effJenjang) return false;
+          const msVariants = expandProdiMatchVariants(p, "ms");
+          return counterparts.some((c) => msVariants.includes(c));
+        });
+        if (officialEqHit) {
+          return {
+            severity: "MS",
+            title: `Prodi MS — Padanan Resmi "${officialEqHit}" (Kepdirjendikti 96/2025 & BKN 8625/2026)`,
+            detail: `"${prodiInput}" setara nomenklatur resmi dengan "${officialEqHit}" pada ${jab.jabatan} mengacu Kepdirjendikti No. 96/B/KPT/2025 & Surat Dinas BKN No. 8625/B-KS.04.01/SD/K/2026.`,
+            tms_id: "",
+          };
+        }
+      }
+    }
+
     // 4. Bare-name match in prodi_ms with wrong jenjang (e.g. D-IV Hukum on S-1-only Analis Hukum -> TMS 3p)
     const msHit = jab.prodi_ms.find((p) => {
       const npBare = stripJenjangPrefix(normalizeProdi(p));
@@ -553,6 +773,28 @@ window.VerdokRulesEngine = (function () {
     }
 
     const usePermenpan19Fallback = isPermenpan19HukumTms(jab.jabatan, prodiInput);
+
+    // 4b. Official SK Dirdik Vokasi No. 27/D/M/2022 & Kepdirjendikti No. 96/B/KPT/2025 same-rumpun Kompulir guard:
+    //     Prevents premature TMS 3m on official nomenclature variants whose jenjang is accepted by this jabatan.
+    if (!usePermenpan19Fallback && normBare && effJenjang && !/\([^)]+\)/.test(String(prodiInput || ""))) {
+      const jabAcceptsJenjang = jab.prodi_ms.some((p) => {
+        const pj = extractReqJenjang(p);
+        return !pj || pj === effJenjang;
+      });
+      if (jabAcceptsJenjang) {
+        const rumpunSpec = findOfficialRumpunKompulirMatch(jab.jabatan, normBare, effJenjang);
+        if (rumpunSpec) {
+          return {
+            severity: "WARN",
+            title: `PERLU KOMPULIR — Nomenklatur Resmi ${rumpunSpec.source} ("${prodiInput}")`,
+            detail: `Prodi ini tercantum dalam ${rumpunSpec.source} pada rumpun sejenis untuk ${jab.jabatan}. Cek kesetaraan keilmuan sesuai Surat Dinas BKN No. 8625/B-KS.04.01/SD/K/2026 & sheet Kompulir Kualdik sebelum menetapkan MS/TMS.`,
+            tms_id: "3m",
+            kompulir_status: "bkn_8625_ref",
+          };
+        }
+      }
+    }
+
     return {
       severity: "TMS",
       title: `Prodi Tidak Cocok dengan Persyaratan Jabatan`,

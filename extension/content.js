@@ -1617,8 +1617,15 @@
     const cleanScrapedNama = (raw) => {
       const s = String(raw || "").replace(/^[\s:;=\-–—]+/, "").trim();
       if (!s || s.length < 2 || s.length > 80) return "";
-      if (/^[-—–:]+$/.test(s) || /\d{4,}/.test(s)) return "";
+      if (/^[-—–:]+$/.test(s) || /\d{4,}/.test(s) || /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(s)) return "";
       if (/^(?:verifikasi|pelamar|daftar|nik|detail|data|status|formasi|jabatan|instansi|no\.?\s*reg|nomor\s+registrasi|tempat|tgl|tanggal)\b/i.test(s)) {
+        return "";
+      }
+      if (
+        /^(?:(?:butuh\s+)?koreksi|tms|ms|valid|tidak\s+valid|memenuhi\s+syarat|tidak\s+memenuhi(?:\s+syarat)?|terverifikasi|belum\s+(?:di)?verifikasi|sedang\s+diverifikasi|supervisi|disetujui|ditolak|selesai|draf|draft|baru|pria|wanita|laki[\s\-]?laki|perempuan|belum[\s_]?kawin|kawin|cerai(?:\s+hidup|\s+mati)?|hasil\s+verifikasi|informasi\s+kunci\s+dokumen|buka\s+kunci\s+verifikasi)$/i.test(
+          s
+        )
+      ) {
         return "";
       }
       return s;
@@ -1646,7 +1653,7 @@
       );
       if (nikIdx < 0) nikIdx = lines.findIndex((l) => l.includes(nikVal));
       if (nikIdx > 0) {
-        for (let back = 1; back <= Math.min(3, nikIdx); back++) {
+        for (let back = 1; back <= Math.min(5, nikIdx); back++) {
           const cand = cleanScrapedNama(lines[nikIdx - back]);
           if (cand && /^[A-Za-z][A-Za-z\s.'`,-]{2,60}$/.test(cand)) {
             headerNama = cand;
@@ -1833,6 +1840,40 @@
       addDoc({ url: absUrl, label: `PDF Terbuka #${idx + 1}`, kind: "pdf", docType: "auto", mode: "direct" });
     });
 
+    // Scrape KOREKSI / HASIL VERIFIKASI & Supervisi notes on detail page
+    const alasanVerifMatch = bodyText.match(
+      /Alasan\s+tidak\s+lulus\s+verifikasi\s*[:\-]?\s*\r?\n?\s*([^\n\r]+)/i
+    );
+    const alasanSupervisiMatch = bodyText.match(
+      /Alasan\s+tidak\s+lulus\s+supervisi\s*[:\-]?\s*\r?\n?\s*([^\n\r]+)/i
+    );
+    const alasanVerifSebelumnya = alasanVerifMatch ? alasanVerifMatch[1].trim() : "";
+    const alasanSupervisi = alasanSupervisiMatch ? alasanSupervisiMatch[1].trim() : "";
+    const hasKoreksiBadge =
+      /\b(?:BUTUH\s+)?KOREKSI\b/i.test(bodyText.slice(0, 1500)) ||
+      Boolean(alasanSupervisi) ||
+      leafCells.some((c) => /^(?:BUTUH\s+)?KOREKSI$/i.test(c.text));
+    const koreksiInfo = {
+      is_koreksi: Boolean(hasKoreksiBadge),
+      alasan_verif_sebelumnya: alasanVerifSebelumnya,
+      alasan_supervisi: alasanSupervisi,
+      is_koreksi_akreditasi: Boolean(
+        hasKoreksiBadge &&
+          (/akreditasi/i.test(alasanSupervisi) || /akreditasi/i.test(alasanVerifSebelumnya))
+      ),
+    };
+    const docValidSummary = isDetailPageUrl() ? getAllDocCardValidSummary() : null;
+    const docValidStatus = docValidSummary
+      ? {
+          transkrip_valid:
+            docValidSummary.byKind?.transkrip != null ? Boolean(docValidSummary.byKind.transkrip.valid) : null,
+          surat_lamaran_valid:
+            docValidSummary.byKind?.surat_lamaran != null
+              ? Boolean(docValidSummary.byKind.surat_lamaran.valid)
+              : null,
+        }
+      : { transkrip_valid: null, surat_lamaran_valid: null };
+
     if (isDetailPageUrl() && (nikVal || noRegister)) {
       lastDetailIdentity = {
         nik: nikVal,
@@ -1866,6 +1907,8 @@
       formasi,
       meterai_info: meteraiInfo,
       video_url: videoUrl,
+      koreksi_info: koreksiInfo,
+      doc_valid_status: docValidStatus,
       raw_snippet: bodyText.slice(0, 3000),
       docs,
     };
@@ -7294,6 +7337,7 @@
           state: getSscasnPageState(msg.knownDetailKey || "", {
             mode: msg.mode || "slta",
             targetJabatan: msg.targetJabatan || "ALL_S1",
+            koreksiOnly: Boolean(msg.koreksiOnly),
             excludeNiks: msg.excludeNiks || [],
             excludeRegs: msg.excludeRegs || [],
             previousNiks: msg.previousNiks || [],
@@ -7441,6 +7485,7 @@
       try {
         sendResponse(
           clickTopS1Verifikasi(msg.targetJabatan || "ALL_S1", {
+            koreksiOnly: Boolean(msg.koreksiOnly),
             excludeNiks: msg.excludeNiks || [],
             excludeRegs: msg.excludeRegs || [],
             pickOrder: msg.pickOrder,
@@ -7842,6 +7887,60 @@
       return false;
     }
     return true;
+  }
+
+  function isKoreksiCard(cardEl) {
+    if (!cardEl) return false;
+    const badgeEls = Array.from(cardEl.querySelectorAll("span, div, p, button, a, small, strong, b, label"));
+    if (
+      badgeEls.some((el) => {
+        if (el.children && el.children.length > 0) return false;
+        const t = (el.innerText || el.textContent || "").trim();
+        return /^(?:BUTUH\s+)?KOREKSI$/i.test(t);
+      })
+    ) {
+      return true;
+    }
+    const txt = cardEl.innerText || "";
+    const head = txt.split(/Formasi\s+Dilamar|NIK\s*:/i)[0] || txt.slice(0, 200);
+    return /\b(?:BUTUH\s+)?KOREKSI\b/i.test(head);
+  }
+
+  function findVisibleS1KoreksiCards(targetJabatan = "ALL_S1") {
+    const cards = findApplicantCards();
+    const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");
+    const targetRe = isSpecific ? buildJabatanOptionRegex(targetJabatan) : S1_JABATAN_ANY_RE;
+
+    return cards.filter((c) => {
+      if (!c.el || c.el.offsetParent === null) return false;
+      if (c.el.classList.contains("verdok-card-hidden")) return false;
+      if (c.el.classList.contains("verdok-card-khusus")) return false;
+      if (c.el.dataset?.verdokIsUmum === "0") return false;
+      if (!isKoreksiCard(c.el)) return false;
+
+      const cached = c.el.dataset?.verdokIsUmum ? null : getCachedPelamarRecord(c.nik, c.noRegister);
+      if (cached && cached.is_umum === false) return false;
+
+      const txt = c.el.innerText || "";
+      if (/⛔\s*KHUSUS/i.test(txt)) return false;
+
+      const jabSource = `${c.el.dataset?.verdokJabatan || cached?.jabatan || ""} ${txt}`;
+      if (NON_S1_JABATAN_RE.test(c.el.dataset?.verdokJabatan || cached?.jabatan || "")) return false;
+      if (!targetRe.test(jabSource)) return false;
+      if (!isSpecific && NON_S1_JABATAN_RE.test(txt) && !S1_JABATAN_ANY_RE.test(txt)) return false;
+
+      const pend = c.el.dataset?.verdokPendidikan || cached?.pendidikan || "";
+      if (pend) {
+        if (NON_S1_JENJANG_RE.test(pend) && !/\bS-?1\b/i.test(pend)) return false;
+      } else if (NON_S1_JENJANG_RE.test(txt) && !/\bS-?1\b/i.test(txt)) {
+        return false;
+      }
+
+      const btn = Array.from(c.el.querySelectorAll("button, a")).find(
+        (b) => /^\s*VERIFIKASI\s*$/i.test(b.innerText || "") && b.offsetParent !== null && !b.disabled
+      );
+      return Boolean(btn);
+    });
   }
 
   function findVisibleS1UmumCards(targetJabatan = "ALL_S1") {
@@ -8678,6 +8777,7 @@
       enabled: true,
       mode: cfg.mode === "s1" ? "s1" : "slta",
       targetJabatan: cfg.targetJabatan || "ALL_S1",
+      koreksiOnly: Boolean(cfg.koreksiOnly),
       excludeNiks: Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [],
       excludeRegs: Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [],
       persistentExcludeNiks: Array.isArray(cfg.persistentExcludeNiks) ? cfg.persistentExcludeNiks.slice() : [],
@@ -8745,7 +8845,8 @@
 
     const mode = fastRoamConfig.mode === "s1" ? "s1" : "slta";
     const targetJabatan = fastRoamConfig.targetJabatan || "ALL_S1";
-    const filterActive = mode === "s1" ? isS1UmumFilterActive(targetJabatan) : isSltaUmumFilterActive();
+    const koreksiOnly = mode === "s1" && Boolean(fastRoamConfig.koreksiOnly);
+    const filterActive = mode === "s1" ? (koreksiOnly ? true : isS1UmumFilterActive(targetJabatan)) : isSltaUmumFilterActive();
     if (!filterActive) {
       return emitFastRoamEvent({
         action: "error_only",
@@ -8755,7 +8856,12 @@
       });
     }
 
-    const allCards = mode === "s1" ? findVisibleS1UmumCards(targetJabatan) : findVisibleSltaUmumCards();
+    const allCards =
+      mode === "s1"
+        ? koreksiOnly
+          ? findVisibleS1KoreksiCards(targetJabatan)
+          : findVisibleS1UmumCards(targetJabatan)
+        : findVisibleSltaUmumCards();
     const cards = filterCardsByExclusions(allCards, {
       excludeNiks: fastRoamConfig.excludeNiks,
       excludeRegs: fastRoamConfig.excludeRegs,
@@ -8827,6 +8933,7 @@
       enabled: true,
       mode: cfg.mode === "s1" ? "s1" : "slta",
       targetJabatan: cfg.targetJabatan || "ALL_S1",
+      koreksiOnly: Boolean(cfg.koreksiOnly),
       excludeNiks: Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [],
       excludeRegs: Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [],
       previousNiks: Array.isArray(cfg.previousNiks) ? cfg.previousNiks.slice() : [],
@@ -8920,7 +9027,13 @@
         fastClaimClickGuardUntil = 0;
 
         if (allowAutoRefresh) {
-          const allNow = mode === "s1" ? findVisibleS1UmumCards(targetJabatan) : findVisibleSltaUmumCards();
+          const koreksiOnly = mode === "s1" && Boolean(cfg.koreksiOnly || fastRoamConfig.koreksiOnly);
+          const allNow =
+            mode === "s1"
+              ? koreksiOnly
+                ? findVisibleS1KoreksiCards(targetJabatan)
+                : findVisibleS1UmumCards(targetJabatan)
+              : findVisibleSltaUmumCards();
           const prevNiks = Array.from(
             new Set([
               ...allNow.map((c) => c.nik).filter(Boolean),
@@ -8941,6 +9054,7 @@
               enabled: true,
               mode,
               targetJabatan,
+              koreksiOnly,
               excludeNiks: persistentExcludes,
               excludeRegs,
               previousNiks: prevNiks,
@@ -8989,7 +9103,8 @@
 
     const mode = cfg.mode === "s1" ? "s1" : "slta";
     const targetJabatan = cfg.targetJabatan || "ALL_S1";
-    const filterActive = mode === "s1" ? isS1UmumFilterActive(targetJabatan) : isSltaUmumFilterActive();
+    const koreksiOnly = mode === "s1" && Boolean(cfg.koreksiOnly);
+    const filterActive = mode === "s1" ? (koreksiOnly ? true : isS1UmumFilterActive(targetJabatan)) : isSltaUmumFilterActive();
     if (!filterActive) return null;
 
     const excludeNiks = Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [];
@@ -9014,7 +9129,12 @@
       }
     }
 
-    const allCards = mode === "s1" ? findVisibleS1UmumCards(targetJabatan) : findVisibleSltaUmumCards();
+    const allCards =
+      mode === "s1"
+        ? koreksiOnly
+          ? findVisibleS1KoreksiCards(targetJabatan)
+          : findVisibleS1UmumCards(targetJabatan)
+        : findVisibleSltaUmumCards();
     const cards = filterCardsByExclusions(allCards, { excludeNiks, excludeRegs });
     if (!cards.length) return null;
 
@@ -9023,6 +9143,7 @@
       ? startRapidBurstSweep(cards, {
           mode,
           targetJabatan,
+          koreksiOnly,
           pickOrder,
           excludeRegs,
           allowAutoRefresh: fastRoamConfig.allowAutoRefresh,
@@ -9157,15 +9278,16 @@
       }
       let autoClaimed = consumePendingAutoClaim();
       if (mode === "s1") {
-        const filterActive = isS1UmumFilterActive(targetJabatan);
+        const koreksiOnly = Boolean(opts?.koreksiOnly);
+        const filterActive = koreksiOnly ? true : isS1UmumFilterActive(targetJabatan);
         if (opts?.armFastRoam && !activePendingClose && opts.armFastRoam.enabled !== false && fastRoamEvents.length === 0) {
           syncApiDirectBridge({
             ...opts.armFastRoam,
-            enabled: Boolean(filterActive),
-            apiDirect: Boolean(opts.apiDirect || opts.armFastRoam.apiDirect),
+            enabled: Boolean(filterActive) && !koreksiOnly,
+            apiDirect: koreksiOnly ? false : Boolean(opts.apiDirect || opts.armFastRoam.apiDirect),
           });
         }
-        const allS1Cards = findVisibleS1UmumCards(targetJabatan);
+        const allS1Cards = koreksiOnly ? findVisibleS1KoreksiCards(targetJabatan) : findVisibleS1UmumCards(targetJabatan);
         const s1Cards = filterCardsByExclusions(allS1Cards, opts);
         if (
           !autoClaimed &&
@@ -9174,14 +9296,15 @@
           !listError &&
           !activePendingClose &&
           !apiDirectBusy &&
-          !apiDirectConfig.enabled &&
-          !opts?.apiDirect &&
+          (!apiDirectConfig.enabled || koreksiOnly) &&
+          (!opts?.apiDirect || koreksiOnly) &&
           filterActive &&
           s1Cards.length > 0
         ) {
           autoClaimed = tryFastClaimOnList("state_sync", {
             mode: "s1",
             targetJabatan,
+            koreksiOnly,
             excludeNiks: opts.excludeNiks || [],
             excludeRegs: opts.excludeRegs || [],
             previousNiks: opts.previousNiks || [],
@@ -9189,10 +9312,15 @@
             rapidBurst: Boolean(opts.rapidBurst),
           });
         } else if (!autoClaimed && fastRoamEvents.length === 0 && opts?.armFastClaim) {
-          if (listError || activePendingClose || opts.armFastClaim.enabled === false || apiDirectConfig.enabled || opts?.apiDirect) {
+          if (
+            listError ||
+            activePendingClose ||
+            opts.armFastClaim.enabled === false ||
+            (!koreksiOnly && (apiDirectConfig.enabled || opts?.apiDirect))
+          ) {
             disarmFastClaim();
           } else {
-            syncFastClaimConfig(opts.armFastClaim);
+            syncFastClaimConfig({ ...opts.armFastClaim, koreksiOnly });
           }
         }
         return {
@@ -9332,6 +9460,7 @@
         applicantKey,
         isSltaDetail: !isNonSlta && !isKhusus,
         isS1Detail: !isKhusus && !jabIsNonS1 && !prodiIsNonS1,
+        isKoreksiDetail: Boolean(d.koreksi_info?.is_koreksi),
         pageData: detailReady ? d : null,
       };
     }
@@ -9417,36 +9546,48 @@
     if (/\/detail(?:[/?#]|$)/i.test(url)) {
       return { ok: false, error: "Diblokir: sedang di halaman detail, bukan list pelamar." };
     }
-    if (isApiDirectBusy()) {
+    const koreksiOnly = Boolean(opts?.koreksiOnly);
+    if (!koreksiOnly && isApiDirectBusy()) {
       return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "Mode API Langsung sedang memproses pelamar..." };
     }
-    if (!isS1UmumFilterActive(targetJabatan)) {
+    if (!koreksiOnly && !isS1UmumFilterActive(targetJabatan)) {
       const label = targetJabatan && targetJabatan !== "ALL_S1" ? `${targetJabatan} + Umum` : "S-1 Umum";
       return { ok: false, error: `Filter ${label} belum aktif.` };
     }
-    if (apiDirectConfig.enabled || opts?.apiDirect) {
+    if (!koreksiOnly && (apiDirectConfig.enabled || opts?.apiDirect)) {
       triggerApiDirectLoop();
       return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "⚡ Mode API Langsung aktif — memulai Direct API Loop (tanpa klik DOM)..." };
     }
-    const allCards = findVisibleS1UmumCards(targetJabatan);
+    const allCards = koreksiOnly ? findVisibleS1KoreksiCards(targetJabatan) : findVisibleS1UmumCards(targetJabatan);
     const cards = filterCardsByExclusions(allCards, opts);
     if (!cards.length) {
       return {
         ok: false,
         error: allCards.length
-          ? "Semua kartu S-1 Umum di halaman ini sudah dicoba/dilewati."
-          : "Tidak ada kartu pelamar S-1 Umum yang terlihat di halaman ini.",
+          ? koreksiOnly
+            ? "Semua kartu KOREKSI S-1 di halaman ini sudah dicoba/dilewati."
+            : "Semua kartu S-1 Umum di halaman ini sudah dicoba/dilewati."
+          : koreksiOnly
+            ? "Tidak ada kartu KOREKSI S-1 yang terlihat di halaman ini."
+            : "Tidak ada kartu pelamar S-1 Umum yang terlihat di halaman ini.",
       };
     }
     if (opts?.rapidBurst) {
       return startRapidBurstSweep(cards, {
         mode: "s1",
         targetJabatan,
+        koreksiOnly,
         pickOrder: opts.pickOrder,
         excludeRegs: opts.excludeRegs || [],
       });
     }
-    return clickTopApplicantCard(cards, "Tombol VERIFIKASI pada kartu S-1 teratas tidak ditemukan.", opts);
+    return clickTopApplicantCard(
+      cards,
+      koreksiOnly
+        ? "Tombol VERIFIKASI pada kartu KOREKSI S-1 teratas tidak ditemukan."
+        : "Tombol VERIFIKASI pada kartu S-1 teratas tidak ditemukan.",
+      opts
+    );
   }
 
   // Immediately ping MAIN-world api_hook.js on list page startup so any pre-locked

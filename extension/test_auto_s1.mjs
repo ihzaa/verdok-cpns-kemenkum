@@ -848,6 +848,100 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
     false,
     "Analis KI with Transkrip 'Seni Rupa' (Kompulir Dibahas) must block Auto-Valid"
   );
+
+  // Case 10: SPBE where SSCASN says 'S-1 Teknik Informatika' (MS) and OCR reads minor typo 'Teknik Infomatika'
+  // with prodi_matches_ref=true -> must NOT emit false TMS on main panel, must stay MS on floating card, and must allow Auto-Valid!
+  const collectText = (el) => {
+    if (!el) return "";
+    return [el.textContent || "", ...(el.children || []).map(collectText)].join(" ");
+  };
+  const c10 = buildSidepanelE2E({
+    pageData: {
+      ...basePageData,
+      jabatan: "Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama",
+      prodi: "S-1 Teknik Informatika",
+    },
+    excelRec: {
+      ...baseExcelRec,
+      jabatan: "Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama",
+      pendidikan: "S-1 Teknik Informatika",
+    },
+    ocrTranskripResp: {
+      ...cleanTranskrip,
+      checks: {
+        ...cleanTranskrip.checks,
+        prodi_found: "Teknik Infomatika",
+        prodi_matches_ref: true,
+      },
+      findings: [
+        { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+        { severity: "MS", title: "Prodi di Transkrip Cocok (Teknik Infomatika)", tms_id: "" },
+      ],
+    },
+    ocrLamaranResp: cleanLamaran,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  c10.getEl("btnModeS1").listeners.click[0]();
+  await c10.getEl("btnQuickSlta").listeners.click[0]();
+  const c10Text = collectText(c10.getEl("sltaQuickResults"));
+  assert.equal(
+    /OCR Prodi Transkrip|Prodi Tidak Cocok/i.test(c10Text),
+    false,
+    "Minor OCR typo ('Teknik Infomatika') with prodi_matches_ref=true must NOT emit false TMS in main panel"
+  );
+  const c10Inspector = c10.sentMessages.filter((m) => m.type === "UPDATE_FLOATING_INSPECTOR" && m.mode === "replace").pop();
+  assert.ok(c10Inspector, "Mode Cepat S-1 must send UPDATE_FLOATING_INSPECTOR");
+  assert.equal(
+    (c10Inspector.biodataFindings || []).some((f) => f.severity === "TMS"),
+    false,
+    "Floating inspector biodataFindings must stay MS for minor OCR typo"
+  );
+  assert.ok(
+    c10.sentMessages.some((m) => m.type === "SET_DOC_VALID"),
+    "Minor OCR typo ('Teknik Infomatika') matched to MS SSCASN Prodi must still allow Auto-Valid"
+  );
+
+  // Case 11: Main panel <-> floating card sync when SSCASN prodi is empty (prodi_matches_ref=null)
+  // and OCR Transkrip reads a TMS prodi ('Hukum Ekonomi Syariah' on Analis KI) -> BOTH main panel and floating inspector show TMS 3n!
+  const c11 = buildSidepanelE2E({
+    pageData: {
+      ...basePageData,
+      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
+      prodi: "",
+    },
+    excelRec: {
+      ...baseExcelRec,
+      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
+      pendidikan: "",
+    },
+    ocrTranskripResp: {
+      ...cleanTranskrip,
+      checks: {
+        ...cleanTranskrip.checks,
+        prodi_found: "Hukum Ekonomi Syariah",
+        prodi_matches_ref: null,
+      },
+      findings: [{ severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" }],
+    },
+    ocrLamaranResp: cleanLamaran,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  c11.getEl("btnModeS1").listeners.click[0]();
+  await c11.getEl("btnQuickSlta").listeners.click[0]();
+  const c11Inspector = c11.sentMessages.filter((m) => m.type === "UPDATE_FLOATING_INSPECTOR" && m.mode === "replace").pop();
+  assert.ok(c11Inspector, "Mode Cepat S-1 must send UPDATE_FLOATING_INSPECTOR");
+  assert.ok(
+    (c11Inspector.biodataFindings || []).some(
+      (f) => f.severity === "TMS" && f.tms_id === "3n" && /Hukum Ekonomi Syariah/i.test(f.title || "")
+    ),
+    "Floating inspector must stay synced with main panel when standalone prodiOcrCheck is TMS"
+  );
+  const c11Guard = c11.sentMessages.filter((m) => m.type === "SET_PAGE_TMS_GUARD_CONTEXT" && m.mode === "replace").pop();
+  assert.equal(
+    (c11Guard?.tmsItems || []).some((it) => it.tmsId === "3n"),
+    false,
+    "Page TMS Guard must still ignore OCR-only Prodi TMS without human verification"
+  );
 });
 
 test("content.js extractPageData does not misclassify Umum applicant as Khusus from explanatory bodyText", async () => {

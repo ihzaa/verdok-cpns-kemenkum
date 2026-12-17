@@ -686,6 +686,8 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
       source = "",
       usiaChecks,
       prodiCheck = null,
+      prodiOcrCheck = null,
+      prodiOcrFound = "",
       ipkCheck = null,
       cumCheck = null,
       transkripData = null,
@@ -771,20 +773,61 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
         };
       }
     }
+    const trFindingsForAlert = Array.isArray(transkripData?.findings)
+      ? transkripData.findings
+      : String(docData?.doc_type || docType || "").toLowerCase() === "transkrip" && Array.isArray(docData?.findings)
+        ? docData.findings
+        : [];
     const hasReconciledOcrProdiAlert = Boolean(
-      Array.isArray(transkripData?.findings) &&
-        transkripData.findings.some(
-          (f) =>
-            f &&
-            (f.severity === "TMS" || f.severity === "WARN") &&
-            (f.ocr_prodi_only || /Fakultas Syariah/i.test(String(f.title || "")))
-        )
+      trFindingsForAlert.some(
+        (f) =>
+          f &&
+          (f.severity === "TMS" || f.severity === "WARN") &&
+          (f.ocr_prodi_only || /Fakultas Syariah/i.test(String(f.title || "")))
+      )
     );
-    const effectiveBioProdiCheck = hasReconciledOcrProdiAlert && prodiCheck?.severity === "MS" ? null : prodiCheck;
+    const trSourceData =
+      transkripData?.ok && !transkripData?.corrupt
+        ? transkripData
+        : docData?.ok && !docData?.corrupt && String(docData?.doc_type || docType || "").toLowerCase() === "transkrip"
+          ? docData
+          : null;
+    const hasProdiOcrInfo = Boolean(trSourceData?.checks && "prodi_found" in trSourceData.checks);
+    const effProdiOcrFound = hasProdiOcrInfo
+      ? String(trSourceData.checks.prodi_found || "").trim()
+      : String(prodiOcrFound || "").trim() || undefined;
+    const hasStandaloneOcrProdiAlert = Boolean(
+      !hasReconciledOcrProdiAlert &&
+        prodiOcrCheck &&
+        (prodiOcrCheck.severity === "TMS" || prodiOcrCheck.severity === "WARN")
+    );
+    const hasAnyOcrProdiAlert = hasReconciledOcrProdiAlert || hasStandaloneOcrProdiAlert;
+    const effectiveBioProdiCheck = hasAnyOcrProdiAlert && prodiCheck?.severity === "MS" ? null : prodiCheck;
+    const standaloneOcrProdiFinding =
+      hasStandaloneOcrProdiAlert &&
+      (!effectiveBioProdiCheck ||
+        effectiveBioProdiCheck.severity !== prodiOcrCheck.severity ||
+        String(effectiveBioProdiCheck.tms_id || "") !== String(prodiOcrCheck.tms_id || ""))
+        ? {
+            ...prodiOcrCheck,
+            title: effProdiOcrFound
+              ? `OCR Prodi Transkrip ("${effProdiOcrFound}"): ${prodiOcrCheck.title}`
+              : `OCR Prodi Transkrip: ${prodiOcrCheck.title}`,
+          }
+        : null;
     const includeBiodata =
-      mode === "replace" || source === "biodata" || "usiaChecks" in (opts || {}) || Boolean(prodiCheck || ipkCheck || cumCheck);
+      mode === "replace" ||
+      source === "biodata" ||
+      "usiaChecks" in (opts || {}) ||
+      Boolean(prodiCheck || prodiOcrCheck || ipkCheck || cumCheck);
     const biodataFindings = includeBiodata
-      ? [...(Array.isArray(usiaChecks) ? usiaChecks : []), effectiveBioProdiCheck, ipkCheck, cumCheck].filter(Boolean)
+      ? [
+          ...(Array.isArray(usiaChecks) ? usiaChecks : []),
+          effectiveBioProdiCheck,
+          standaloneOcrProdiFinding,
+          ipkCheck,
+          cumCheck,
+        ].filter(Boolean)
       : undefined;
 
     if (includeBiodata || Object.keys(inspectorDocs).length > 0) {
@@ -816,14 +859,6 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
             ? (typeof $ === "function" ? $("inJabatan")?.value || "" : "") || CURRENT_APPLICANT_META?.jabatan || ""
             : "")
       ).trim();
-      const trSourceData =
-        transkripData?.ok && !transkripData?.corrupt
-          ? transkripData
-          : docData?.ok && !docData?.corrupt && String(docData?.doc_type || docType || "").toLowerCase() === "transkrip"
-            ? docData
-            : null;
-      const hasProdiOcrInfo = Boolean(trSourceData?.checks && "prodi_found" in trSourceData.checks);
-      const effProdiOcrFound = hasProdiOcrInfo ? String(trSourceData.checks.prodi_found || "").trim() : undefined;
       const inspectorPayload = {
         type: "UPDATE_FLOATING_INSPECTOR",
         applicantKey: cleanKey,
@@ -1614,10 +1649,50 @@ function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck, je
         ? window.VerdokRulesEngine.findJabatanRule(RULES, jabatan)
         : true)
   );
-  const prodiOcrCheck =
+  let prodiOcrCheck =
     prodiOcrFound && hasJabRule
       ? window.VerdokRulesEngine.checkProdi(jabatan, prodiOcrFound, effJenjang, RULES)
       : null;
+  const extractJenjangPrefix = (s) => {
+    const raw = String(s || "")
+      .trim()
+      .replace(/^(?:program\s+studi|prodi)\s+/i, "")
+      .replace(/^program\s+(?=(?:sarjana|magister|diploma|strata|s-?[12]|d-?(?:iii|iv|3|4))\b)/i, "");
+    if (/^sarjana\s+terapan\b/i.test(raw)) return "D-IV";
+    if (/^(?:s-?1|strata\s*(?:1|satu)|sarjana)\b/i.test(raw)) return "S-1";
+    if (/^(?:s-?2|strata\s*(?:2|dua)|magister)\b/i.test(raw)) return "S-2";
+    if (/^(?:d-?iii|d-?3|diploma\s*(?:iii|3|tiga))\b/i.test(raw)) return "D-III";
+    if (/^(?:d-?iv|d-?4|diploma\s*(?:iv|4|empat))\b/i.test(raw)) return "D-IV";
+    if (/^slta\b/i.test(raw)) return "SLTA";
+    return "";
+  };
+  const ocrExplicitJenjang = extractJenjangPrefix(prodiOcrFound);
+  const refExplicitJenjang = extractJenjangPrefix(prodi) || effJenjang;
+  const ocrJenjangConflicts = Boolean(
+    ocrExplicitJenjang && refExplicitJenjang && ocrExplicitJenjang !== refExplicitJenjang
+  );
+  const ocrHasExtraParenQualifier = Boolean(/\([^)]+\)/.test(prodiOcrFound) && !/\([^)]+\)/.test(prodi || ""));
+  // When OCR server already confirmed prodi_found matches SSCASN prodi via minor OCR typo/spacing tolerance
+  // (e.g. "Teknik Infomatika" / "TeknikInformatika" vs "S-1 Teknik Informatika") and checkProdi only fell through
+  // to generic unmatched TMS (not Kompulir TMS/Dibahas and not 3p jenjang mismatch), inherit SSCASN prodiCheck
+  // so main panel, floating inspector, highlights, and auto-valid stay consistent and free of typo false-positives.
+  if (
+    checks?.prodi_matches_ref === true &&
+    prodiCheck &&
+    prodiCheck.severity !== "INFO" &&
+    prodiOcrCheck &&
+    prodiOcrCheck.severity === "TMS" &&
+    !prodiOcrCheck.kompulir_status &&
+    prodiOcrCheck.tms_id !== "3p" &&
+    !ocrJenjangConflicts &&
+    !ocrHasExtraParenQualifier &&
+    !checks?.non_s1_jenjang_found
+  ) {
+    prodiOcrCheck = {
+      ...prodiCheck,
+      ocr_typo_matched_ref: true,
+    };
+  }
   const isOfficialPair = (candProdi, refCandidate = prodi) => {
     if (!candProdi || !refCandidate) return false;
     if (typeof window.VerdokRulesEngine?.isOfficialMsEquivalentPair === "function") {
@@ -3643,6 +3718,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           mode: "replace",
           usiaChecks,
           prodiCheck,
+          prodiOcrCheck,
+          prodiOcrFound,
           ipkCheck,
           transkripData,
           lamaranData,

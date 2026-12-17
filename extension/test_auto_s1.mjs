@@ -813,29 +813,29 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
     "Pemeriksa Desain Industri with Transkrip 'Seni Rupa' (MS) vs SSCASN DKV must reconcile to MS and allow Auto-Valid"
   );
 
-  // Case 9: Analis KI where SSCASN says 'S-1 DESAIN KOMUNIKASI VISUAL' and Transkrip says 'Seni Rupa'
-  // (matches Kompulir Col E 'S-1 Seni Rupa Murni') -> blocks Auto-Valid and surfaces explicit Kompulir WARN (not generic Beda Prodi)
+  // Case 9: Analis Hukum where SSCASN says 'S-1 ILMU HUKUM' and Transkrip says 'Hukum Agama Hindu'
+  // (matches Kompulir Col E 'S-1 Hukum Agama Hindu') -> blocks Auto-Valid and surfaces explicit Kompulir WARN (not generic Beda Prodi)
   const c9 = buildSidepanelE2E({
     pageData: {
       ...basePageData,
-      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
-      prodi: "S-1 DESAIN KOMUNIKASI VISUAL",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 ILMU HUKUM",
     },
     excelRec: {
       ...baseExcelRec,
-      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
-      pendidikan: "S-1 DESAIN KOMUNIKASI VISUAL",
+      jabatan: "Analis Hukum Ahli Pertama",
+      pendidikan: "S-1 ILMU HUKUM",
     },
     ocrTranskripResp: {
       ...cleanTranskrip,
       checks: {
         ...cleanTranskrip.checks,
-        prodi_found: "Seni Rupa",
+        prodi_found: "Hukum Agama Hindu",
         prodi_matches_ref: false,
       },
       findings: [
         { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
-        { severity: "WARN", title: 'Beda Prodi: Transkrip "Seni Rupa" vs SSCASN "S-1 DESAIN KOMUNIKASI VISUAL"', tms_id: "3m" },
+        { severity: "WARN", title: 'Beda Prodi: Transkrip "Hukum Agama Hindu" vs SSCASN "S-1 ILMU HUKUM"', tms_id: "3m" },
       ],
     },
     ocrLamaranResp: cleanLamaran,
@@ -846,7 +846,7 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
   assert.equal(
     c9.sentMessages.some((m) => m.type === "SET_DOC_VALID"),
     false,
-    "Analis KI with Transkrip 'Seni Rupa' (Kompulir Dibahas) must block Auto-Valid"
+    "Analis Hukum with Transkrip 'Hukum Agama Hindu' (Kompulir Dibahas) must block Auto-Valid"
   );
 
   // Case 10: SPBE where SSCASN says 'S-1 Teknik Informatika' (MS) and OCR reads minor typo 'Teknik Infomatika'

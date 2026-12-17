@@ -360,4 +360,82 @@ test("rules_engine aligns with Kepdirjendikti 96/B/KPT/2025, SK Dirdik Vokasi 27
     transkripData: { ok: true, corrupt: false, findings: [] },
   });
   assert.equal(autoTmsWarn.select, false);
+
+  // 6. Full Kepdirjendikti 96/B/KPT/2025 & SK Dirdik Vokasi 27/D/M/2022 alignment regressions
+  // Same-row synonym No. 472 Ilmu atau Sains Biomedis (S) -> MS on Pemeriksa Paten
+  const patenBiomed = engine.checkProdi("Pemeriksa Paten Ahli Pertama", "S-1 Sains Biomedis", "S-1", RULES);
+  assert.equal(patenBiomed.severity, "MS");
+
+  // S-1 Ilmu Hukum on Penelaah Teknis Kebijakan stays TMS per Excel (not added to synonym/rumpun)
+  const penelaahIlmuHukum = engine.checkProdi("Penelaah Teknis Kebijakan", "S-1 Ilmu Hukum", "S-1", RULES);
+  assert.equal(penelaahIlmuHukum.severity, "TMS");
+  assert.equal(penelaahIlmuHukum.tms_id, "3m");
+
+  // S-1 Hukum Syariah (No. 527, S): WARN Kompulir on Perancang/Analis Hukum/Penyuluh Hukum, TMS 3n on Analis KI/Pemeriksa Merek
+  for (const jab of [
+    "Perancang Peraturan Perundang-undangan Ahli Pertama",
+    "Analis Hukum Ahli Pertama",
+    "Penyuluh Hukum Ahli Pertama",
+  ]) {
+    const res = engine.checkProdi(jab, "S-1 Hukum Syariah", "S-1", RULES);
+    assert.equal(res.severity, "WARN", `Expected WARN for ${jab} / S-1 Hukum Syariah`);
+    assert.equal(res.kompulir_status, "bkn_8625_ref");
+  }
+  for (const jab of ["Analis Kekayaan Intelektual Ahli Pertama", "Pemeriksa Merek Ahli Pertama"]) {
+    const res = engine.checkProdi(jab, "S-1 Hukum Syariah", "S-1", RULES);
+    assert.equal(res.severity, "TMS", `Expected TMS 3n for ${jab} / S-1 Hukum Syariah`);
+    assert.equal(res.tms_id, "3n");
+  }
+
+  // Expanded S-1 & D-IV same-rumpun WARN Kompulir coverage across all relevant jabatan
+  for (const [jab, prodi, jenj] of [
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Statistika Terapan", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Desain Interior", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Seni Rupa", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Biokimia", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Hubungan Masyarakat", "S-1"],
+    ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Desain Interior", "S-1"],
+    ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Fotografi", "S-1"],
+    ["Penelaah Teknis Kebijakan", "S-1 Hubungan Masyarakat", "S-1"],
+    ["Penelaah Teknis Kebijakan", "S-1 Ekonomi Koperasi", "S-1"],
+    ["Penelaah Teknis Kebijakan", "S-1 Ekonomi Sumber Daya", "S-1"],
+    ["Penelaah Teknis Kebijakan", "S-1 Administrasi Bisnis", "S-1"],
+    ["Penelaah Teknis Kebijakan", "S-1 Kesejahteraan Sosial", "S-1"],
+    ["Penelaah Teknis Kebijakan", "D-IV Akuntansi Perpajakan", "D-IV"],
+    ["Penelaah Teknis Kebijakan", "D-IV Keuangan Publik", "D-IV"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Agronomi", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Sains Hewan", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknologi Pascapanen", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Rekayasa Sumber Daya Air", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Robotika dan Kecerdasan Buatan", "S-1"],
+    ["Pranata Komputer Ahli Pertama", "S-1 Informatika Medis", "S-1"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Kecerdasan Buatan dan Robotik", "D-IV"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Sistem Informasi Bisnis", "D-IV"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Sistem Siber-Fisik", "D-IV"],
+    ["Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV"],
+    ["Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama", "D-IV Teknologi Rekayasa Komputer", "D-IV"],
+    ["Pengolah Data dan Informasi", "D-III Kearsipan", "D-III"],
+    ["Pengolah Data dan Informasi", "D-III Manajemen Aset", "D-III"],
+  ]) {
+    const res = engine.checkProdi(jab, prodi, jenj, RULES);
+    assert.equal(res.severity, "WARN", `Expected WARN for ${jab} / ${prodi}, got ${res.severity}: ${res.title}`);
+    assert.equal(res.kompulir_status, "bkn_8625_ref", `Expected bkn_8625_ref for ${jab} / ${prodi}`);
+  }
+
+  // SK Vokasi wrong-jenjang entries removed from OFFICIAL_RUMPUN_KOMPULIR_SPECS must NOT trigger bkn_8625_ref
+  for (const [jab, prodi, jenj, expectedTms] of [
+    ["Pranata Komputer Ahli Pertama", "D-IV Rekayasa Teknologi Informasi", "D-IV", "3m"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Rekayasa Perangkat Lunak Aplikasi", "D-IV", "3m"],
+    ["Penelaah Teknis Kebijakan", "D-IV Akuntansi", "D-IV", "3p"],
+    ["Penelaah Teknis Kebijakan", "D-IV Administrasi Publik", "D-IV", "3p"],
+    ["Penelaah Teknis Kebijakan", "D-IV Administrasi Keuangan Publik", "D-IV", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Analisis Keuangan", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Akuntansi Bisnis Digital", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Pengujian Perangkat Lunak", "D-III", "3m"],
+    ["Pengolah Data dan Informasi", "D-III Manajemen Basis Data", "D-III", "3m"],
+  ]) {
+    const res = engine.checkProdi(jab, prodi, jenj, RULES);
+    assert.equal(res.severity, "TMS", `Expected TMS for wrong-jenjang Vokasi entry ${jab} / ${prodi}, got ${res.severity}`);
+    assert.equal(res.tms_id, expectedTms, `Expected ${expectedTms} for ${jab} / ${prodi}, got ${res.tms_id}`);
+  }
 });

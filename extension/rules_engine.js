@@ -248,6 +248,12 @@
         if (/\bkonversi\b/i.test(f)) {
           addUnique(expanded4, f.replace(/\bkonversi\b/gi, "Konvensi"));
         }
+        if (/\bgeomatika\b/i.test(f)) {
+          addUnique(expanded4, f.replace(/\bgeomatika\b/gi, "Geometika"));
+        }
+        if (/\bmekanisasi\b/i.test(f)) {
+          addUnique(expanded4, f.replace(/\bmekanisasi\b/gi, "Mekanisme"));
+        }
       }
     }
 
@@ -317,6 +323,11 @@
     ["ilmu lingkungan", "sains lingkungan"],
     ["ilmu kelautan", "sains kelautan"],
     ["ilmu pangan", "sains pangan"],
+    ["ilmu biomedis", "sains biomedis"],
+    ["ilmu pertanian", "sains pertanian"],
+    ["ilmu tanah", "sains tanah"],
+    ["manajemen pajak", "administrasi pajak"],
+    ["informatika medis", "informatika kesehatan"],
     ["ilmu komputer", "informatika", "ilmu informatika"],
     ["ilmu administrasi publik", "administrasi publik", "ilmu administrasi negara", "administrasi negara"],
   ];
@@ -333,7 +344,7 @@
     ["teknik informatika", "informatika", "ilmu informatika", "ilmu komputer"],
   ];
 
-  // Kepdirjendikti No. 96/B/KPT/2025 Lampiran I hal. 22: "Rekayasa (masih bisa menggunakan kata TEKNIK)" (Akademik S-1/S-2)
+  // Kepdirjendikti No. 96/B/KPT/2025 Lampiran I hal. 19 (PDF hal. 22): "Rekayasa (masih bisa menggunakan kata TEKNIK)" (Akademik S-1/S-2)
   function getTeknikRekayasaCounterpart(bareNorm, jenjang = "") {
     const j = String(jenjang || "").trim().toUpperCase();
     if (j && j !== "S-1" && j !== "S-2") return "";
@@ -360,22 +371,34 @@
 
   // Same-rumpun official prodi candidates from SK Dirdik Vokasi No. 27/D/M/2022 & Kepdirjendikti No. 96/B/KPT/2025
   // that are NOT yet decided MS/TMS in KOMPULIR KUALDIK -> WARN PERLU KOMPULIR (Surat BKN 8625/B-KS.04.01/SD/K/2026)
+  // All entries match normalizeProdi() output (lowercase, no punctuation, 'sumber daya' -> 'sumberdaya')
+  // and strictly match the official jenjang column (S for S-1, S.Tr for D-IV, D.Tiga for D-III).
   const OFFICIAL_RUMPUN_KOMPULIR_SPECS = [
     {
       jabRe: /pranata\s+komputer|penata\s+kelola\s+informatika/i,
       jenjang: "D-IV",
       source: "SK Dirdik Vokasi No. 27/D/M/2022",
       prodis: [
+        // Sub-rumpun 8 Komputer (hal. 10-11, S.Tr)
+        "keamanan sistem informasi",
+        "keamanan sistem informasi keimigrasian",
+        "kecerdasan buatan dan robotik",
         "rekayasa keamanan siber",
-        "rekayasa teknologi informasi",
+        "sistem informasi kota cerdas",
+        "teknologi permainan",
+        "teknologi rekayasa komputer grafis",
+        "teknologi rekayasa multimedia",
+        "teknologi rekayasa multimedia grafis",
+        "teknologi rekayasa perangkat lunak",
+        // Sub-rumpun Rekayasa Komputer & Telekomunikasi (hal. 22 & 27, S.Tr)
         "teknologi rekayasa jaringan",
         "teknologi rekayasa informatika industri",
-        "teknologi rekayasa komputer grafis",
-        "teknologi rekayasa multimedia grafis",
-        "sistem informasi kota cerdas",
-        "rekayasa perangkat lunak aplikasi",
-        "keamanan sistem informasi",
-        "teknologi permainan",
+        "teknologi rekayasa komputer",
+        "teknologi rekayasa jaringan telekomunikasi",
+        // Jejaring Keilmuan Multi/Inter/Transdisiplin (hal. 33, S.Tr)
+        "sains data terapan",
+        "sistem informasi bisnis",
+        "sistem siber fisik",
       ],
     },
     {
@@ -383,13 +406,28 @@
       jenjang: "S-1",
       source: "Kepdirjendikti No. 96/B/KPT/2025",
       prodis: [
+        // Sub-rumpun 17 Komputer (hal. 10, S)
         "rekayasa perangkat lunak",
         "rekayasa sistem komputer",
         "sistem dan teknologi informasi",
+        // Sub-rumpun 34 Rekayasa & Jejaring Keilmuan (hal. 21, 27-28, S)
         "sains data",
         "sains data spasial",
         "ilmu komputasi",
         "sains komputasi",
+        "informatika medis",
+        "informatika kesehatan",
+        "teknik robotika dan kecerdasan buatan",
+        "rekayasa robotika dan kecerdasan buatan",
+      ],
+    },
+    {
+      jabRe: /perancang\s+peraturan\s+perundang\s+undangan|analis\s+hukum|penyuluh\s+hukum/i,
+      jenjang: "S-1",
+      source: "Kepdirjendikti No. 96/B/KPT/2025",
+      prodis: [
+        // Sub-rumpun 47 Hukum (hal. 25, No. 527, S)
+        "hukum syariah",
       ],
     },
     {
@@ -397,22 +435,23 @@
       jenjang: "D-III",
       source: "SK Dirdik Vokasi No. 27/D/M/2022",
       prodis: [
+        // Sub-rumpun 8 Komputer, Rekayasa Komputer & Jejaring (hal. 10, 22, 33, D.Tiga)
         "teknologi informasi",
         "teknologi komputer",
         "teknologi komputer grafis",
-        "administrasi jaringan komputer",
-        "pengujian perangkat lunak",
-        "aplikasi perangkat lunak situs",
-        "pengembangan perangkat lunak situs",
         "rekayasa perangkat lunak aplikasi",
         "sistem informasi akuntansi",
-        "manajemen basis data",
-        "teknik jaringan komputer",
-        "operasionalisasi perkantoran digital",
-        "analisis keuangan",
-        "administrasi keuangan publik",
-        "manajemen operasi bisnis digital",
-        "akuntansi bisnis digital",
+        "perancangan permainan",
+        "teknologi permainan",
+        // Sub-rumpun 16 Manajemen, 18 Adm Bisnis, 19 Bisnis, 32 Sains Informasi (hal. 15-16, 30, D.Tiga)
+        "administrasi perkantoran keimigrasian",
+        "manajemen aset",
+        "manajemen industri",
+        "perbankan dan keuangan",
+        "bisnis internasional",
+        "koperasi",
+        "kearsipan",
+        "perpustakaan",
       ],
     },
     {
@@ -420,11 +459,53 @@
       jenjang: "D-IV",
       source: "SK Dirdik Vokasi No. 27/D/M/2022",
       prodis: [
-        "akuntansi",
+        // Sub-rumpun 15 Akuntansi (hal. 15, S.Tr)
         "akuntansi bisnis digital",
+        "akuntansi perpajakan",
+        "akuntansi lembaga keuangan syariah",
+        // Sub-rumpun 3 Sosial, 4 Ekonomi, 16 Manajemen, 35 Urusan Publik (hal. 9, 15, 30, S.Tr)
+        "analisis keuangan",
+        "keuangan publik",
+        "manajemen keuangan sektor publik",
+        "manajemen aset sektor publik",
+        "manajemen sumberdaya manusia sektor publik",
         "administrasi pemerintahan daerah",
-        "administrasi publik",
-        "administrasi keuangan publik",
+        "studi kebijakan publik",
+        "politik indonesia terapan",
+      ],
+    },
+    {
+      jabRe: /penelaah\s+teknis\s+kebijakan/i,
+      jenjang: "S-1",
+      source: "Kepdirjendikti No. 96/B/KPT/2025",
+      prodis: [
+        // Sub-rumpun 32 Ilmu/Sains Komunikasi (hal. 15, S)
+        "hubungan masyarakat",
+        "jurnalistik",
+        "kajian film televisi dan media",
+        "komunikasi pembangunan",
+        "manajemen komunikasi",
+        "periklanan",
+        // Sub-rumpun 7 Ekonomi (hal. 7, S; Ekonomi Syariah & Ekonomi SDL tetap Col F TMS)
+        "ekonomi koperasi",
+        "ekonomi sumberdaya",
+        "ekonomi keuangan dan perbankan",
+        "ekonomi dan keuangan islam",
+        "keuangan islam",
+        // Sub-rumpun 28 Manajemen & 30 Administrasi Bisnis (hal. 14, S; Manajemen Bisnis/Pemasaran/Syariah tetap Col F TMS)
+        "manajemen bisnis internasional",
+        "manajemen pajak",
+        "administrasi pajak",
+        "manajemen retail",
+        "administrasi bisnis",
+        // Sub-rumpun 49 Urusan Publik & 6 Sosial (hal. 5-7, 26, S)
+        "kebijakan pendidikan",
+        "kesejahteraan sosial",
+        "pembangunan sosial",
+        "pembangunan wilayah",
+        "sosiologi",
+        "kriminologi",
+        "studi pertahanan",
       ],
     },
     {
@@ -434,16 +515,80 @@
       prodis: ["linguistik terapan bahasa inggris", "kajian inggris"],
     },
     {
+      jabRe: /analis\s+kekayaan\s+intelektual/i,
+      jenjang: "S-1",
+      source: "Kepdirjendikti No. 96/B/KPT/2025",
+      prodis: [
+        // Sub-rumpun 19 Matematika/Statistika (hal. 11, No. 211, S)
+        "statistika terapan",
+        // Sub-rumpun 26 Desain (hal. 13, S)
+        "desain interaktif",
+        "desain interior",
+        "desain mode",
+        // Sub-rumpun 1 Seni (hal. 1-2, S; Televisi dan Film tetap Col F TMS)
+        "seni rupa",
+        "kriya",
+        "etnomusikologi",
+        "seni intermedia",
+        "seni pertunjukan",
+        "seni karawitan",
+        "fotografi",
+        "konservasi seni",
+        "sejarah seni",
+        // Sub-rumpun 32 Ilmu/Sains Komunikasi (hal. 15, S; Manajemen Komunikasi sudah MS)
+        "hubungan masyarakat",
+        "jurnalistik",
+        "komunikasi pembangunan",
+        "periklanan",
+        // Sub-rumpun 10 Kimia & 13 Biologi (hal. 8-9, S; Biologi Terapan sudah MS)
+        "biokimia",
+        "mikrobiologi",
+        "entomologi",
+        "biosains hewan",
+        // Sub-rumpun 34 Rekayasa rumpun Mesin/Elektro (hal. 19-21, S; Tenaga Listrik/Telekomunikasi/Elektro Industri tetap Col F TMS)
+        "rekayasa manufaktur",
+        "teknik manufaktur",
+        "rekayasa mekatronika",
+        "teknik mekatronika",
+        "rekayasa instrumentasi dan automasi",
+        "teknik instrumentasi dan automasi",
+        "rekayasa sistem energi",
+        "teknik sistem energi",
+        // Sub-rumpun 7 Ekonomi & 28 Manajemen (hal. 7, 14, S)
+        "ekonomi koperasi",
+        "ekonomi sumberdaya",
+        "manajemen bisnis internasional",
+        "manajemen pajak",
+        "administrasi pajak",
+        "manajemen retail",
+      ],
+    },
+    {
+      jabRe: /pemeriksa\s+desain\s+industri/i,
+      jenjang: "S-1",
+      source: "Kepdirjendikti No. 96/B/KPT/2025",
+      prodis: [
+        // Sub-rumpun 26 Desain (hal. 13, S; Desain Grafis sudah MS)
+        "desain interaktif",
+        "desain interior",
+        "desain mode",
+        // Sub-rumpun 1 Seni (hal. 1-2, S; Seni Murni sudah MS)
+        "seni intermedia",
+        "fotografi",
+        "film",
+        "film dan televisi",
+        "konservasi seni",
+        "sejarah seni",
+      ],
+    },
+    {
       jabRe: /pemeriksa\s+paten/i,
       jenjang: "S-1",
       source: "Kepdirjendikti No. 96/B/KPT/2025",
       prodis: [
-        "rekayasa minyak dan gas",
-        "teknik minyak dan gas",
+        // Sub-rumpun 34 Rekayasa (hal. 19-21, S; Teknik Geomatika/Geofisika, Rekayasa Hayati, Teknik Sistem Energi tetap Col F TMS)
         "rekayasa geofisika",
-        "teknik geofisika",
         "rekayasa geomatika",
-        "teknik geomatika",
         "rekayasa geodesi",
         "teknik geodesi",
         "rekayasa fisika",
@@ -458,8 +603,67 @@
         "teknik biosistem",
         "rekayasa infrastruktur dan lingkungan",
         "teknik infrastruktur dan lingkungan",
+        "rekayasa aeronautika",
+        "teknik aeronautika",
+        "rekayasa bioenergi dan kemurgi",
+        "teknik bioenergi dan kemurgi",
+        "rekayasa logistik",
+        "teknik logistik",
+        "rekayasa instrumentasi dan automasi",
+        "teknik instrumentasi dan automasi",
+        "rekayasa transportasi laut",
+        "teknik transportasi laut",
+        "rekayasa keselamatan",
+        "teknik keselamatan",
+        "rekayasa keselamatan kebakaran",
+        "teknik keselamatan kebakaran",
+        "rekayasa kosmetik",
+        "teknik kosmetik",
+        "rekayasa sumberdaya air",
+        "teknik sumberdaya air",
+        "rekayasa perkeretaapian",
+        "teknik perkeretaapian",
+        "teknik robotika dan kecerdasan buatan",
+        "rekayasa robotika dan kecerdasan buatan",
+        // Sub-rumpun 20 Pertanian & 21 Teknologi Pertanian (hal. 11-12, S)
+        "ilmu pertanian",
+        "sains pertanian",
+        "agronomi",
+        "ilmu tanah",
+        "sains tanah",
+        "mikrobiologi pertanian",
+        "pemuliaan tanaman",
+        "penyuluhan pertanian",
+        "proteksi tanaman",
+        "sosial ekonomi pertanian",
+        "pertanian berkelanjutan",
         "ilmu pangan",
         "sains pangan",
+        "teknologi pascapanen",
+        // Sub-rumpun 22 Peternakan (hal. 12, S)
+        "sains hewan",
+        "nutrisi ternak",
+        "nutrisi dan teknologi pakan ternak",
+        "sosial ekonomi peternakan",
+        "teknologi hasil peternakan",
+        // Sub-rumpun 23 Perikanan (hal. 12-13, S; Akuakultur/MSP/THP tetap Col F TMS)
+        "sumberdaya akuatik",
+        "teknologi penangkapan ikan",
+        "sosial ekonomi perikanan",
+        // Sub-rumpun 11 Kebumian & 13 Biologi (hal. 9, S; Ilmu Kelautan & Teknik Geofisika tetap Col F TMS)
+        "geologi",
+        "oseanografi",
+        "biologi terapan",
+        "mikrobiologi",
+        "entomologi",
+        "biosains hewan",
+        // Sub-rumpun 36 Kehutanan & Jejaring Keilmuan (hal. 22, 26, 28, S)
+        "rekayasa kehutanan",
+        "teknik kehutanan",
+        "teknologi hasil hutan",
+        "biokewirausahaan",
+        "rekayasa tata kelola air terpadu",
+        "teknik tata kelola air terpadu",
       ],
     },
   ];
@@ -687,8 +891,8 @@
     }
 
     // 3. Match in KOMPULIR KUALDIK ("Kualifikasi Pendidikan yang Akan Dibahas")
-    //    Checked BEFORE bare-name jenjang mismatch (3p) so explicit Col E entries like
-    //    Pemeriksa Paten 'D-IV Teknik Tekstil' stay WARN PERLU KOMPULIR instead of premature TMS 3p.
+    //    Checked BEFORE bare-name jenjang mismatch (3p) so explicit Col E entries
+    //    stay WARN PERLU KOMPULIR instead of premature TMS 3p.
     const GENERIC_PRODI_TOKENS = new Set(["ilmu", "teknik", "pendidikan", "studi"]);
     const dibahasPool = [
       ...(Array.isArray(jab.prodi_dibahas) ? jab.prodi_dibahas : []),
@@ -749,6 +953,30 @@
       }
     }
 
+    const usePermenpan19Fallback = isPermenpan19HukumTms(jab.jabatan, prodiInput);
+
+    // 3c. Official SK Dirdik Vokasi No. 27/D/M/2022 & Kepdirjendikti No. 96/B/KPT/2025 same-rumpun Kompulir guard:
+    //     Checked BEFORE bare-name jenjang mismatch (3p) when this jabatan accepts effJenjang (e.g. mixed S-1/D-IV
+    //     Pranata Komputer 'S-1 Rekayasa Perangkat Lunak').
+    if (!usePermenpan19Fallback && normBare && effJenjang && !/\([^)]+\)/.test(String(prodiInput || ""))) {
+      const jabAcceptsJenjang = jab.prodi_ms.some((p) => {
+        const pj = extractReqJenjang(p);
+        return !pj || pj === effJenjang;
+      });
+      if (jabAcceptsJenjang) {
+        const rumpunSpec = findOfficialRumpunKompulirMatch(jab.jabatan, normBare, effJenjang);
+        if (rumpunSpec) {
+          return {
+            severity: "WARN",
+            title: `PERLU KOMPULIR — Nomenklatur Resmi ${rumpunSpec.source} ("${prodiInput}")`,
+            detail: `Prodi ini tercantum dalam ${rumpunSpec.source} pada rumpun sejenis untuk ${jab.jabatan}. Cek kesetaraan keilmuan sesuai Surat Dinas BKN No. 8625/B-KS.04.01/SD/K/2026 & sheet Kompulir Kualdik sebelum menetapkan MS/TMS.`,
+            tms_id: "3m",
+            kompulir_status: "bkn_8625_ref",
+          };
+        }
+      }
+    }
+
     // 4. Bare-name match in prodi_ms with wrong jenjang (e.g. D-IV Hukum on S-1-only Analis Hukum -> TMS 3p)
     const msHit = jab.prodi_ms.find((p) => {
       const npBare = stripJenjangPrefix(normalizeProdi(p));
@@ -771,29 +999,6 @@
         detail: `Sesuai Pengumuman SEK.2-KP.02.01-326 / Kompulir Kualdik (MS) untuk jabatan ${jab.jabatan}.`,
         tms_id: "",
       };
-    }
-
-    const usePermenpan19Fallback = isPermenpan19HukumTms(jab.jabatan, prodiInput);
-
-    // 4b. Official SK Dirdik Vokasi No. 27/D/M/2022 & Kepdirjendikti No. 96/B/KPT/2025 same-rumpun Kompulir guard:
-    //     Prevents premature TMS 3m on official nomenclature variants whose jenjang is accepted by this jabatan.
-    if (!usePermenpan19Fallback && normBare && effJenjang && !/\([^)]+\)/.test(String(prodiInput || ""))) {
-      const jabAcceptsJenjang = jab.prodi_ms.some((p) => {
-        const pj = extractReqJenjang(p);
-        return !pj || pj === effJenjang;
-      });
-      if (jabAcceptsJenjang) {
-        const rumpunSpec = findOfficialRumpunKompulirMatch(jab.jabatan, normBare, effJenjang);
-        if (rumpunSpec) {
-          return {
-            severity: "WARN",
-            title: `PERLU KOMPULIR — Nomenklatur Resmi ${rumpunSpec.source} ("${prodiInput}")`,
-            detail: `Prodi ini tercantum dalam ${rumpunSpec.source} pada rumpun sejenis untuk ${jab.jabatan}. Cek kesetaraan keilmuan sesuai Surat Dinas BKN No. 8625/B-KS.04.01/SD/K/2026 & sheet Kompulir Kualdik sebelum menetapkan MS/TMS.`,
-            tms_id: "3m",
-            kompulir_status: "bkn_8625_ref",
-          };
-        }
-      }
     }
 
     return {

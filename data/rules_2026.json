@@ -186,7 +186,9 @@
           "S-1 Hukum Administrasi Negara"
         ]
       },
-      "prodi_dibahas": [],
+      "prodi_dibahas": [
+        "S-1 Hukum Agama Hindu"
+      ],
       "prodi_tms": [
         "S-1 Ilmu Falak",
         "S-1 Perbandingan Mahzab",
@@ -221,7 +223,9 @@
           "S-1 Hukum Administrasi Negara"
         ]
       },
-      "prodi_dibahas": [],
+      "prodi_dibahas": [
+        "S-1 Hukum Agama Hindu"
+      ],
       "prodi_tms": [
         "S-1 Ilmu Falak",
         "S-1 Perbandingan Mahzab",
@@ -288,13 +292,16 @@
         "S-1 Desain Produk",
         "S-1 Desain Komunikasi Visual",
         "S-1 Ilmu Komunikasi",
+        "S-1 Manajemen Komunikasi",
         "S-1 Komunikasi",
         "S-1 Biologi",
+        "S-1 Biologi Terapan",
         "S-1 Musik",
         "S-1 Penciptaan Musik",
         "S-1 Seni Musik",
         "S-1 Sains Komunikasi",
         "S-1 Seni Murni",
+        "S-1 Seni Rupa Murni",
         "S-1 Farmasi",
         "S-1 Ilmu Komputer",
         "S-1 Teknik Komputer",
@@ -332,11 +339,18 @@
           "S-1 Desain Produk"
         ],
         "S-1 Ilmu Komunikasi": [
+          "S-1 Manajemen Komunikasi",
           "S-1 Komunikasi"
+        ],
+        "S-1 Biologi": [
+          "S-1 Biologi Terapan"
         ],
         "S-1 Musik": [
           "S-1 Penciptaan Musik",
           "S-1 Seni Musik"
+        ],
+        "S-1 Seni Murni": [
+          "S-1 Seni Rupa Murni"
         ],
         "S-1 Ilmu Komputer": [
           "S-1 Teknik Komputer",
@@ -353,14 +367,7 @@
           "S-1 Sastra dan Bahasa Inggris"
         ]
       },
-      "prodi_dibahas": [
-        "S-1 TEKNIK ELEKTRO INDUSTRI",
-        "S-1 Teknik Kimia",
-        "S-1 Televisi dan Film",
-        "S-1 Komunikasi dan Pengembangan Masyarakat",
-        "S-1 biologi terapan",
-        "S-1 Seni Rupa Murni"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
         "S-1 Hukum Pidana Islam (Jinayah)",
@@ -377,14 +384,18 @@
         "S-1 Manajemen Pemasaran",
         "S-1 Teknik Tenaga Listrik",
         "S-1 Teknik Telekomunikasi",
+        "S-1 Teknik Elektro Industri",
         "S-1 Pendidikan Teknik Elektro",
         "S-1 Fisika",
+        "S-1 Teknik Kimia",
         "S-1 Ekonomi Syariah (S.E.)",
         "S-1 Ekonomi Sumber Daya & Lingkungan (S.E.)",
         "S-1 Ekonomi Keuangan dan Perbankan",
         "S-1 Teknik/Teknologi Industri Pertanian",
         "S-1 Agroteknologi",
+        "S-1 Televisi dan Film",
         "S-1 Komunikasi & Penyiaran Islam (KPI)",
+        "S-1 Komunikasi dan Pengembangan Masyarakat",
         "S-1 Farmasi Klinis dan Komunitas",
         "S-1 Farmasi Klinis",
         "S-1 Pendidikan Bahasa Inggris (S.Pd.)",
@@ -415,7 +426,9 @@
       "jabatan": "Pemeriksa Paten Ahli Pertama",
       "prodi_ms": [
         "S-1 Teknik Mesin",
+        "S-1 Teknik Mesin dan Biosistem",
         "S-1 Teknik Industri",
+        "S-1 Manajemen Rekayasa",
         "S-1 Teknik Sipil",
         "S-1 teknik Sipil dan Lingkungan",
         "S-1 Teknik Biomedis",
@@ -428,11 +441,14 @@
         "S-1 Teknobiologi",
         "S-1 Teknik Dirgantara",
         "S-1 Teknik Penerbangan",
+        "S-1 Teknik Pesawat Udara",
         "S-1 Farmasi",
         "S-1 Teknik Perminyakan",
+        "S-1 Rekayasa Minyak dan Gas",
         "S-1 Bioinformatika",
         "S-1 Peternakan",
         "S-1 Ilmu dan Industri Peternakan",
+        "S-1 Nutrisi dan Teknologi Pakan",
         "S-1 Teknologi Produksi Ternak",
         "S-1 Teknologi Hasil Ternak",
         "S-1 Teknologi Pertanian",
@@ -456,6 +472,7 @@
         "S-1 Biomedis",
         "S-1 Ilmu Biomedis",
         "S-1 Teknik Nuklir",
+        "S-1 Teknokimia Nuklir",
         "S-1 Teknik Lingkungan",
         "S-1 Teknik Energi Terbarukan",
         "S-1 Teknik Bioproses",
@@ -463,13 +480,23 @@
         "S-1 Teknik Kelautan",
         "S-1 Ilmu dan Teknologi Kelautan",
         "S-1 Perikanan",
+        "S-1 Perikanan Tangkap",
+        "S-1 Perikanan Budidaya",
+        "S-1 Agribisnis Perikanan",
         "S-1 Ilmu Perikanan",
         "S-1 Teknik Perkapalan",
+        "S-1 Teknik Konstruksi Perkapalan",
         "S-1 Teknik Pertanian",
         "S-1 Rekayasa Pertanian",
         "S-1 Biokimia"
       ],
       "prodi_ms_equivalents": {
+        "S-1 Teknik Mesin": [
+          "S-1 Teknik Mesin dan Biosistem"
+        ],
+        "S-1 Teknik Industri": [
+          "S-1 Manajemen Rekayasa"
+        ],
         "S-1 Teknik Sipil": [
           "S-1 teknik Sipil dan Lingkungan"
         ],
@@ -483,10 +510,15 @@
           "S-1 Teknobiologi"
         ],
         "S-1 Teknik Dirgantara": [
-          "S-1 Teknik Penerbangan"
+          "S-1 Teknik Penerbangan",
+          "S-1 Teknik Pesawat Udara"
+        ],
+        "S-1 Teknik Perminyakan": [
+          "S-1 Rekayasa Minyak dan Gas"
         ],
         "S-1 Peternakan": [
           "S-1 Ilmu dan Industri Peternakan",
+          "S-1 Nutrisi dan Teknologi Pakan",
           "S-1 Teknologi Produksi Ternak",
           "S-1 Teknologi Hasil Ternak"
         ],
@@ -510,6 +542,9 @@
           "S-1 Biomedis",
           "S-1 Ilmu Biomedis"
         ],
+        "S-1 Teknik Nuklir": [
+          "S-1 Teknokimia Nuklir"
+        ],
         "S-1 Teknik Bioproses": [
           "S-1 Teknologi Bioproses"
         ],
@@ -517,7 +552,13 @@
           "S-1 Ilmu dan Teknologi Kelautan"
         ],
         "S-1 Perikanan": [
+          "S-1 Perikanan Tangkap",
+          "S-1 Perikanan Budidaya",
+          "S-1 Agribisnis Perikanan",
           "S-1 Ilmu Perikanan"
+        ],
+        "S-1 Teknik Perkapalan": [
+          "S-1 Teknik Konstruksi Perkapalan"
         ],
         "S-1 Teknik Pertanian": [
           "S-1 Teknik/Teknologi Industri Pertanian",
@@ -525,39 +566,28 @@
           "S-1 Rekayasa Pertanian"
         ]
       },
-      "prodi_dibahas": [
-        "S-1 Teknik Mesin dan Biosistem",
-        "S-1 Manajemen Rekayasa",
-        "S-1 Rekayasa Nanoteknologi",
-        "S-1 Teknik Pesawat Udara",
-        "S-1 Rekayasa Minyak dan Gas",
-        "S-1 Nutrisi dan Teknologi Pakan",
-        "D-IV Teknik Tekstil",
-        "D-IV Rekayasa Tekstil",
-        "S-1 Teknik Geometika",
-        "S-1 Teknik Geofisika",
-        "S-1 Teknokimia Nuklir",
-        "S-1 Ilmu Kelautan",
-        "S-1 Perikanan Tangkap",
-        "S-1 Perikanan Budidaya",
-        "S-1 Agribisnis Perikanan",
-        "S-1 Teknik Konstruksi Perkapalan",
-        "S-1 Mekanisme Pertanian"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "S-1 Pendidikan Vokasional Teknik Mesin",
+        "S-1 Rekayasa Nanoteknologi",
         "S-1 Sains dan Teknologi Farmasi",
         "S-1 Farmasi Klinis dan Komunitas",
         "S-1 Farmasi Klinis",
+        "D-IV Teknik Tekstil",
+        "D-IV Rekayasa Tekstil",
+        "S-1 Teknik Geomatika",
+        "S-1 Teknik Geofisika",
         "S-1 Elektro Mekanika",
         "S-1 Teknik Sistem Energi",
         "S-1 Rekayasa Hayati",
         "S-1 Budidaya Perairan",
+        "S-1 Ilmu Kelautan",
         "S-1 Teknologi Hasil Perairan/Perikanan",
         "S-1 Manajemen Sumber Daya Perairan",
         "S-1 Akuakultur",
         "S-1 Pemanfaatan Sumberdaya Perikanan",
-        "S-1 Pendidikan Kelautan dan Perikanan (S.Pd)"
+        "S-1 Pendidikan Kelautan dan Perikanan (S.Pd)",
+        "S-1 Mekanisasi Pertanian"
       ],
       "prodi_bpk_ref": []
     },
@@ -565,26 +595,31 @@
       "jabatan": "Pemeriksa Desain Industri Ahli Pertama",
       "prodi_ms": [
         "S-1 Desain Komunikasi Visual",
+        "S-1 Desain Grafis",
         "S-1 Seni Rupa",
         "S-1 Kriya",
         "S-1 Desain Produk",
         "S-1 Desain Produk Industri",
         "S-1 Seni Kriya",
         "S-1 Kriya Seni",
-        "S-1 Seni Rupa Murni"
+        "S-1 Seni Rupa Murni",
+        "S-1 Seni Murni"
       ],
       "prodi_ms_equivalents": {
+        "S-1 Desain Komunikasi Visual": [
+          "S-1 Desain Grafis"
+        ],
         "S-1 Desain Produk": [
           "S-1 Desain Produk Industri"
         ],
         "S-1 Seni Kriya": [
           "S-1 Kriya Seni"
+        ],
+        "S-1 Seni Rupa Murni": [
+          "S-1 Seni Murni"
         ]
       },
-      "prodi_dibahas": [
-        "S-1 Desain Grafis",
-        "S-1 Seni Murni"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "S-1 Komunikasi & Penyiaran Islam (KPI)",
         "S-1 Pendidikan Seni Rupa"
@@ -616,7 +651,10 @@
       "prodi_ms": [
         "D-IV Sistem Informasi",
         "D-IV Ilmu Komputer",
+        "D-IV Teknologi Rekayasa Multimedia",
         "D-IV Teknologi Informasi",
+        "D-IV Teknologi Rekayasa Perangkat Lunak",
+        "D-IV Teknik Informatika Multimedia",
         "D-IV Teknik Komputer",
         "D-IV Teknologi Rekayasa Komputer",
         "D-IV Rekayasa Perangkat Lunak",
@@ -636,9 +674,17 @@
         "S-1 Informatika",
         "S-1 Teknik Komputer",
         "S-1 Ilmu Informatika",
-        "S-1 Sistem Informasi"
+        "S-1 Sistem Informasi",
+        "S-1 Sistem dan Teknologi Informasi"
       ],
       "prodi_ms_equivalents": {
+        "D-IV Ilmu Komputer": [
+          "D-IV Teknologi Rekayasa Multimedia"
+        ],
+        "D-IV Teknologi Informasi": [
+          "D-IV Teknologi Rekayasa Perangkat Lunak",
+          "D-IV Teknik Informatika Multimedia"
+        ],
         "D-IV Teknik Komputer": [
           "D-IV Teknologi Rekayasa Komputer",
           "D-IV Rekayasa Perangkat Lunak"
@@ -658,18 +704,16 @@
         ],
         "S-1 Ilmu Komputer": [
           "S-1 Sistem Komputer"
+        ],
+        "S-1 Sistem Informasi": [
+          "S-1 Sistem dan Teknologi Informasi"
         ]
       },
-      "prodi_dibahas": [
-        "D-IV Teknologi Rekayasa Multimedia",
-        "D-IV TEKNOLOGI REKAYASA PERANGKAT LUNAK",
-        "D-IV Teknik Informatika Multimedia",
-        "S-1 Sistem dan Teknologi Informasi",
-        "S-1 Sistem Telekomunikasi"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "D-IV Sistem Informasi Industri Otomotif",
-        "S-1 Sistem Informasi Kelautan"
+        "S-1 Sistem Informasi Kelautan",
+        "S-1 Sistem Telekomunikasi"
       ],
       "prodi_bpk_ref": []
     },
@@ -677,6 +721,7 @@
       "jabatan": "Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama",
       "prodi_ms": [
         "D-IV Sistem Informasi",
+        "D-IV Sistem Informasi Industri Otomotif",
         "D-IV Ilmu Informatika",
         "D-IV Ilmu Komputer",
         "D-IV Teknologi Informasi",
@@ -696,6 +741,9 @@
         "S-1 Sistem Informasi"
       ],
       "prodi_ms_equivalents": {
+        "D-IV Sistem Informasi": [
+          "D-IV Sistem Informasi Industri Otomotif"
+        ],
         "D-IV Teknik Informatika": [
           "D-IV Teknologi Informatika Multimedia Digital",
           "D-IV Teknik Multimedia dan Jaringan",
@@ -711,9 +759,7 @@
           "S-1 Informatika"
         ]
       },
-      "prodi_dibahas": [
-        "D-IV Sistem Informasi Industri Otomotif"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [],
       "prodi_bpk_ref": []
     },
@@ -724,6 +770,7 @@
         "D-IV Akuntansi Keuangan",
         "S-1 Hukum",
         "S-1 Manajemen",
+        "S-1 Manajemen dan Kebijakan Publik",
         "S-1 Ekonomi Manajemen",
         "S-1 Ekonomi",
         "S-1 Ilmu Ekonomi dan Studi Pembangunan",
@@ -736,6 +783,7 @@
         "S-1 Ilmu Hubungan internasional",
         "S-1 Ilmu Komunikasi",
         "S-1 Komunikasi",
+        "S-1 Ilmu Komunikasi Islam",
         "S-1 Akuntansi",
         "S-1 Administrasi Publik",
         "S-1 Administrasi Negara",
@@ -747,6 +795,7 @@
           "D-IV Akuntansi Keuangan"
         ],
         "S-1 Manajemen": [
+          "S-1 Manajemen dan Kebijakan Publik",
           "S-1 Ekonomi Manajemen"
         ],
         "S-1 Ekonomi": [
@@ -761,7 +810,8 @@
           "S-1 Ilmu Hubungan internasional"
         ],
         "S-1 Ilmu Komunikasi": [
-          "S-1 Komunikasi"
+          "S-1 Komunikasi",
+          "S-1 Ilmu Komunikasi Islam"
         ],
         "S-1 Administrasi Publik": [
           "S-1 Administrasi Negara",
@@ -769,10 +819,7 @@
           "S-1 Ilmu Administrasi Publik"
         ]
       },
-      "prodi_dibahas": [
-        "S-1 Manajemen dan Kebijakan Publik",
-        "Ilmu Komunikasi Islam"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "S-1 Manajemen Bisnis Syariah",
         "S-1 Manajemen Bisnis",
@@ -812,6 +859,7 @@
         "D-III Manajemen Informasi",
         "D-III Keuangan",
         "D-III Keuangan & Perbankan",
+        "D-III Keuangan Publik",
         "D-III Administrasi Kesekretariatan",
         "D-III Kesekretariatan",
         "D-III Manajemen Teknik Informatika",
@@ -843,7 +891,8 @@
           "D-III Manajemen"
         ],
         "D-III Keuangan": [
-          "D-III Keuangan & Perbankan"
+          "D-III Keuangan & Perbankan",
+          "D-III Keuangan Publik"
         ],
         "D-III Administrasi Kesekretariatan": [
           "D-III Kesekretariatan"
@@ -855,9 +904,7 @@
           "D-III Teknik Komputer"
         ]
       },
-      "prodi_dibahas": [
-        "D-III Keuangan Publik"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "D-III Manajemen Record dan Arsip",
         "D-III Administrasi Peradilan",

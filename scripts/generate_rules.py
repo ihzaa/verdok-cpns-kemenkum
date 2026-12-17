@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generate rules_2026.json from official Kemenkum CPNS 2026 Excel template.
-Source: Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2.xlsx (14 Dec 2026)
+Source: Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2 (1).xlsx (18 Dec 2026)
 """
 
 import json
@@ -118,12 +118,33 @@ def clean_prodi_label(text: str) -> str:
     while s.endswith("))") and s.count(")") > s.count("("):
         s = s[:-1]
     s = re.sub(r"^S([12])\s+", r"S-\1 ", s)
-    # Fix known source typos in KOMPULIR KUALDIK sheet (8-9 Dec 2026)
+    # Fix known source typos in KOMPULIR KUALDIK sheet (8-18 Dec 2026)
     s = re.sub(r"\bPubik\b", "Publik", s)
     s = re.sub(r"\bTestil\b", "Tekstil", s)
+    s = re.sub(r"\bGeometika\b", "Geomatika", s)
+    s = re.sub(r"\bMekanisme\s+Pertanian\b", "Mekanisasi Pertanian", s)
     if s.lower() in ("s-1 nologi", "s-1 teknologi"):
         s = "S-1 Agroteknologi"
     return s
+
+
+def extract_jenjang_prefix(text: str) -> str:
+    """Extract leading jenjang prefix (S-1, S-2, D-III, D-IV, SLTA) if present."""
+    m = re.match(r"^(S-[12]|D-III|D-IV|SLTA)\b", text.strip(), re.IGNORECASE)
+    if not m:
+        return ""
+    j = m.group(1).upper()
+    return j
+
+
+def inherit_jenjang_if_missing(item: str, base_items: list[str]) -> str:
+    """Prepend unambiguous jenjang from Col C when Col D omits it (e.g. 'Ilmu Komunikasi Islam' under 'S-1 Ilmu Komunikasi')."""
+    if extract_jenjang_prefix(item):
+        return item
+    prefixes = {extract_jenjang_prefix(b) for b in base_items if extract_jenjang_prefix(b)}
+    if len(prefixes) == 1:
+        return f"{next(iter(prefixes))} {item}"
+    return item
 
 
 def is_kualdik_policy_note(text: str) -> bool:
@@ -216,7 +237,11 @@ def parse_kualdik(rows: list[dict[str, str]]) -> dict[str, dict]:
             for p in current_col_c:
                 add_dedup_prodi(entry["prodi_ms"], seen["prodi_ms"], p)
         if "D" in r:
-            d_items = [p for p in split_multi_prodi(r["D"]) if not is_kualdik_policy_note(p)]
+            d_items = [
+                inherit_jenjang_if_missing(p, current_col_c)
+                for p in split_multi_prodi(r["D"])
+                if not is_kualdik_policy_note(p)
+            ]
             for p in d_items:
                 add_dedup_prodi(entry["prodi_ms"], seen["prodi_ms"], p)
                 for base_c in current_col_c:

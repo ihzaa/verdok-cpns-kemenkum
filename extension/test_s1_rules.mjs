@@ -124,8 +124,12 @@ test("findJabatanRule and checkProdi match SSCASN short SPBE name and case-insen
   assert.equal(decidedTms2.tms_id, "3m");
   assert.equal(decidedTms2.kompulir_status, "tms");
 
-  // Pranata Komputer + D-IV Teknologi Rekayasa Perangkat Lunak (Col E DIBAHAS as of 9 Dec 2026) stays WARN PERLU KOMPULIR
-  const kompulirRes = engine.checkProdi("Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV", RULES);
+  // Pranata Komputer + D-IV Teknologi Rekayasa Perangkat Lunak (decided MS as of 18 Dec 2026)
+  const trplMs = engine.checkProdi("Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV", RULES);
+  assert.equal(trplMs.severity, "MS");
+
+  // Analis Hukum + S-1 Hukum Agama Hindu (Col E DIBAHAS as of 18 Dec 2026) stays WARN PERLU KOMPULIR
+  const kompulirRes = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1", RULES);
   assert.equal(kompulirRes.severity, "WARN");
   assert.equal(kompulirRes.kompulir_status, "dibahas");
   assert.match(kompulirRes.title, /KOMPULIR/i);
@@ -626,17 +630,30 @@ test("KOMPULIR KUALDIK update (9 Dec 2026): decided MS (Col D), decided TMS (Col
     assert.equal(r.kompulir_status, "tms", `Expected explicit Col F kompulir_status='tms' for ${jab} / ${prodi}`);
   }
 
-  // 3. Remaining Col E (DIBAHAS) entries as of 9 Dec 2026
+  // 3. Remaining Col E (DIBAHAS) entries as of 18 Dec 2026 (D-IV Tekstil moved to TMS, D-IV TRPL moved to MS)
   const mustBeDibahas = [
-    ["Pemeriksa Paten Ahli Pertama", "D-IV Teknik Tekstil", "D-IV"],
-    ["Pemeriksa Paten Ahli Pertama", "D-IV Rekayasa Tekstil", "D-IV"],
-    ["Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
   ];
   for (const [jab, prodi, jenj] of mustBeDibahas) {
     const r = engine.checkProdi(jab, prodi, jenj, RULES);
     assert.equal(r.severity, "WARN", `Expected WARN for ${jab} / ${prodi}`);
     assert.equal(r.kompulir_status, "dibahas");
   }
+  for (const [jab, prodi, jenj] of [
+    ["Pemeriksa Paten Ahli Pertama", "D-IV Teknik Tekstil", "D-IV"],
+    ["Pemeriksa Paten Ahli Pertama", "D-IV Rekayasa Tekstil", "D-IV"],
+  ]) {
+    const r = engine.checkProdi(jab, prodi, jenj, RULES);
+    assert.equal(r.severity, "TMS", `Expected TMS for ${jab} / ${prodi}`);
+    assert.equal(r.tms_id, "3m");
+    assert.equal(r.kompulir_status, "tms");
+  }
+  assert.equal(
+    engine.checkProdi("Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV", RULES).severity,
+    "MS"
+  );
 
   // 3b. Official 9 Dec 2026 TMS 4d (Akreditasi Prodi mismatch) & 4e (Akreditasi blur/corrupt) sync
   const tpl4d = RULES.tms_templates.find((t) => t.id === "4d");
@@ -1029,7 +1046,9 @@ test("evaluateS1BiodataStrictMsPrecheck validates 0ms SSCASN strict MS readiness
   );
 
   // Rejects Kompulir WARN prodi & Prodi TMS
-  const kompulirProdi = engine.checkProdi("Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV", RULES);
+  const kompulirProdi = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1", RULES);
+  assert.equal(kompulirProdi.severity, "WARN");
+  assert.equal(kompulirProdi.kompulir_status, "dibahas");
   assert.equal(
     engine.evaluateS1BiodataStrictMsPrecheck({
       usiaChecks: msUsia,
@@ -1037,8 +1056,8 @@ test("evaluateS1BiodataStrictMsPrecheck validates 0ms SSCASN strict MS readiness
       ipkCheck: msIpk,
       tglKtp: "1999-10-19",
       tglIjazah: "1999-10-19",
-      jabatan: "Pranata Komputer Ahli Pertama",
-      prodi: "D-IV Teknologi Rekayasa Perangkat Lunak",
+      jabatan: "Analis Hukum Ahli Pertama",
+      prodi: "S-1 Hukum Agama Hindu",
       ipk: "3.52",
     }).ok,
     false
@@ -1634,9 +1653,11 @@ test("14 Dec 2026 XLSX & PermenPANRB 19/2026 sync: shifted TMS IDs (2o, 3g-3w, 8
   assert.equal(rWidyTms.severity, "TMS");
   assert.equal(rWidyTms.kompulir_status, "tms");
 
+  // Decided TMS in 18 Dec 2026 KOMPULIR KUALDIK (previously Col E dibahas)
   const rKiTk = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknik Kimia", "S-1", RULES);
-  assert.equal(rKiTk.severity, "WARN");
-  assert.equal(rKiTk.kompulir_status, "dibahas");
+  assert.equal(rKiTk.severity, "TMS");
+  assert.equal(rKiTk.tms_id, "3m");
+  assert.equal(rKiTk.kompulir_status, "tms");
 
   // Decided TMS in Row 94 stays TMS even when repeated in Row 93 Col E
   const rKiFarm = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Farmasi Klinis", "S-1", RULES);
@@ -1657,9 +1678,17 @@ test("14 Dec 2026 XLSX & PermenPANRB 19/2026 sync: shifted TMS IDs (2o, 3g-3w, 8
     true
   );
 
+  // 18 Dec 2026 decisions on formerly Col E dibahas entries
   for (const [jab, prodi, jenj] of [
     ["Pemeriksa Paten Ahli Pertama", "S-1 Rekayasa Nanoteknologi", "S-1"],
     ["Pemeriksa Paten Ahli Pertama", "S-1 Ilmu Kelautan", "S-1"],
+  ]) {
+    const r = engine.checkProdi(jab, prodi, jenj, RULES);
+    assert.equal(r.severity, "TMS", `${jab} / ${prodi}`);
+    assert.equal(r.tms_id, "3m", `${jab} / ${prodi}`);
+    assert.equal(r.kompulir_status, "tms", `${jab} / ${prodi}`);
+  }
+  for (const [jab, prodi, jenj] of [
     ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Pesawat Udara", "S-1"],
     ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Desain Grafis", "S-1"],
     ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Seni Murni", "S-1"],
@@ -1668,8 +1697,7 @@ test("14 Dec 2026 XLSX & PermenPANRB 19/2026 sync: shifted TMS IDs (2o, 3g-3w, 8
     ["Pranata Komputer Ahli Pertama", "S-1 Sistem dan Teknologi Informasi", "S-1"],
   ]) {
     const r = engine.checkProdi(jab, prodi, jenj, RULES);
-    assert.equal(r.severity, "WARN", `${jab} / ${prodi}`);
-    assert.equal(r.kompulir_status, "dibahas", `${jab} / ${prodi}`);
+    assert.equal(r.severity, "MS", `${jab} / ${prodi}`);
   }
 
   // 3. Auto-TMS dropdown maps shifted codes accurately (2o, 3g, 3n, 3o SKHUN, 3p Jenjang, 3s Usia S-1, 3v Rapor, 3w Non-Indo)
@@ -1695,4 +1723,74 @@ test("14 Dec 2026 XLSX & PermenPANRB 19/2026 sync: shifted TMS IDs (2o, 3g-3w, 8
   });
   assert.equal(rUsiaS1.select, true);
   assert.equal(rUsiaS1.tmsId, "3s");
+});
+
+test("18 Dec 2026 KOMPULIR KUALDIK sync: newly decided MS, TMS, typo variants, S-1 prefix guard & remaining dibahas", () => {
+  // 1. Newly decided MS across 7 jabatan
+  const newMsCases = [
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Komunikasi", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Biologi Terapan", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Seni Rupa Murni", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Mesin dan Biosistem", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Manajemen Rekayasa", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Pesawat Udara", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Rekayasa Minyak dan Gas", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Minyak dan Gas", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Nutrisi dan Teknologi Pakan", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknokimia Nuklir", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Perikanan Tangkap", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Perikanan Budidaya", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Agribisnis Perikanan", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Konstruksi Perkapalan", "S-1"],
+    ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Desain Grafis", "S-1"],
+    ["Pemeriksa Desain Industri Ahli Pertama", "S-1 Seni Murni", "S-1"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Multimedia", "D-IV"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Teknik Informatika Multimedia", "D-IV"],
+    ["Pranata Komputer Ahli Pertama", "S-1 Sistem dan Teknologi Informasi", "S-1"],
+    ["Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama", "D-IV Sistem Informasi Industri Otomotif", "D-IV"],
+    ["Penelaah Teknis Kebijakan", "S-1 Manajemen dan Kebijakan Publik", "S-1"],
+    ["Penelaah Teknis Kebijakan", "S-1 Ilmu Komunikasi Islam", "S-1"],
+    ["Pengolah Data dan Informasi", "D-III Keuangan Publik", "D-III"],
+  ];
+  for (const [jab, prodi, jenj] of newMsCases) {
+    const r = engine.checkProdi(jab, prodi, jenj, RULES);
+    assert.equal(r.severity, "MS", `Expected MS for ${jab} / ${prodi}, got ${r.severity}: ${r.title}`);
+  }
+
+  // Inherited S-1 prefix on 'S-1 Ilmu Komunikasi Islam' blocks wrong jenjang (D-III -> TMS 3p)
+  const wrongJenjIki = engine.checkProdi("Penelaah Teknis Kebijakan", "D-III Ilmu Komunikasi Islam", "D-III", RULES);
+  assert.equal(wrongJenjIki.severity, "TMS");
+  assert.equal(wrongJenjIki.tms_id, "3p");
+
+  // 2. Newly decided TMS (including normalized typo variants Geometika/Geomatika & Mekanisme/Mekanisasi)
+  const newTmsCases = [
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknik Elektro Industri", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknik Kimia", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Televisi dan Film", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Komunikasi dan Pengembangan Masyarakat", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Rekayasa Nanoteknologi", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "D-IV Teknik Tekstil", "D-IV"],
+    ["Pemeriksa Paten Ahli Pertama", "D-IV Rekayasa Tekstil", "D-IV"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Geomatika", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Geometika", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Geofisika", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Ilmu Kelautan", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Mekanisasi Pertanian", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Mekanisme Pertanian", "S-1"],
+    ["Pranata Komputer Ahli Pertama", "S-1 Sistem Telekomunikasi", "S-1"],
+  ];
+  for (const [jab, prodi, jenj] of newTmsCases) {
+    const r = engine.checkProdi(jab, prodi, jenj, RULES);
+    assert.equal(r.severity, "TMS", `Expected TMS for ${jab} / ${prodi}, got ${r.severity}: ${r.title}`);
+    assert.equal(r.tms_id, "3m", `Expected 3m for ${jab} / ${prodi}`);
+    assert.equal(r.kompulir_status, "tms", `Expected kompulir_status='tms' for ${jab} / ${prodi}`);
+  }
+
+  // 3. Only S-1 Hukum Agama Hindu remains in prodi_dibahas (on 3 Hukum jabatan)
+  const jabsWithDibahas = RULES.jabatan.filter((j) => Array.isArray(j.prodi_dibahas) && j.prodi_dibahas.length > 0);
+  assert.equal(jabsWithDibahas.length, 3);
+  for (const j of jabsWithDibahas) {
+    assert.deepEqual(j.prodi_dibahas, ["S-1 Hukum Agama Hindu"]);
+  }
 });

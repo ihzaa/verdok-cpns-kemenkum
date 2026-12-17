@@ -76,6 +76,8 @@ function buildHarness({
   const runtimeMessages = [];
   const postPayloads = [];
   const storageState = {};
+  const activeIntervals = new Map();
+  let nextIntervalId = 1;
 
   const sandbox = {
     URL,
@@ -126,7 +128,10 @@ function buildHarness({
           tabs.push(t);
           return { ...t };
         },
-        sendMessage: async () => ({ ok: true, state: { pageType: "other", url: tabs[0]?.url || "" } }),
+        sendMessage: async (tabId) => ({
+          ok: true,
+          state: { pageType: "other", url: (tabs.find((t) => t.id === tabId) || tabs[0])?.url || "" },
+        }),
         onActivated: { addListener: () => {} },
         onRemoved: { addListener: () => {} },
         onUpdated: { addListener: () => {} },
@@ -161,8 +166,14 @@ function buildHarness({
     },
     setTimeout,
     clearTimeout,
-    setInterval: () => 1,
-    clearInterval: () => {},
+    setInterval: (fn) => {
+      const id = nextIntervalId++;
+      activeIntervals.set(id, fn);
+      return id;
+    },
+    clearInterval: (id) => {
+      activeIntervals.delete(id);
+    },
     console,
     __VERDOK_SIDEPANEL_TEST__: true,
   };
@@ -170,7 +181,14 @@ function buildHarness({
   vm.createContext(sandbox);
   vm.runInContext(rulesEngineCode, sandbox);
   vm.runInContext(sidepanelCode, sandbox);
-  return { sandbox, getEl, tabs, tabUpdateCalls, runtimeMessages, postPayloads, storageState };
+  const runAutoTick = async () => {
+    for (const fn of activeIntervals.values()) {
+      if (fn.name === "autoSltaTick") {
+        await fn();
+      }
+    }
+  };
+  return { sandbox, getEl, tabs, tabUpdateCalls, runtimeMessages, postPayloads, storageState, runAutoTick };
 }
 
 test("sidepanel.html contains Auto Start URL form controls", () => {
@@ -234,4 +252,63 @@ test("Mulai Auto never redirects away from /auth/login or /detail", async () => 
   await h.getEl("btnToggleAutoSlta").trigger("click");
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(h.tabUpdateCalls.length, 0);
+});
+
+test("Opening a new tab while Auto is active does NOT redirect the new tab to SSCASN", async () => {
+  const startUrl =
+    "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/2ebb3c23-e7db-11f1-961f-005056b4b9fa";
+  const h = buildHarness({
+    initialTabs: [{ id: 10, windowId: 1, active: true, url: startUrl }],
+    serverStartUrl: startUrl,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  await h.getEl("btnToggleAutoSlta").trigger("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.tabUpdateCalls.length, 0);
+
+  // User opens a new tab to visit another website while Auto is still active
+  h.tabs[0].active = false;
+  h.tabs.push({ id: 20, windowId: 1, active: true, url: "chrome://newtab/" });
+  await h.runAutoTick();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(h.tabUpdateCalls.length, 0, "New tab must not be redirected to SSCASN");
+  assert.equal(h.tabs[1].url, "chrome://newtab/");
+  assert.equal(h.getEl("autoSltaStatus").textContent, "Menunggu tab portal Verifikator SSCASN aktif...");
+
+  // User navigates the new tab to another website
+  h.tabs[1].url = "https://www.google.com/";
+  await h.runAutoTick();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(h.tabUpdateCalls.length, 0, "Non-SSCASN tab must not be redirected to SSCASN");
+  assert.equal(h.tabs[1].url, "https://www.google.com/");
+
+  // Even visiting a different *.bkn.go.id website must not be hijacked
+  h.tabs[1].url = "https://www.bkn.go.id/";
+  await h.runAutoTick();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(h.tabUpdateCalls.length, 0, "Other bkn.go.id host must not be redirected to SSCASN");
+  assert.equal(h.tabs[1].url, "https://www.bkn.go.id/");
+});
+
+test("Opening a second new tab right after Mulai Auto started on newtab does NOT redirect the second tab", async () => {
+  const h = buildHarness({
+    initialTabs: [{ id: 10, windowId: 1, active: true, url: "chrome://newtab/" }],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  await h.getEl("btnToggleAutoSlta").trigger("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.tabUpdateCalls.length, 1);
+  assert.equal(h.tabUpdateCalls[0].tabId, 10);
+
+  // User immediately opens another new tab to go to another site
+  h.tabs[0].active = false;
+  h.tabs.push({ id: 21, windowId: 1, active: true, url: "chrome://newtab/" });
+  await h.runAutoTick();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(h.tabUpdateCalls.length, 1, "Only the initial tab should be navigated once");
+  assert.equal(h.tabs[1].url, "chrome://newtab/");
 });

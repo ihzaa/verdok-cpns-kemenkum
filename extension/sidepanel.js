@@ -4187,6 +4187,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let autoStartUrlInputDirty = false;
   let autoStartUrlPendingServerSync = false;
   let autoStartNavUntil = 0;
+  let autoStartNavTabId = null;
   let autoStartForceNavigateOnce = false;
   let activeRoamTabId = null;
   let multiTabAnchorPromise = null;
@@ -4277,6 +4278,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const na = normalizeStandbyListUrl(a).toLowerCase();
     const nb = normalizeStandbyListUrl(b).toLowerCase();
     return Boolean(na && nb && na === nb);
+  }
+
+  function isSameAutoStartHost(a, b) {
+    try {
+      const ha = new URL(String(a || "")).hostname.toLowerCase();
+      const hb = new URL(String(b || "")).hostname.toLowerCase();
+      return Boolean(ha && hb && ha === hb);
+    } catch {
+      return false;
+    }
   }
 
   function setAutoStartUrlHint(text, tone = "") {
@@ -4427,6 +4438,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
     if (isSameAutoStartListUrl(curUrl, autoStartUrl)) {
       autoStartNavUntil = 0;
+      autoStartNavTabId = null;
       autoStartForceNavigateOnce = false;
       return { navigated: false, waiting: false };
     }
@@ -4434,28 +4446,33 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (onSomeVerifList && !forceFromList) {
       return { navigated: false, waiting: false };
     }
-    if (Date.now() < autoStartNavUntil) {
-      return { navigated: false, waiting: true };
+    if (Date.now() < autoStartNavUntil && (!tab?.id || autoStartNavTabId === tab.id)) {
+      return { navigated: false, waiting: true, tabId: autoStartNavTabId };
     }
     if (tab?.id && typeof chrome.tabs?.update === "function") {
       autoStartNavUntil = Date.now() + 6000;
+      autoStartNavTabId = tab.id;
       autoStartForceNavigateOnce = false;
       try {
         await chrome.tabs.update(tab.id, { url: autoStartUrl });
         return { navigated: true, waiting: true, tabId: tab.id };
       } catch {
         autoStartNavUntil = 0;
+        autoStartNavTabId = null;
         return { navigated: false, waiting: false };
       }
     }
     if (!tab?.id && typeof chrome.tabs?.create === "function") {
       autoStartNavUntil = Date.now() + 6000;
+      autoStartNavTabId = null;
       autoStartForceNavigateOnce = false;
       try {
         const created = await chrome.tabs.create({ url: autoStartUrl, active: true });
+        autoStartNavTabId = created?.id ?? null;
         return { navigated: true, waiting: true, tabId: created?.id ?? null };
       } catch {
         autoStartNavUntil = 0;
+        autoStartNavTabId = null;
         return { navigated: false, waiting: false };
       }
     }
@@ -6210,8 +6227,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const epoch = multiTabSessionEpoch;
     const [tab] = (await chrome.tabs?.query?.({ active: true, currentWindow: true })) || [];
     if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
+    const allowInitialAutoStart = autoStartForceNavigateOnce;
+    autoStartForceNavigateOnce = false;
     if (!tab?.id) {
-      if (autoStartUrl && typeof chrome.tabs?.create === "function") {
+      if (autoStartUrl && allowInitialAutoStart && typeof chrome.tabs?.create === "function") {
         const nav = await ensureTabOnAutoStartUrl(null, { forceFromList: true });
         if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
         if (nav.tabId) {
@@ -6234,9 +6253,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const curUrl = String(tab.url || "");
     const isDetailUrl = /\/detail(?:[/?#]|$)/i.test(curUrl);
     if (!/bkn\.go\.id/i.test(curUrl)) {
-      if (autoStartUrl && typeof chrome.tabs?.update === "function") {
-        await ensureTabOnAutoStartUrl(tab, { forceFromList: true });
+      if (autoStartUrl && allowInitialAutoStart && typeof chrome.tabs?.update === "function") {
+        const nav = await ensureTabOnAutoStartUrl(tab, { forceFromList: true });
         if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
+        if (!nav.navigated && !nav.waiting) return null;
         standbyWindowId = tab.windowId ?? null;
         standbyListUrl = autoStartUrl;
         tabPool.set(tab.id, {
@@ -6270,9 +6290,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         autoStartUrl &&
         !isAutoStartLoginOrSsoUrl(curUrl) &&
         !isSameAutoStartListUrl(curUrl, autoStartUrl) &&
-        (autoStartForceNavigateOnce || !isAutoStartVerifListUrl(curUrl))
+        (allowInitialAutoStart ||
+          (!isAutoStartVerifListUrl(curUrl) && isSameAutoStartHost(curUrl, autoStartUrl)))
       ) {
-        await ensureTabOnAutoStartUrl(tab, { forceFromList: true });
+        await ensureTabOnAutoStartUrl(tab, { forceFromList: allowInitialAutoStart });
         if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
         standbyListUrl = autoStartUrl;
       } else {
@@ -6958,6 +6979,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (isMultiTabSltaActive()) multiTabSessionEpoch += 1;
     autoSltaEnabled = false;
     autoStartNavUntil = 0;
+    autoStartNavTabId = null;
     autoStartForceNavigateOnce = false;
     autoS1OpenedDetailFromList = false;
     autoLastNotifiedDetailKey = "";
@@ -7014,6 +7036,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
     autoSltaEnabled = true;
     autoStartNavUntil = 0;
+    autoStartNavTabId = null;
     if (autoStartUrlInputDirty && $("inAutoStartUrl")) {
       const candidate = normalizeAutoStartUrlInput($("inAutoStartUrl").value);
       if (candidate.ok) {
@@ -7193,13 +7216,23 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         forTabId = activeRoamTabId;
       } else {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const allowInitialAutoStart = autoStartForceNavigateOnce;
+        autoStartForceNavigateOnce = false;
         if (!tab?.id || !/bkn\.go\.id/i.test(tab.url || "")) {
-          if (autoStartUrl) {
+          if (autoStartUrl && allowInitialAutoStart) {
             const nav = await ensureTabOnAutoStartUrl(tab, { forceFromList: true });
             if (nav.navigated || nav.waiting) {
               setAutoSltaStatus("🔗 Membuka halaman start Verifikator SSCASN...");
               return;
             }
+          } else if (
+            autoStartUrl &&
+            tab?.id &&
+            autoStartNavTabId === tab.id &&
+            Date.now() < autoStartNavUntil
+          ) {
+            setAutoSltaStatus("🔗 Membuka halaman start Verifikator SSCASN...");
+            return;
           }
           setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
           return;
@@ -7209,10 +7242,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           !isAutoStartLoginOrSsoUrl(tab.url || "") &&
           !/\/detail(?:[/?#]|$)/i.test(tab.url || "") &&
           !isSameAutoStartListUrl(tab.url || "", autoStartUrl) &&
-          (autoStartForceNavigateOnce || !isAutoStartVerifListUrl(tab.url || ""))
+          (allowInitialAutoStart ||
+            (!isAutoStartVerifListUrl(tab.url || "") && isSameAutoStartHost(tab.url || "", autoStartUrl)))
         ) {
           const nav = await ensureTabOnAutoStartUrl(tab, {
-            forceFromList: autoStartForceNavigateOnce,
+            forceFromList: allowInitialAutoStart,
           });
           if (nav.navigated || nav.waiting) {
             setAutoSltaStatus("🔗 Mengarahkan tab ke halaman start Verifikator...");
@@ -7289,6 +7323,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
       if (st.pageType === "list") {
         autoStartNavUntil = 0;
+        autoStartNavTabId = null;
         if (multiTabOn && st.url && !/\/detail(?:[/?#]|$)/i.test(st.url)) {
           standbyListUrl = autoStartUrl || st.url;
         }
@@ -7978,7 +8013,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         return;
       }
 
-      if (autoStartUrl && !isAutoStartLoginOrSsoUrl(st.url || "")) {
+      if (
+        autoStartUrl &&
+        !isAutoStartLoginOrSsoUrl(st.url || "") &&
+        isSameAutoStartHost(st.url || "", autoStartUrl)
+      ) {
         const nav = await ensureTabOnAutoStartUrl(
           { id: targetTabId, url: st.url || "" },
           { forceFromList: false }

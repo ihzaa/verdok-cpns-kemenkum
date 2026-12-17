@@ -8,6 +8,22 @@ if (typeof importScripts === "function") {
   } catch (err) {
     console.warn("Verdok totp_helper import skipped:", err);
   }
+  try {
+    importScripts("rules_engine.js");
+  } catch (err) {
+    console.warn("Verdok rules_engine import skipped:", err);
+  }
+}
+
+let cachedRules2026 = null;
+async function loadBackgroundRules2026() {
+  if (cachedRules2026) return cachedRules2026;
+  const url = chrome.runtime?.getURL?.("rules_2026.json");
+  if (!url) return null;
+  const resp = await fetch(url);
+  if (!resp.ok) return null;
+  cachedRules2026 = await resp.json();
+  return cachedRules2026;
 }
 
 const LOCAL_SERVER = "http://127.0.0.1:8765";
@@ -1135,6 +1151,53 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       sendResponse({ ok: true, action: "none" });
+    })().catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (msg?.type === "CHECK_MANUAL_PRODI") {
+    (async () => {
+      const engine = globalThis.VerdokRulesEngine;
+      if (!engine || typeof engine.checkProdi !== "function") {
+        sendResponse({ ok: false, error: "Rules engine tidak tersedia di background worker." });
+        return;
+      }
+      const rules = await loadBackgroundRules2026();
+      if (!rules) {
+        sendResponse({ ok: false, error: "Gagal memuat rules_2026.json." });
+        return;
+      }
+      const rawProdi = String(msg.prodi || "").trim();
+      const rawJabatan = String(msg.jabatan || "").trim();
+      if (!rawProdi) {
+        sendResponse({ ok: false, error: "Nama Program Studi masih kosong." });
+        return;
+      }
+      if (!rawJabatan) {
+        sendResponse({ ok: false, error: "Jabatan pelamar belum terdeteksi." });
+        return;
+      }
+      const jabRule = engine.findJabatanRule ? engine.findJabatanRule(rules, rawJabatan) : null;
+      const resolvedJabatan = jabRule?.jabatan || rawJabatan;
+      let effJenjang = String(msg.jenjang || "").trim().toUpperCase();
+      if (!effJenjang && Array.isArray(jabRule?.prodi_ms) && jabRule.prodi_ms.length > 0) {
+        const firstP = String(jabRule.prodi_ms[0] || "").trim().toUpperCase();
+        if (/^S-?2\b/.test(firstP)) effJenjang = "S-2";
+        else if (/^D-?IV\b/.test(firstP)) effJenjang = "D-IV";
+        else if (/^D-?III\b/.test(firstP)) effJenjang = "D-III";
+        else if (/^SLTA\b/.test(firstP)) effJenjang = "SLTA";
+        else effJenjang = "S-1";
+      }
+      if (!effJenjang) effJenjang = "S-1";
+
+      const result = engine.checkProdi(resolvedJabatan, rawProdi, effJenjang, rules);
+      sendResponse({
+        ok: true,
+        prodi: rawProdi,
+        jabatan: resolvedJabatan,
+        jenjang: effJenjang,
+        result,
+      });
     })().catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }

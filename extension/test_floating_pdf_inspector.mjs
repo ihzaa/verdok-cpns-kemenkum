@@ -491,4 +491,69 @@ test("Floating inspector falls back to extracting Nama and Tanggal Lahir from SS
   assert.ok(appBar, "Applicant info strip should fall back to DOM extraction");
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="nama"]').textContent, "ANDI PRATAMA");
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="tgl_lahir"]').textContent, "21 September 1999");
+  assert.equal(card.querySelector("[data-verdok-fi-prodi-box]"), null, "Manual Prodi box must stay hidden for SLTA");
+});
+
+test("Floating inspector manual Prodi checker re-evaluates TMS/MS/Kompulir via background and replaces stale Prodi MS", async () => {
+  const h = createHarness();
+  const rulesEngineCode = fs.readFileSync(path.join(__dirname, "rules_engine.js"), "utf8");
+  const engCtx = { window: {} };
+  vm.createContext(engCtx);
+  vm.runInContext(rulesEngineCode, engCtx);
+  const engine = engCtx.window.VerdokRulesEngine;
+
+  // Wire chrome.runtime.sendMessage to mirror background.js CHECK_MANUAL_PRODI
+  const prevSend = h.chrome.runtime.sendMessage;
+  h.chrome.runtime.sendMessage = (msg, cb) => {
+    if (msg?.type === "CHECK_MANUAL_PRODI") {
+      const result = engine.checkProdi(msg.jabatan, msg.prodi, msg.jenjang || "S-1", RULES);
+      const resp = { ok: true, prodi: msg.prodi, jabatan: msg.jabatan, jenjang: msg.jenjang || "S-1", result };
+      if (typeof cb === "function") cb(resp);
+      return Promise.resolve(resp);
+    }
+    return prevSend ? prevSend(msg, cb) : undefined;
+  };
+
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010099",
+    jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
+    jenjang: "S-1",
+    formasi: "Umum",
+    prodiOcrFound: "",
+    prodiOcrChecked: true,
+    mode: "replace",
+    biodataFindings: [{ severity: "MS", title: 'Prodi MS — Cocok dengan "S-1 Hukum"', detail: "SSCASN" }],
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "Scan Berwarna Terdeteksi" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  let card = h.document.getElementById("verdok-pdf-inspector");
+  let prodiBox = card.querySelector("[data-verdok-fi-prodi-box]");
+  assert.ok(prodiBox, "Manual Prodi box must render for S-1 transkrip");
+  assert.ok(prodiBox.classList.contains("is-missing"), "Missing OCR Prodi must highlight box");
+
+  // Type 'Hukum Ekonomi Syariah' and submit -> TMS 3n, replaces stale 'Prodi MS'
+  const input = card.querySelector("[data-verdok-fi-prodi-input]");
+  input.value = "Hukum Ekonomi Syariah";
+  input.dispatchEvent({ type: "input", target: input });
+  card.querySelector("[data-verdok-fi-prodi-submit]").click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  card = h.document.getElementById("verdok-pdf-inspector");
+  assert.equal(card.querySelector('[data-verdok-fi-prodi-result="TMS"]')?.textContent.includes("[3n]"), true);
+  assert.ok(card.querySelector('[data-verdok-fi-group="TMS"]'), "TMS group must appear for manual TMS Prodi");
+  const okItems = card.querySelector('[data-verdok-fi-group="OK"]')?.querySelectorAll(".verdok-fi-item-title") || [];
+  assert.equal(
+    okItems.some((el) => /Prodi MS/i.test(el.textContent)),
+    false,
+    "Stale SSCASN Prodi MS must be replaced by manual verdict"
+  );
+
+  // Clear manual override restores original state
+  card.querySelector("[data-verdok-fi-prodi-clear]").click();
+  card = h.document.getElementById("verdok-pdf-inspector");
+  assert.equal(card.querySelector('[data-verdok-fi-group="TMS"]'), null);
 });

@@ -194,6 +194,37 @@ class TestS1TranskripHelpers(unittest.TestCase):
         """
         self.assertEqual(extract_prodi_from_transkrip(t_guard), "")
 
+        # Two-column layout where OCR drops the faint colon after PROGRAM STUDI
+        t6 = """
+        TRANSKRIP AKADEMIK
+        NIM 201900123   PROGRAM STUDI HUKUM EKONOMI SYAR'AH (MUAMALAH)
+        NOMOR SK BAN-PT 3464/SK/BAN-PT/AKRED/S/XII/2018
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t6), "HUKUM EKONOMI SYAR'AH (MUAMALAH)")
+
+        # Column-split header where PROGRAM STUDI is followed by NOMOR SK BAN-PT before right-column values
+        t7 = """
+        TRANSKRIP AKADEMIK
+        PROGRAM PENDIDIKAN
+        FAKULTAS
+        PROGRAM STUDI
+        NOMOR SK BAN-PT
+        SARJANA
+        SYARIAH
+        HUKUM EKONOMI SYARI'AH (MU'AMALAH)
+        3464/SK/BAN-PT/AKRED/S/XII/2018
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t7), "HUKUM EKONOMI SYARI'AH (MU'AMALAH)")
+
+        # Course row after grade table header must NEVER trigger Syariah prodi fallback
+        t8 = """
+        TRANSKRIP AKADEMIK
+        Nama : BUDI SANTOSO
+        NO KODE MATA KULIAH SKS NILAI
+        12. Hukum Ekonomi Syariah 2 A
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t8), "")
+
     def test_extract_graduation_date_from_transkrip(self):
         text = """
         TRANSKRIP AKADEMIK

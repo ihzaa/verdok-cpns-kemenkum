@@ -1137,8 +1137,8 @@ def build_document_highlights(
     # 6. Disabilitas
     elif doc_type == "disabilitas":
         f_6b = next((f for f in f_list if f.get("tms_id") == "6b"), None)
-        f_6c = next((f for f in f_list if f.get("tms_id") == "6c"), None)
         f_6d = next((f for f in f_list if f.get("tms_id") == "6d"), None)
+        f_6f = next((f for f in f_list if f.get("tms_id") in ("6e", "6f")), None)
         for p_idx, rows in page_rows.items():
             r_iss = _find_first_row(rows, _DISAB_ISSUER_ROW_RE)
             if r_iss:
@@ -1147,12 +1147,12 @@ def build_document_highlights(
                 _add(p_idx, r_iss["bbox_norm"], sev, "disab_issuer", lbl, r_iss["text"])
             r_typ = _find_first_row(rows, _DISAB_TYPE_ROW_RE)
             if r_typ:
-                sev = f_6c["severity"] if f_6c else "MS"
-                _add(p_idx, r_typ["bbox_norm"], sev, "disab_type", "CEK Fisik (6c)" if sev != "MS" else "OK Disab Fisik", r_typ["text"])
+                sev = f_6d["severity"] if f_6d else "MS"
+                _add(p_idx, r_typ["bbox_norm"], sev, "disab_type", "CEK Fisik (6d)" if sev != "MS" else "OK Disab Fisik", r_typ["text"])
             r_man = _find_first_row(rows, _DISAB_MANDIRI_ROW_RE)
             if r_man:
-                sev = f_6d["severity"] if f_6d else "MS"
-                _add(p_idx, r_man["bbox_norm"], sev, "disab_mandiri", "CEK Mandiri (6d)" if sev != "MS" else "OK Mandiri", r_man["text"])
+                sev = f_6f["severity"] if f_6f else "MS"
+                _add(p_idx, r_man["bbox_norm"], sev, "disab_mandiri", "CEK Mandiri (6f)" if sev != "MS" else "OK Mandiri", r_man["text"])
         _highlight_identity_on_pages(sorted(page_rows.keys()), include_nik=False)
 
     # 7. OAP

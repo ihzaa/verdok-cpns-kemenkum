@@ -4,7 +4,7 @@
  * and Template Penolakan TMS + KOMPULIR KUALDIK.
  */
 
-window.VerdokRulesEngine = (function () {
+(typeof window !== "undefined" ? window : globalThis).VerdokRulesEngine = (function () {
   const CUTOFF_DATE = { year: 2026, month: 11, day: 27 }; // 27 November 2026
 
   function parseIsoDate(str) {
@@ -99,7 +99,8 @@ window.VerdokRulesEngine = (function () {
   function normalizeProdi(str) {
     return (str || "")
       .toLowerCase()
-      .replace(/['’]/g, "")
+      .replace(/['’`]/g, "")
+      .replace(/\bsyarah\b/g, "syariah")
       .replace(/\bprogram\s+studi\b/g, " ")
       .replace(/\bprodi\b/g, " ")
       .replace(/\bprogram\s+(?=(?:sarjana|magister|diploma|strata|s-?[12]|d-?(?:iii|iv|3|4))\b)/g, " ")
@@ -1490,7 +1491,7 @@ window.VerdokRulesEngine = (function () {
         !hasLegalisirFlag;
 
       for (const f of transkripData.findings) {
-        if (!f) continue;
+        if (!f || f.ocr_prodi_only) continue;
         const id = String(f.tms_id || "").trim().toLowerCase();
         const sev = String(f.severity || "").toUpperCase();
         if (allowMissingStamp3i && id === "3i" && sev === "WARN") {
@@ -2265,6 +2266,7 @@ window.VerdokRulesEngine = (function () {
       if (!cardKind) return;
       const src = source || defaultSource || `doc:${cardKind}`;
       for (const f of data.findings) {
+        if (f?.ocr_prodi_only) continue;
         pushIfTms(src, cardKind, f);
       }
     };

@@ -1032,6 +1032,123 @@
       #verdok-pdf-inspector .verdok-fi-search:focus {
         border-color: #0f3d7a;
       }
+      #verdok-pdf-inspector .verdok-fi-prodi-box {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 7px 8px;
+        border-radius: 8px;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-box.is-missing {
+        border-color: #f59e0b;
+        background: #fffbeb;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #1e293b;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-box.is-missing .verdok-fi-prodi-head {
+        color: #92400e;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-jab {
+        font-size: 9.5px;
+        font-weight: 600;
+        color: #475569;
+        background: #f1f5f9;
+        padding: 1px 6px;
+        border-radius: 999px;
+        max-width: 155px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-input {
+        flex: 1;
+        min-width: 0;
+        box-sizing: border-box;
+        padding: 5px 7px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 11.5px;
+        background: #ffffff;
+        color: #0f172a;
+        outline: none;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-input:focus {
+        border-color: #0f3d7a;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-btn {
+        appearance: none;
+        border: 1px solid #0f3d7a;
+        background: #0f3d7a;
+        color: #ffffff;
+        border-radius: 6px;
+        padding: 5px 9px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-btn:hover {
+        background: #1d4ed8;
+        border-color: #1d4ed8;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-btn:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-clear {
+        appearance: none;
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #475569;
+        border-radius: 6px;
+        padding: 4px 7px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-clear:hover {
+        background: #e2e8f0;
+        color: #0f172a;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-result {
+        font-size: 11px;
+        line-height: 1.35;
+        font-weight: 700;
+        padding: 5px 7px;
+        border-radius: 6px;
+        border: 1px solid #e2e8f0;
+        background: #f8fafc;
+        color: #334155;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-result.is-ms {
+        background: #ecfdf5;
+        border-color: #6ee7b7;
+        color: #065f46;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-result.is-tms {
+        background: #fef2f2;
+        border-color: #fca5a5;
+        color: #991b1b;
+      }
+      #verdok-pdf-inspector .verdok-fi-prodi-result.is-warn {
+        background: #fffbeb;
+        border-color: #fcd34d;
+        color: #92400e;
+      }
       #verdok-pdf-inspector .verdok-fi-scope-row {
         display: flex;
         align-items: center;
@@ -4634,6 +4751,13 @@
     applicantNama: "",
     applicantTglLahir: "",
     applicantTglLahirIjazah: "",
+    jabatan: "",
+    prodiOcrFound: "",
+    prodiOcrChecked: false,
+    manualProdiInput: "",
+    manualProdiCheck: null,
+    manualProdiBusy: false,
+    manualProdiError: "",
     jenjang: "",
     formasi: "Umum",
     biodataFindings: [],
@@ -4863,15 +4987,62 @@
     });
   }
 
+  const FLOATING_PRODI_FINDING_RE =
+    /^(?:Prodi\s+(?:MS|TMS|Disepakati|Tidak Cocok|Transkrip|di Transkrip)|OCR Prodi Transkrip|Beda Prodi:|PERLU KOMPULIR|Jenjang Tidak Sesuai|Terdeteksi 'Fakultas Syariah')/i;
+
+  function buildManualProdiFinding(mc) {
+    if (!mc || !mc.prodi) return null;
+    const sev = String(mc.severity || "INFO").toUpperCase();
+    const rawTitle = String(mc.title || "").trim();
+    const detail = String(mc.detail || "").trim();
+    const tmsId = String(mc.tms_id || "").trim();
+    if (sev === "MS") {
+      const matchedNote = rawTitle.replace(/^Prodi\s+MS\s*[—-]\s*/i, "").trim();
+      return {
+        severity: "MS",
+        title: `Prodi Manual MS: "${mc.prodi}"${matchedNote ? ` (${matchedNote})` : ""}`,
+        detail: detail || `Sesuai persyaratan jabatan ${mc.jabatan || ""}.`,
+        tms_id: "",
+      };
+    }
+    if (sev === "TMS") {
+      return {
+        severity: "TMS",
+        title: `Prodi Manual TMS: "${mc.prodi}" — ${rawTitle || "Tidak Sesuai Jabatan"}`,
+        detail: detail || `Program Studi "${mc.prodi}" tidak memenuhi syarat untuk ${mc.jabatan || "jabatan ini"}.`,
+        tms_id: tmsId || "3m",
+      };
+    }
+    return {
+      severity: sev === "WARN" ? "WARN" : "INFO",
+      title: `Prodi Manual "${mc.prodi}": ${rawTitle || "Cek Manual"}`,
+      detail,
+      tms_id: tmsId,
+    };
+  }
+
   function getCombinedFindingsForDoc(docKind) {
     const effKind = normalizeInspectorDocKind(docKind) || "transkrip";
+    const manualFinding =
+      effKind === "transkrip" && floatingInspectorState.manualProdiCheck
+        ? buildManualProdiFinding(floatingInspectorState.manualProdiCheck)
+        : null;
     const combined = [];
+    if (manualFinding) {
+      combined.push(manualFinding);
+    }
     if (effKind === "transkrip" && Array.isArray(floatingInspectorState.biodataFindings)) {
-      combined.push(...floatingInspectorState.biodataFindings);
+      for (const f of floatingInspectorState.biodataFindings) {
+        if (manualFinding && FLOATING_PRODI_FINDING_RE.test(String(f?.title || ""))) continue;
+        combined.push(f);
+      }
     }
     const docEntry = floatingInspectorState.docs[effKind];
     if (docEntry && Array.isArray(docEntry.findings)) {
-      combined.push(...docEntry.findings);
+      for (const f of docEntry.findings) {
+        if (manualFinding && FLOATING_PRODI_FINDING_RE.test(String(f?.title || ""))) continue;
+        combined.push(f);
+      }
     }
     const seen = new Set();
     const deduped = [];
@@ -4946,6 +5117,13 @@
     floatingInspectorState.applicantNama = "";
     floatingInspectorState.applicantTglLahir = "";
     floatingInspectorState.applicantTglLahirIjazah = "";
+    floatingInspectorState.jabatan = "";
+    floatingInspectorState.prodiOcrFound = "";
+    floatingInspectorState.prodiOcrChecked = false;
+    floatingInspectorState.manualProdiInput = "";
+    floatingInspectorState.manualProdiCheck = null;
+    floatingInspectorState.manualProdiBusy = false;
+    floatingInspectorState.manualProdiError = "";
     floatingInspectorState.jenjang = "";
     floatingInspectorState.formasi = "Umum";
     floatingInspectorState.biodataFindings = [];
@@ -5047,6 +5225,105 @@
     const ok = await copyTextToClipboardSafe(clean);
     showFloatingInspectorToast(ok ? "✓ Tersalin ke clipboard!" : "⚠ Gagal menyalin teks", !ok);
     return ok;
+  }
+
+  function requestManualProdiCheck(payload) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      try {
+        if (!chrome?.runtime?.sendMessage) {
+          done({ ok: false, error: "Extension runtime tidak tersedia — silakan refresh tab." });
+          return;
+        }
+        const maybePromise = chrome.runtime.sendMessage({ type: "CHECK_MANUAL_PRODI", ...payload }, (resp) => {
+          const lastErr = chrome?.runtime?.lastError;
+          if (lastErr) {
+            done({ ok: false, error: lastErr.message || "Gagal menghubungi ekstensi (refresh tab F5)." });
+            return;
+          }
+          done(resp || { ok: false, error: "Tidak ada respons dari ekstensi." });
+        });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(
+            (resp) => done(resp || { ok: false, error: "Tidak ada respons dari ekstensi." }),
+            (err) => done({ ok: false, error: String(err) })
+          );
+        }
+      } catch (err) {
+        done({ ok: false, error: String(err) });
+      }
+    });
+  }
+
+  function resolveFloatingInspectorJabatan() {
+    let jab = String(floatingInspectorState.jabatan || "").trim();
+    if (!jab && typeof extractPageData === "function") {
+      try {
+        const pd = extractPageData();
+        if (pd?.jabatan) {
+          jab = String(pd.jabatan).trim();
+          floatingInspectorState.jabatan = jab;
+        }
+      } catch {
+        // ignore DOM extraction errors
+      }
+    }
+    return jab;
+  }
+
+  async function handleFloatingManualProdiCheck(rawInput) {
+    const prodiText = String(rawInput ?? floatingInspectorState.manualProdiInput ?? "").trim();
+    floatingInspectorState.manualProdiInput = prodiText;
+    floatingInspectorState.manualProdiError = "";
+    if (!prodiText) {
+      floatingInspectorState.manualProdiCheck = null;
+      renderFloatingInspector();
+      return { ok: false, error: "Ketik nama Program Studi terlebih dahulu." };
+    }
+    const jabatan = resolveFloatingInspectorJabatan();
+    if (!jabatan) {
+      floatingInspectorState.manualProdiError = "Jabatan pelamar belum terbaca — klik Baca dari SSCASN dulu.";
+      renderFloatingInspector();
+      return { ok: false, error: floatingInspectorState.manualProdiError };
+    }
+    floatingInspectorState.manualProdiBusy = true;
+    renderFloatingInspector();
+    const resp = await requestManualProdiCheck({
+      jabatan,
+      prodi: prodiText,
+      jenjang: floatingInspectorState.jenjang || "",
+    });
+    floatingInspectorState.manualProdiBusy = false;
+    if (!resp?.ok || !resp?.result) {
+      floatingInspectorState.manualProdiError = resp?.error || "Gagal mengecek Prodi.";
+      renderFloatingInspector();
+      return { ok: false, error: floatingInspectorState.manualProdiError };
+    }
+    floatingInspectorState.jabatan = resp.jabatan || jabatan;
+    floatingInspectorState.manualProdiCheck = {
+      prodi: prodiText,
+      jabatan: resp.jabatan || jabatan,
+      jenjang: resp.jenjang || floatingInspectorState.jenjang || "S-1",
+      ...resp.result,
+    };
+    const sev = String(resp.result.severity || "").toUpperCase();
+    if (sev === "TMS") floatingInspectorState.collapsedGroups.TMS = false;
+    else if (sev === "WARN") floatingInspectorState.collapsedGroups.WARN = false;
+    renderFloatingInspector();
+    showFloatingInspectorToast(
+      sev === "MS"
+        ? `✅ Prodi "${prodiText}" MS untuk ${floatingInspectorState.jabatan}`
+        : sev === "TMS"
+          ? `⛔ Prodi "${prodiText}" TMS (${resp.result.tms_id || "3m"})`
+          : `⚠️ Prodi "${prodiText}" perlu cek Kompulir`,
+      sev !== "MS"
+    );
+    return { ok: true, result: resp.result };
   }
 
   function renderFloatingInspector() {
@@ -5254,6 +5531,115 @@
     body.className = "verdok-fi-body";
 
     if (floatingInspectorState.activeTab === "rincian") {
+      const showManualProdiChecker =
+        activeKind === "transkrip" && String(floatingInspectorState.jenjang || "").toUpperCase() !== "SLTA";
+      if (showManualProdiChecker) {
+        const isOcrProdiMissing = Boolean(
+          floatingInspectorState.prodiOcrChecked &&
+            !floatingInspectorState.prodiOcrFound &&
+            !floatingInspectorState.manualProdiCheck
+        );
+        const prodiBox = document.createElement("div");
+        prodiBox.className = `verdok-fi-prodi-box${isOcrProdiMissing ? " is-missing" : ""}`;
+        prodiBox.setAttribute("data-verdok-fi-prodi-box", "1");
+
+        const prodiHead = document.createElement("div");
+        prodiHead.className = "verdok-fi-prodi-head";
+        const prodiLbl = document.createElement("span");
+        prodiLbl.textContent = isOcrProdiMissing
+          ? "⚠️ OCR Prodi gagal baca — ketik Prodi:"
+          : "🎓 Cek Prodi Transkrip Manual";
+        prodiHead.appendChild(prodiLbl);
+
+        const jabPreview = resolveFloatingInspectorJabatan();
+        if (jabPreview) {
+          const jabTag = document.createElement("span");
+          jabTag.className = "verdok-fi-prodi-jab";
+          jabTag.textContent = jabPreview;
+          jabTag.title = jabPreview;
+          prodiHead.appendChild(jabTag);
+        }
+        prodiBox.appendChild(prodiHead);
+
+        const prodiRow = document.createElement("div");
+        prodiRow.className = "verdok-fi-prodi-row";
+
+        const prodiInput = document.createElement("input");
+        prodiInput.type = "text";
+        prodiInput.className = "verdok-fi-prodi-input";
+        prodiInput.setAttribute("data-verdok-fi-prodi-input", "1");
+        prodiInput.value = floatingInspectorState.manualProdiInput || "";
+        prodiInput.placeholder = floatingInspectorState.prodiOcrFound
+          ? `OCR: "${floatingInspectorState.prodiOcrFound}" • ketik ulang...`
+          : "Ketik Prodi di Transkrip (mis. Hukum Ekonomi Syariah)";
+        prodiInput.addEventListener("input", (ev) => {
+          floatingInspectorState.manualProdiInput = ev?.target?.value ?? "";
+        });
+        prodiInput.addEventListener("keydown", (ev) => {
+          if (ev?.key === "Enter") {
+            ev.preventDefault?.();
+            void handleFloatingManualProdiCheck(prodiInput.value);
+          }
+        });
+
+        const prodiSubmit = document.createElement("button");
+        prodiSubmit.type = "button";
+        prodiSubmit.className = "verdok-fi-prodi-btn";
+        prodiSubmit.setAttribute("data-verdok-fi-prodi-submit", "1");
+        prodiSubmit.disabled = Boolean(floatingInspectorState.manualProdiBusy);
+        prodiSubmit.textContent = floatingInspectorState.manualProdiBusy ? "..." : "Cek";
+        prodiSubmit.addEventListener("click", () => {
+          void handleFloatingManualProdiCheck(prodiInput.value);
+        });
+
+        prodiRow.appendChild(prodiInput);
+        prodiRow.appendChild(prodiSubmit);
+
+        if (floatingInspectorState.manualProdiCheck || floatingInspectorState.manualProdiInput) {
+          const clearBtn = document.createElement("button");
+          clearBtn.type = "button";
+          clearBtn.className = "verdok-fi-prodi-clear";
+          clearBtn.setAttribute("data-verdok-fi-prodi-clear", "1");
+          clearBtn.title = "Reset cek Prodi manual";
+          clearBtn.textContent = "×";
+          clearBtn.addEventListener("click", () => {
+            floatingInspectorState.manualProdiInput = "";
+            floatingInspectorState.manualProdiCheck = null;
+            floatingInspectorState.manualProdiError = "";
+            renderFloatingInspector();
+          });
+          prodiRow.appendChild(clearBtn);
+        }
+
+        prodiBox.appendChild(prodiRow);
+
+        if (floatingInspectorState.manualProdiError) {
+          const errEl = document.createElement("div");
+          errEl.className = "verdok-fi-prodi-result is-warn";
+          errEl.setAttribute("data-verdok-fi-prodi-result", "ERROR");
+          errEl.textContent = `⚠️ ${floatingInspectorState.manualProdiError}`;
+          prodiBox.appendChild(errEl);
+        } else if (floatingInspectorState.manualProdiCheck) {
+          const mc = floatingInspectorState.manualProdiCheck;
+          const mSev = String(mc.severity || "INFO").toUpperCase();
+          const resEl = document.createElement("div");
+          resEl.className = `verdok-fi-prodi-result ${
+            mSev === "MS" ? "is-ms" : mSev === "TMS" ? "is-tms" : "is-warn"
+          }`;
+          resEl.setAttribute("data-verdok-fi-prodi-result", mSev);
+          const idTag = mc.tms_id ? ` [${mc.tms_id}]` : "";
+          resEl.textContent =
+            mSev === "MS"
+              ? `✅ MS — ${mc.title}`
+              : mSev === "TMS"
+                ? `⛔ TMS${idTag} — ${mc.title}`
+                : `⚠️ ${mc.title}`;
+          prodiBox.appendChild(resEl);
+        }
+
+        body.appendChild(prodiBox);
+      }
+
       const sections = [
         { key: "TMS", label: "TMS", icon: "⛔", cls: "verdok-fi-group-tms", items: grouped.tms },
         { key: "WARN", label: "Perlu Cek / Warn", icon: "⚠️", cls: "verdok-fi-group-warn", items: grouped.warn },
@@ -5506,6 +5892,13 @@
       floatingInspectorState.applicantNama = "";
       floatingInspectorState.applicantTglLahir = "";
       floatingInspectorState.applicantTglLahirIjazah = "";
+      floatingInspectorState.jabatan = "";
+      floatingInspectorState.prodiOcrFound = "";
+      floatingInspectorState.prodiOcrChecked = false;
+      floatingInspectorState.manualProdiInput = "";
+      floatingInspectorState.manualProdiCheck = null;
+      floatingInspectorState.manualProdiBusy = false;
+      floatingInspectorState.manualProdiError = "";
       floatingInspectorState.biodataFindings = [];
       floatingInspectorState.docs = {};
       floatingInspectorState.collapsedGroups = { TMS: false, WARN: false, OK: true };
@@ -5518,9 +5911,17 @@
     const incomingNama = String(msg.applicantNama ?? msg.nama ?? "").trim();
     const incomingTglLahir = String(msg.applicantTglLahir ?? msg.tglLahir ?? msg.tglLahirKtp ?? "").trim();
     const incomingTglLahirIjazah = String(msg.applicantTglLahirIjazah ?? msg.tglLahirIjazah ?? "").trim();
+    const incomingJabatan = String(msg.jabatan || "").trim();
     if (incomingNama) floatingInspectorState.applicantNama = incomingNama;
     if (incomingTglLahir) floatingInspectorState.applicantTglLahir = incomingTglLahir;
     if (incomingTglLahirIjazah) floatingInspectorState.applicantTglLahirIjazah = incomingTglLahirIjazah;
+    if (incomingJabatan) floatingInspectorState.jabatan = incomingJabatan;
+    if (typeof msg.prodiOcrFound === "string") {
+      floatingInspectorState.prodiOcrFound = msg.prodiOcrFound.trim();
+      floatingInspectorState.prodiOcrChecked = true;
+    } else if (msg.prodiOcrChecked === true) {
+      floatingInspectorState.prodiOcrChecked = true;
+    }
     if (msg.jenjang) floatingInspectorState.jenjang = String(msg.jenjang);
     if (msg.formasi) floatingInspectorState.formasi = String(msg.formasi);
     if (Array.isArray(msg.tmsTemplates) && msg.tmsTemplates.length > 0) {

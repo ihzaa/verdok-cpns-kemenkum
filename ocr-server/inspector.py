@@ -2842,7 +2842,7 @@ def inspect_document_rules(
                 "tms_id": "6b",
             })
 
-        # 6c: Jenis disabilitas wajib Disabilitas Fisik (UU No. 8/2016)
+        # 6d: Jenis disabilitas wajib Disabilitas Fisik (UU No. 8/2016)
         has_fisik = bool(
             re.search(r"disabilitas\s+fisik|tuna\s*daksa|uu\s*(?:no\.?|nomor)?\s*8\s*(?:tahun\s*)?/?\s*2016", lower)
         )
@@ -2857,8 +2857,8 @@ def inspect_document_rules(
             findings.append({
                 "severity": "WARN",
                 "title": "Indikasi Disabilitas Non-Fisik (Wajib Disabilitas Fisik UU 8/2016)",
-                "detail": "Sesuai Juknis Bab IV No. 6, jenis disabilitas yang dipersyaratkan adalah Disabilitas Fisik (UU No. 8/2016). Cek visual (TMS 6c).",
-                "tms_id": "6c",
+                "detail": "Sesuai Juknis Bab IV No. 6, jenis disabilitas yang dipersyaratkan adalah Disabilitas Fisik (UU No. 8/2016). Cek visual (TMS 6d).",
+                "tms_id": "6d",
             })
         elif has_fisik:
             findings.append({
@@ -2871,11 +2871,11 @@ def inspect_document_rules(
             findings.append({
                 "severity": "WARN",
                 "title": "Keterangan 'Disabilitas Fisik' Belum Terbaca",
-                "detail": "Pastikan surat keterangan secara tegas menerangkan jenis Disabilitas Fisik sesuai UU No. 8/2016 (TMS 6c/6e).",
-                "tms_id": "6c",
+                "detail": "Pastikan surat keterangan secara tegas menerangkan jenis Disabilitas Fisik sesuai UU No. 8/2016 (TMS 6d/6g).",
+                "tms_id": "6d",
             })
 
-        # 6d: Kemandirian pelaksanaan pekerjaan tanpa bantuan orang lain / alat bantu khusus
+        # 6f: Kemandirian pelaksanaan pekerjaan tanpa bantuan orang lain / alat bantu khusus
         sanitized_mandiri = re.sub(
             r"(?:tanpa\s+(?:menggunakan\s+|memakai\s+)?(?:alat\s+bantu(?:\s+khusus)?|bantuan\s+orang\s+lain|pendamping(?:an)?|tongkat|kursi\s+roda|kruk)|"
             r"tidak\s+(?:memerlukan|membutuhkan|butuh|perlu|menggunakan|memakai)\s+(?:bantuan(?:\s+orang\s+lain)?|pendamping(?:an)?|alat\s+bantu(?:\s+khusus)?|tongkat|kursi\s+roda|kruk)[^.;\n]*)",
@@ -2902,9 +2902,9 @@ def inspect_document_rules(
         if has_dependence:
             findings.append({
                 "severity": "WARN",
-                "title": "Indikasi Memerlukan Bantuan / Alat Bantu Khusus (Cek Kemandirian 6d)",
-                "detail": "Sesuai Juknis Bab IV No. 6, pelamar wajib mampu melaksanakan pekerjaan secara mandiri tanpa bantuan orang lain atau alat bantu khusus (TMS 6d).",
-                "tms_id": "6d",
+                "title": "Indikasi Memerlukan Bantuan / Alat Bantu Khusus (Cek Kemandirian 6f)",
+                "detail": "Sesuai Juknis Bab IV No. 6, pelamar wajib mampu melaksanakan pekerjaan secara mandiri tanpa bantuan orang lain atau alat bantu khusus (TMS 6e/6f).",
+                "tms_id": "6f",
             })
         elif has_mandiri:
             findings.append({
@@ -2917,7 +2917,7 @@ def inspect_document_rules(
             findings.append({
                 "severity": "INFO",
                 "title": "Keterangan Kemandirian Belum Terbaca — Cek Visual",
-                "detail": "Pastikan surat menerangkan pelamar mampu beraktivitas mandiri tanpa bantuan orang lain/alat bantu khusus (TMS 6d).",
+                "detail": "Pastikan surat menerangkan pelamar mampu beraktivitas mandiri tanpa bantuan orang lain/alat bantu khusus (TMS 6e/6f).",
                 "tms_id": "",
             })
 

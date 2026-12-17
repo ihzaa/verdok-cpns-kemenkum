@@ -1345,7 +1345,7 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         self.assertFalse(ok_b)
         self.assertIsNone(bbox_b)
 
-    def test_disabilitas_checks_fisik_6c_and_kemandirian_6d(self):
+    def test_disabilitas_checks_fisik_6d_and_kemandirian_6f(self):
         ok_txt = (
             "RSUD DR. SOETOMO\nSURAT KETERANGAN DOKTER\n"
             "Menerangkan pelamar merupakan penyandang disabilitas fisik sesuai UU No. 8 Tahun 2016 "
@@ -1358,14 +1358,14 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
 
         non_fisik = "RSUD BANDUNG\nSURAT KETERANGAN DOKTER\nPasien merupakan penyandang disabilitas mental / sensorik tunarungu."
         f_nf = inspect_document_rules("disabilitas", non_fisik, 1, self.quality_ok)
-        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "6c" for f in f_nf), f_nf)
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "6d" for f in f_nf), f_nf)
 
         need_aid = (
             "RSUP FATMAWATI\nSURAT KETERANGAN DOKTER\n"
             "Disabilitas fisik (UU 8/2016), pasien masih memerlukan bantuan orang lain dan menggunakan kursi roda."
         )
         f_aid = inspect_document_rules("disabilitas", need_aid, 1, self.quality_ok)
-        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "6d" for f in f_aid), f_aid)
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "6f" for f in f_aid), f_aid)
 
     def test_oap_checks_lineage_8b_and_parent_name_consistency_8e(self):
         p_suket = (
@@ -1471,14 +1471,14 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         f_gap = inspect_document_rules("surat_lamaran", p1_lamp + "\n\n" + p2_gap_3_6, 2, self.quality_ok, page_texts=[p1_lamp, p2_gap_3_6])
         self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "2e" for f in f_gap), f_gap)
 
-        # I7: Negated independence phrasing in Disabilitas ("tidak memerlukan bantuan", "tidak menggunakan alat bantu/kursi roda") MUST be MS (NOT WARN 6d!)
+        # I7: Negated independence phrasing in Disabilitas ("tidak memerlukan bantuan", "tidak menggunakan alat bantu/kursi roda") MUST be MS (NOT WARN 6f!)
         dis_neg = (
             "RSUD DR. HASAN SADIKIN\nSURAT KETERANGAN DOKTER\n"
             "Menerangkan pelamar penyandang disabilitas fisik sesuai UU No. 8 Tahun 2016, "
             "tidak memerlukan bantuan orang lain dan tidak menggunakan alat bantu khusus maupun kursi roda dalam bekerja."
         )
         f_dis = inspect_document_rules("disabilitas", dis_neg, 1, self.quality_ok)
-        self.assertFalse(any(f["tms_id"] == "6d" for f in f_dis), f_dis)
+        self.assertFalse(any(f["tms_id"] in ("6e", "6f") for f in f_dis), f_dis)
         self.assertTrue(any(f["severity"] == "MS" and "Mandiri" in f["title"] for f in f_dis), f_dis)
 
 

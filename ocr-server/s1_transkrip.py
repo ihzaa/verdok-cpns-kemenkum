@@ -96,17 +96,51 @@ _IPK_COMPETING_LABEL_RE = re.compile(
 _IPK_COURSE_ROW_RE = re.compile(r"^\s*\d{1,3}\s*[.)]\s+[A-Za-z0-9]", re.IGNORECASE)
 
 _PRODI_LABEL_RE = re.compile(
-    r"^(?:program\s+studi(?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\b",
+    r"^(?:progr[a4][mnl1i]{1,2}\s+stud[i1l](?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\b",
     re.IGNORECASE,
 )
 _PRODI_MIDLINE_LABEL_RE = re.compile(
-    r"\b(?:program\s+studi(?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\s*[:=]\s*",
+    r"\b(?:progr[a4][mnl1i]{1,2}\s+stud[i1l](?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\s*[:=]\s*",
+    re.IGNORECASE,
+)
+_PRODI_MIDLINE_NOCOLON_RE = re.compile(
+    r"\bprogr[a4][mnl1i]{1,2}\s+stud[i1l](?:\s*/\s*study\s+program)?\s+",
     re.IGNORECASE,
 )
 _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE = re.compile(
-    r"\b(?:ketua|kepala|koordinator|sekretaris|kaprodi|akreditasi|terakreditasi|sertifikat|sk|peringkat|status)\s*$",
+    r"\b(?:ketua|kepala|koordinator|sekretaris|kaprodi|akreditasi|terakreditasi|sertifikat|sk|peringkat|status|fakultas|lulusan|mahasiswa|kurikulum|nomor|no\.?)\s*$",
     re.IGNORECASE,
 )
+_PRODI_NOCOLON_BAD_CONT_RE = re.compile(
+    r"^(?:terakreditasi|akreditasi|berakreditasi|peringkat|status|dengan|pada|di\b|ini\b|yang\b|adalah\b|telah\b|sudah\b|dan\b|atau\b|dari\b|untuk\b|nomor|no\.)",
+    re.IGNORECASE,
+)
+_PRODI_HEADER_END_RE = re.compile(
+    r"(?:^\s*(?:no\.?\s+kode|kode\s+mk|mata\s+kuliah|course\s+code|semester\s+[i1v])\b|\bsks\b.*\bnilai\b|\bbobot\b.*\bmutu\b)",
+    re.IGNORECASE,
+)
+_PRODI_COURSE_ROW_RE = re.compile(
+    r"^\s*\d{1,3}\s*[.)]?\s+[A-Z]{2,6}[\s\-]?\d{2,6}\b|^\s*\d{1,3}\s*[.)]\s+",
+    re.IGNORECASE,
+)
+_PRODI_SYARIAH_HEADER_FALLBACK_RE = re.compile(
+    r"\b("
+    r"hukum\s+ekonomi\s+syar[i1l]?['’`]?ah(?:\s*\([^)\n]{1,30}\))?"
+    r"|hukum\s+keluarga(?:\s+islam)?(?:\s*\([^)\n]{1,30}\))?"
+    r"|(?:al[\s\-]*)?ahwal\s+(?:al[\s\-]*)?syakh?shiy+ah"
+    r"|hukum\s+pidana\s+islam(?:\s*\([^)\n]{1,30}\))?"
+    r"|hukum\s+tata\s+negara(?:\s+islam|\s*\(?\s*siyasah[^)\n]*\)?)"
+    r"|siyasah\s+syar[i1l]?iy+ah"
+    r"|perbandingan\s+ma[hz]{1,2}ab(?:\s+dan\s+hukum)?"
+    r"|ilmu\s+falak"
+    r")(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_FAKULTAS_SYARIAH_RE = re.compile(
+    r"\bfakultas\s*[:=\-]?\s*(?:ilmu\s+)?syar[i1l]?['’`]?ah\b",
+    re.IGNORECASE,
+)
+_NON_SYARIAH_HUKUM_REF_RE = re.compile(r"^(?:ilmu\s+)?hukum$", re.IGNORECASE)
 _PRODI_BLEED_RE = re.compile(
     r"\b(?:fakultas|faculty|jenjang|strata|nim|npm|nomor\s+induk|no\.?\s*ijazah|tanggal\s+lulus|"
     r"tahun\s+lulus|akreditasi|terakreditasi|peminatan|konsentrasi|tempat|ttl|ipk)\b",
@@ -634,6 +668,36 @@ def extract_prodi_from_transkrip(text: str) -> str:
                     raw = rest
                     break
             if raw:
+                break
+
+    if not raw:
+        # Pass 2b: 2-column transcript lines where OCR dropped the faint ':' after "Program Studi"
+        # (e.g. "NIM 201900123   PROGRAM STUDI HUKUM EKONOMI SYAR'AH (MUAMALAH)")
+        for line in lines:
+            for m in _PRODI_MIDLINE_NOCOLON_RE.finditer(line):
+                prefix = line[: m.start()]
+                if _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE.search(prefix):
+                    continue
+                rest = _clean_field(line[m.end() :])
+                if rest and not _PRODI_STOP_LINE_RE.match(rest) and not _PRODI_NOCOLON_BAD_CONT_RE.match(rest):
+                    raw = rest
+                    break
+            if raw:
+                break
+
+    if not raw:
+        # Pass 3: Header fallback for unmistakable Hukum Islam/Syariah prodi names when OCR split
+        # label & value columns across lines or garbled the "Program Studi" label.
+        for line in lines[:25]:
+            if _PRODI_HEADER_END_RE.search(line):
+                break
+            if _PRODI_COURSE_ROW_RE.match(line):
+                continue
+            if re.match(r"^\s*fakultas\b", line, re.IGNORECASE):
+                continue
+            m_sy = _PRODI_SYARIAH_HEADER_FALLBACK_RE.search(line)
+            if m_sy:
+                raw = _clean_field(m_sy.group(1))
                 break
 
     if not raw:
@@ -2025,6 +2089,25 @@ def evaluate_s1_transkrip_document(
                     "severity": "WARN",
                     "title": f"Beda Prodi: Transkrip \"{prodi_found}\" vs SSCASN \"{ref_prodi}\"",
                     "detail": "Periksa nomenklatur Program Studi pada Transkrip asli vs SSCASN & Kompulir Kualdik (TMS 3m jika tidak sesuai jabatan).",
+                    "tms_id": "3m",
+                })
+        elif not prodi_found and ref_prodi:
+            ref_core = _norm_prodi_core(ref_prodi)
+            header_lines: list[str] = []
+            for ln in (tr_text or "").splitlines()[:25]:
+                if _PRODI_HEADER_END_RE.search(ln):
+                    break
+                header_lines.append(ln)
+            header_slice = "\n".join(header_lines)
+            if _NON_SYARIAH_HUKUM_REF_RE.match(ref_core) and _FAKULTAS_SYARIAH_RE.search(header_slice):
+                prodi_matches_ref = False
+                findings.append({
+                    "severity": "WARN",
+                    "title": "Terdeteksi 'Fakultas Syariah' pada Transkrip — Cek Prodi Asli (Bukan S-1 Hukum Umum?)",
+                    "detail": (
+                        f"Header Transkrip mencantumkan Fakultas Syariah sedangkan SSCASN \"{ref_prodi}\" dan Program Studi belum terbaca otomatis. "
+                        "Periksa Prodi asli di Transkrip (Hukum Ekonomi Syariah / Hukum Keluarga Islam / dll. TMS 3n pada Analis KI & Pemeriksa Merek)."
+                    ),
                     "tms_id": "3m",
                 })
 

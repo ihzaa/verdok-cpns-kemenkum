@@ -168,8 +168,6 @@
         "S-1 Hukum Pidana Islam (Jinayah)",
         "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
         "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
-        "S-1 Ilmu Falak",
-        "S-1 Perbandingan Mahzab",
         "S-1 Hukum Administrasi Negara"
       ],
       "prodi_ms_equivalents": {
@@ -178,8 +176,6 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
-          "S-1 Ilmu Falak",
-          "S-1 Perbandingan Mahzab",
           "S-1 Hukum Administrasi Negara"
         ],
         "S-1 Hukum": [
@@ -187,13 +183,13 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
-          "S-1 Ilmu Falak",
-          "S-1 Perbandingan Mahzab",
           "S-1 Hukum Administrasi Negara"
         ]
       },
       "prodi_dibahas": [],
       "prodi_tms": [
+        "S-1 Ilmu Falak",
+        "S-1 Perbandingan Mahzab",
         "S-1 Hukum Bisnis, Sekolah Bisnis dan Ekonomi/ Hukum Bisnis"
       ],
       "prodi_bpk_ref": []
@@ -207,8 +203,6 @@
         "S-1 Hukum Pidana Islam (Jinayah)",
         "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
         "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
-        "S-1 Ilmu Falak",
-        "S-1 Perbandingan Mahzab",
         "S-1 Hukum Administrasi Negara"
       ],
       "prodi_ms_equivalents": {
@@ -217,8 +211,6 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
-          "S-1 Ilmu Falak",
-          "S-1 Perbandingan Mahzab",
           "S-1 Hukum Administrasi Negara"
         ],
         "S-1 Hukum": [
@@ -226,13 +218,13 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
-          "S-1 Ilmu Falak",
-          "S-1 Perbandingan Mahzab",
           "S-1 Hukum Administrasi Negara"
         ]
       },
       "prodi_dibahas": [],
       "prodi_tms": [
+        "S-1 Ilmu Falak",
+        "S-1 Perbandingan Mahzab",
         "S-1 Hukum Bisnis, Sekolah Bisnis dan Ekonomi/ Hukum Bisnis"
       ],
       "prodi_bpk_ref": []
@@ -246,8 +238,6 @@
         "S-1 Hukum Pidana Islam (Jinayah)",
         "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
         "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
-        "S-1 Ilmu Falak",
-        "S-1 Perbandingan Mahzab",
         "S-1 Hukum Administrasi Negara"
       ],
       "prodi_ms_equivalents": {
@@ -256,8 +246,6 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
-          "S-1 Ilmu Falak",
-          "S-1 Perbandingan Mahzab",
           "S-1 Hukum Administrasi Negara"
         ],
         "S-1 Hukum": [
@@ -265,8 +253,6 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
-          "S-1 Ilmu Falak",
-          "S-1 Perbandingan Mahzab",
           "S-1 Hukum Administrasi Negara"
         ]
       },
@@ -275,6 +261,8 @@
       ],
       "prodi_tms": [
         "S-1 Hukum Acara Peradilan dan Kekeluargaan",
+        "S-1 Ilmu Falak",
+        "S-1 Perbandingan Mahzab",
         "S-1 Hukum Bisnis, Sekolah Bisnis dan Ekonomi"
       ],
       "prodi_bpk_ref": []
@@ -287,6 +275,7 @@
         "S-1 Teknik Mesin",
         "S-1 Teknik Perancangan dan Konstruksi Mesin",
         "S-1 Ekonomi Pembangunan",
+        "S-1 Ilmu Ekonomi dan Studi Pembangunan",
         "S-1 Manajemen",
         "S-1 Manajemen Ekonomi",
         "S-1 Teknik Elektro",
@@ -326,6 +315,9 @@
         "S-1 Teknik Mesin": [
           "S-1 Teknik Perancangan dan Konstruksi Mesin"
         ],
+        "S-1 Ekonomi Pembangunan": [
+          "S-1 Ilmu Ekonomi dan Studi Pembangunan"
+        ],
         "S-1 Manajemen": [
           "S-1 Manajemen Ekonomi"
         ],
@@ -364,7 +356,9 @@
       "prodi_dibahas": [
         "S-1 TEKNIK ELEKTRO INDUSTRI",
         "S-1 Teknik Kimia",
+        "S-1 Televisi dan Film",
         "S-1 Komunikasi dan Pengembangan Masyarakat",
+        "S-1 biologi terapan",
         "S-1 Seni Rupa Murni"
       ],
       "prodi_tms": [
@@ -423,6 +417,7 @@
         "S-1 Teknik Mesin",
         "S-1 Teknik Industri",
         "S-1 Teknik Sipil",
+        "S-1 teknik Sipil dan Lingkungan",
         "S-1 Teknik Biomedis",
         "S-1 Teknik Biomedik",
         "S-1 Biologi",
@@ -459,12 +454,14 @@
         "S-1 Teknik Sistem Perkapalan",
         "S-1 Biomedik",
         "S-1 Biomedis",
+        "S-1 Ilmu Biomedis",
         "S-1 Teknik Nuklir",
         "S-1 Teknik Lingkungan",
         "S-1 Teknik Energi Terbarukan",
         "S-1 Teknik Bioproses",
         "S-1 Teknologi Bioproses",
         "S-1 Teknik Kelautan",
+        "S-1 Ilmu dan Teknologi Kelautan",
         "S-1 Perikanan",
         "S-1 Ilmu Perikanan",
         "S-1 Teknik Perkapalan",
@@ -473,6 +470,9 @@
         "S-1 Biokimia"
       ],
       "prodi_ms_equivalents": {
+        "S-1 Teknik Sipil": [
+          "S-1 teknik Sipil dan Lingkungan"
+        ],
         "S-1 Teknik Biomedis": [
           "S-1 Teknik Biomedik"
         ],
@@ -507,10 +507,14 @@
           "S-1 Rekayasa Tekstil"
         ],
         "S-1 Biomedik": [
-          "S-1 Biomedis"
+          "S-1 Biomedis",
+          "S-1 Ilmu Biomedis"
         ],
         "S-1 Teknik Bioproses": [
           "S-1 Teknologi Bioproses"
+        ],
+        "S-1 Teknik Kelautan": [
+          "S-1 Ilmu dan Teknologi Kelautan"
         ],
         "S-1 Perikanan": [
           "S-1 Ilmu Perikanan"
@@ -522,6 +526,8 @@
         ]
       },
       "prodi_dibahas": [
+        "S-1 Teknik Mesin dan Biosistem",
+        "S-1 Manajemen Rekayasa",
         "S-1 Rekayasa Nanoteknologi",
         "S-1 Teknik Pesawat Udara",
         "S-1 Rekayasa Minyak dan Gas",
@@ -532,8 +538,9 @@
         "S-1 Teknik Geofisika",
         "S-1 Teknokimia Nuklir",
         "S-1 Ilmu Kelautan",
-        "S-1 Perikanan Budidaya",
         "S-1 Perikanan Tangkap",
+        "S-1 Perikanan Budidaya",
+        "S-1 Agribisnis Perikanan",
         "S-1 Teknik Konstruksi Perkapalan",
         "S-1 Mekanisme Pertanian"
       ],
@@ -619,6 +626,7 @@
         "D-IV Teknologi Rekayasa Internet",
         "D-IV Teknologi Rekayasa Komputer dan Jaringan",
         "D-IV Ilmu Informatika",
+        "D-IV TEKNIK KOMPUTER DAN JARINGAN",
         "D-IV Teknik Komputer dan Informatika",
         "S-1 Teknologi Informasi",
         "S-1 Teknik Informatika",
@@ -642,6 +650,9 @@
           "D-IV Teknologi Rekayasa Komputer dan Jaringan",
           "D-IV Teknologi Rekayasa Komputer"
         ],
+        "D-IV Ilmu Informatika": [
+          "D-IV TEKNIK KOMPUTER DAN JARINGAN"
+        ],
         "S-1 Teknik Informatika": [
           "S-1 PJJ Teknik Informatika"
         ],
@@ -653,8 +664,8 @@
         "D-IV Teknologi Rekayasa Multimedia",
         "D-IV TEKNOLOGI REKAYASA PERANGKAT LUNAK",
         "D-IV Teknik Informatika Multimedia",
-        "D-IV TEKNIK KOMPUTER DAN JARINGAN",
-        "S-1 Sistem dan Teknologi Informasi"
+        "S-1 Sistem dan Teknologi Informasi",
+        "S-1 Sistem Telekomunikasi"
       ],
       "prodi_tms": [
         "D-IV Sistem Informasi Industri Otomotif",
@@ -715,6 +726,7 @@
         "S-1 Manajemen",
         "S-1 Ekonomi Manajemen",
         "S-1 Ekonomi",
+        "S-1 Ilmu Ekonomi dan Studi Pembangunan",
         "S-1 Ekonomi Pembangunan",
         "S-1 Ilmu Ekonomi",
         "S-1 Ilmu Politik",
@@ -738,6 +750,7 @@
           "S-1 Ekonomi Manajemen"
         ],
         "S-1 Ekonomi": [
+          "S-1 Ilmu Ekonomi dan Studi Pembangunan",
           "S-1 Ekonomi Pembangunan",
           "S-1 Ilmu Ekonomi"
         ],
@@ -756,7 +769,10 @@
           "S-1 Ilmu Administrasi Publik"
         ]
       },
-      "prodi_dibahas": [],
+      "prodi_dibahas": [
+        "S-1 Manajemen dan Kebijakan Publik",
+        "Ilmu Komunikasi Islam"
+      ],
       "prodi_tms": [
         "S-1 Manajemen Bisnis Syariah",
         "S-1 Manajemen Bisnis",
@@ -771,11 +787,13 @@
       "prodi_ms": [
         "D-III Administrasi Tata Perkantoran",
         "D-III Administrasi Keuangan",
+        "D-III Administrasi Keuangan & Perbankan",
         "D-III Manajemen Perkantoran",
         "D-III Manajemen Kepegawaian",
         "D-III Manajemen SDM",
         "D-III Administrasi Perkantoran",
         "D-III Administrasi Bisnis",
+        "D-III Ilmu Administrasi Bisnis",
         "D-III Administrasi Negara",
         "D-III Administrasi Publik",
         "D-III Administrasi",
@@ -803,8 +821,14 @@
         "D-III Teknik Komputer"
       ],
       "prodi_ms_equivalents": {
+        "D-III Administrasi Keuangan": [
+          "D-III Administrasi Keuangan & Perbankan"
+        ],
         "D-III Manajemen Kepegawaian": [
           "D-III Manajemen SDM"
+        ],
+        "D-III Administrasi Bisnis": [
+          "D-III Ilmu Administrasi Bisnis"
         ],
         "D-III Administrasi": [
           "D-III Manajemen Administrasi"
@@ -832,7 +856,6 @@
         ]
       },
       "prodi_dibahas": [
-        "D-III Ilmu Administrasi Bisnis",
         "D-III Keuangan Publik"
       ],
       "prodi_tms": [
@@ -992,7 +1015,7 @@
       "id": "3f",
       "group": "3",
       "dokumen": "TRANSKRIP / DAFTAR NILAI",
-      "alasan": "TRANSKRIP / DAFTAR NILAI: DOKUMEN YANG DIUNGGAH TIDAK SESUAI PERSYARATAN (MENGGUNAKAN SKL / TRANSKIP NILAI SEMENTARA)",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: DOKUMEN YANG DIUNGGAH TIDAK SESUAI PERSYARATAN (MENGGUNAKAN SKHU/ SKHUN / SKL / TRANSKIP NILAI SEMENTARA)",
       "catatan": ""
     },
     {
@@ -1202,18 +1225,32 @@
       "id": "6c",
       "group": "6",
       "dokumen": "SURAT KETERANGAN DISABILITAS",
-      "alasan": "SURAT KETERANGAN DISABILITAS: PERSYARATAN DISABILITAS YANG DITENTUKAN ADALAH DISABILITAS FISIK (UU NO. 8/2016), BERDASARKAN PEMERIKSAAN MEDIS SAUDARA BUKAN MERUPAKAN PENYANDANG DISABILITAS FISIK",
+      "alasan": "SURAT KETERANGAN DISABILITAS: TIDAK DIBUBUHI CAP BASAH DAN/ATAU TIDAK ADA NAMA DOKTER YANG MENANDATANGANI SURAT KETERANGAN",
       "catatan": ""
     },
     {
       "id": "6d",
       "group": "6",
       "dokumen": "SURAT KETERANGAN DISABILITAS",
-      "alasan": "SURAT KETERANGAN DISABILITAS: KONDISI DISABILITAS FISIK TIDAK SESUAI KRITERIA KEMANDIRIAN PELAKSANAAN PEKERJAAN (MASIH MEMERLUKAN BANTUAN ORANG LAIN ATAU ALAT BANTU KHUSUS SEPERTI TONGKAT)",
+      "alasan": "SURAT KETERANGAN DISABILITAS: PERSYARATAN DISABILITAS YANG DITENTUKAN ADALAH DISABILITAS FISIK (UU NO. 8/2016), BERDASARKAN PEMERIKSAAN MEDIS SAUDARA BUKAN MERUPAKAN PENYANDANG DISABILITAS FISIK",
       "catatan": ""
     },
     {
       "id": "6e",
+      "group": "6",
+      "dokumen": "SURAT KETERANGAN DISABILITAS",
+      "alasan": "SURAT KETERANGAN DISABILITAS: MENERANGKAN KONDISI DISABILITAS FISIK TIDAK SESUAI KRITERIA KEMANDIRIAN PELAKSANAAN PEKERJAAN (DERAJAT DUA/MASIH MEMERLUKAN BANTUAN ORANG LAIN ATAU ALAT BANTU KHUSUS SEPERTI TONGKAT)",
+      "catatan": ""
+    },
+    {
+      "id": "6f",
+      "group": "6",
+      "dokumen": "SURAT KETERANGAN DISABILITAS",
+      "alasan": "SURAT KETERANGAN DISABILITAS: KONDISI DISABILITAS FISIK TIDAK SESUAI KRITERIA KEMANDIRIAN PELAKSANAAN PEKERJAAN (MASIH MEMERLUKAN BANTUAN ORANG LAIN ATAU ALAT BANTU KHUSUS SEPERTI TONGKAT)",
+      "catatan": ""
+    },
+    {
+      "id": "6g",
       "group": "6",
       "dokumen": "SURAT KETERANGAN DISABILITAS",
       "alasan": "SURAT KETERANGAN DISABILITAS: TIDAK MENERANGKAN SECARA JELAS JENIS KEDISABILITASAN PELAMAR",
@@ -1245,6 +1282,13 @@
       "group": "7",
       "dokumen": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS)",
       "alasan": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS): VIDEO TIDAK MEMPERLIHATKAN KONDISI FISIK PELAMAR SECARA VISUAL ATAU TIDAK MENGGAMBARKAN AKTIVITAS SESUAI JABATAN YANG DILAMAR",
+      "catatan": ""
+    },
+    {
+      "id": "7e",
+      "group": "7",
+      "dokumen": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS)",
+      "alasan": "VIDEO KEGIATAN SEHARI-HARI (FORMASI DISABILITAS): VIDEO MEMPERLIHATKAN BAHWA PELAMAR TIDAK HANYA MEMILIKI JENIS DISABILITAS FISIK (JENIS DISABILITAS SEBAGAIMANA DIATUR DALAM UNDANG-UNDANG NO.8 TAHUN 2016 TENTANG PENYANDANG DISABILITAS)",
       "catatan": ""
     },
     {

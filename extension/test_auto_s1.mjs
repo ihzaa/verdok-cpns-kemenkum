@@ -738,7 +738,7 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
   );
 
   // Case 7: Analis KI where SSCASN says 'S-1 HUKUM' and Transkrip OCR says 'Hukum Ekonomi Syariah' (Col F DISEPAKATI TMS 3n PermenPANRB 19/2026)
-  // -> blocks Auto-Valid, does NOT falsely auto-select TMS dropdown from OCR alone (guards against Konsentrasi/Peminatan)
+  // -> promotes Beda Prodi finding to decisive TMS 3n, blocks Auto-Valid, and does NOT falsely auto-select TMS dropdown from OCR alone
   const c7 = buildSidepanelE2E({
     pageData: {
       ...basePageData,
@@ -772,6 +772,81 @@ test("End-to-end Mode Cepat S-1 passes rich S-1 reference_json, auto-toggles Val
     c7.sentMessages.some((m) => m.type === "SELECT_DOC_TMS_REASON" && m.docKind === "transkrip"),
     false,
     "OCR-only prodi mismatch must stay human-verified before selecting TMS dropdown"
+  );
+
+  // Case 8: Pemeriksa Desain Industri where SSCASN says 'S-1 DESAIN KOMUNIKASI VISUAL' and Transkrip + Akred say 'Seni Rupa'
+  // (S-1 Seni Rupa IS MS for Pemeriksa Desain Industri!) -> reconciles BOTH findings to decisive MS and allows Auto-Valid!
+  const c8 = buildSidepanelE2E({
+    pageData: {
+      ...basePageData,
+      jabatan: "Pemeriksa Desain Industri Ahli Pertama",
+      prodi: "S-1 DESAIN KOMUNIKASI VISUAL",
+    },
+    excelRec: {
+      ...baseExcelRec,
+      jabatan: "Pemeriksa Desain Industri Ahli Pertama",
+      pendidikan: "S-1 DESAIN KOMUNIKASI VISUAL",
+    },
+    ocrTranskripResp: {
+      ...cleanTranskrip,
+      checks: {
+        ...cleanTranskrip.checks,
+        prodi_found: "Seni Rupa",
+        prodi_matches_ref: false,
+        akred_prodi_checked: true,
+        akred_prodi_found: "Seni Rupa",
+        akred_prodi_matches_ref: false,
+      },
+      findings: [
+        { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+        { severity: "WARN", title: 'Beda Prodi: Transkrip "Seni Rupa" vs SSCASN "S-1 DESAIN KOMUNIKASI VISUAL"', tms_id: "3m" },
+        { severity: "WARN", title: 'Prodi pada Akreditasi Berbeda: "Seni Rupa" vs SSCASN "S-1 DESAIN KOMUNIKASI VISUAL"', tms_id: "4d" },
+      ],
+    },
+    ocrLamaranResp: cleanLamaran,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  c8.getEl("btnModeS1").listeners.click[0]();
+  await c8.getEl("btnQuickSlta").listeners.click[0]();
+  assert.ok(
+    c8.sentMessages.some((m) => m.type === "SET_DOC_VALID"),
+    "Pemeriksa Desain Industri with Transkrip 'Seni Rupa' (MS) vs SSCASN DKV must reconcile to MS and allow Auto-Valid"
+  );
+
+  // Case 9: Analis KI where SSCASN says 'S-1 DESAIN KOMUNIKASI VISUAL' and Transkrip says 'Seni Rupa'
+  // (matches Kompulir Col E 'S-1 Seni Rupa Murni') -> blocks Auto-Valid and surfaces explicit Kompulir WARN (not generic Beda Prodi)
+  const c9 = buildSidepanelE2E({
+    pageData: {
+      ...basePageData,
+      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
+      prodi: "S-1 DESAIN KOMUNIKASI VISUAL",
+    },
+    excelRec: {
+      ...baseExcelRec,
+      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
+      pendidikan: "S-1 DESAIN KOMUNIKASI VISUAL",
+    },
+    ocrTranskripResp: {
+      ...cleanTranskrip,
+      checks: {
+        ...cleanTranskrip.checks,
+        prodi_found: "Seni Rupa",
+        prodi_matches_ref: false,
+      },
+      findings: [
+        { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+        { severity: "WARN", title: 'Beda Prodi: Transkrip "Seni Rupa" vs SSCASN "S-1 DESAIN KOMUNIKASI VISUAL"', tms_id: "3m" },
+      ],
+    },
+    ocrLamaranResp: cleanLamaran,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  c9.getEl("btnModeS1").listeners.click[0]();
+  await c9.getEl("btnQuickSlta").listeners.click[0]();
+  assert.equal(
+    c9.sentMessages.some((m) => m.type === "SET_DOC_VALID"),
+    false,
+    "Analis KI with Transkrip 'Seni Rupa' (Kompulir Dibahas) must block Auto-Valid"
   );
 });
 

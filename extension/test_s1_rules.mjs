@@ -473,17 +473,22 @@ test("KOMPULIR KUALDIK update (9 Dec 2026): decided MS (Col D), decided TMS (Col
     ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Muamalah", "S-1"],
     ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Tata Negara", "S-1"],
     ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Siyasah Syariyyah", "S-1"],
-    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Perbandingan Mahzab", "S-1"],
     ["Analis Hukum Ahli Pertama", "S-1 Hukum Keluarga Islam", "S-1"],
     ["Analis Hukum Ahli Pertama", "S-1 Ahwal Syakhshiyah", "S-1"],
     ["Analis Hukum Ahli Pertama", "S-1 Hukum Pidana Islam", "S-1"],
     ["Analis Hukum Ahli Pertama", "S-1 Jinayah", "S-1"],
     ["Analis Hukum Ahli Pertama", "S-1 Hukum Administrasi Negara", "S-1"],
-    ["Analis Hukum Ahli Pertama", "S-1 Ilmu Falak", "S-1"],
     ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1"],
-    ["Penyuluh Hukum Ahli Pertama", "S-1 Perbandingan Mahzab", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Ilmu Ekonomi dan Studi Pembangunan", "S-1"],
     ["Pemeriksa Paten Ahli Pertama", "S-1 Agribisnis", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Ilmu Biomedis", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Ilmu dan Teknologi Kelautan", "S-1"],
+    ["Pemeriksa Paten Ahli Pertama", "S-1 Teknik Sipil dan Lingkungan", "S-1"],
+    ["Pranata Komputer Ahli Pertama", "D-IV Teknik Komputer dan Jaringan", "D-IV"],
+    ["Penelaah Teknis Kebijakan", "S-1 Ilmu Ekonomi dan Studi Pembangunan", "S-1"],
     ["Pengolah Data dan Informasi", "D-III Manajemen SDM", "D-III"],
+    ["Pengolah Data dan Informasi", "D-III Ilmu Administrasi Bisnis", "D-III"],
+    ["Pengolah Data dan Informasi", "D-III Administrasi Keuangan & Perbankan", "D-III"],
     ["Widyaiswara Ahli Pertama", "S-2 Magister Manajemen", "S-2"],
     ["Widyaiswara Ahli Pertama", "S-2 Magister Manajemen Sistem Informasi", "S-2"],
     ["Widyaiswara Ahli Pertama", "S-2 Manajemen dan Kebijakan Publik", "S-2"],
@@ -562,8 +567,14 @@ test("KOMPULIR KUALDIK update (9 Dec 2026): decided MS (Col D), decided TMS (Col
     ["Widyaiswara Ahli Pertama", "S-2 Psikologi Terapan", "S-2", "3m"],
     ["Widyaiswara Ahli Pertama", "S-2 Psikologi Sains", "S-2", "3m"],
     ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Bisnis", "S-1", "3m"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Ilmu Falak", "S-1", "3m"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Perbandingan Mahzab", "S-1", "3m"],
     ["Analis Hukum Ahli Pertama", "S-1 Hukum Bisnis", "S-1", "3m"],
+    ["Analis Hukum Ahli Pertama", "S-1 Ilmu Falak", "S-1", "3m"],
+    ["Analis Hukum Ahli Pertama", "S-1 Perbandingan Mahzab", "S-1", "3m"],
     ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Bisnis", "S-1", "3m"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Ilmu Falak", "S-1", "3m"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Perbandingan Mahzab", "S-1", "3m"],
     ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Acara Peradilan dan Kekeluargaan", "S-1", "3m"],
     ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Hukum Keluarga Islam", "S-1", "3n"],
     ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Hukum Ekonomi Syariah", "S-1", "3n"],
@@ -1580,6 +1591,11 @@ test("14 Dec 2026 XLSX & PermenPANRB 19/2026 sync: shifted TMS IDs (2o, 3g-3w, 8
   const tpl3u = RULES.tms_templates.find((t) => t.id === "3u");
   const tpl3v = RULES.tms_templates.find((t) => t.id === "3v");
   const tpl3w = RULES.tms_templates.find((t) => t.id === "3w");
+  const tpl6c = RULES.tms_templates.find((t) => t.id === "6c");
+  const tpl6d = RULES.tms_templates.find((t) => t.id === "6d");
+  const tpl6f = RULES.tms_templates.find((t) => t.id === "6f");
+  const tpl6g = RULES.tms_templates.find((t) => t.id === "6g");
+  const tpl7e = RULES.tms_templates.find((t) => t.id === "7e");
   const tpl8c = RULES.tms_templates.find((t) => t.id === "8c");
   const tpl8f = RULES.tms_templates.find((t) => t.id === "8f");
   const tpl8g = RULES.tms_templates.find((t) => t.id === "8g");
@@ -1599,6 +1615,11 @@ test("14 Dec 2026 XLSX & PermenPANRB 19/2026 sync: shifted TMS IDs (2o, 3g-3w, 8
   assert.match(tpl3u?.alasan || "", /SEKOLAH LUAR NEGERI \(SLTA\)/i);
   assert.match(tpl3v?.alasan || "", /HANYA NILAI RAPOR/i);
   assert.match(tpl3w?.alasan || "", /TIDAK DALAM BAHASA INDONESIA/i);
+  assert.match(tpl6c?.alasan || "", /CAP BASAH.*NAMA DOKTER/i);
+  assert.match(tpl6d?.alasan || "", /BUKAN MERUPAKAN PENYANDANG DISABILITAS FISIK/i);
+  assert.match(tpl6f?.alasan || "", /KEMANDIRIAN PELAKSANAAN PEKERJAAN/i);
+  assert.match(tpl6g?.alasan || "", /TIDAK MENERANGKAN SECARA JELAS JENIS KEDISABILITASAN/i);
+  assert.match(tpl7e?.alasan || "", /TIDAK HANYA MEMILIKI JENIS DISABILITAS FISIK/i);
   assert.equal(tpl8c?.dokumen, "SURAT KETERANGAN OAP");
   assert.match(tpl8c?.alasan || "", /CAP BASAH/i);
   assert.match(tpl8f?.alasan || "", /DISDUKCAPIL/i);

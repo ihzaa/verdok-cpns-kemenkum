@@ -260,15 +260,19 @@ function buildHighlightOverrides({
   }
 
   if (dt === "transkrip") {
-    if (prodiCheck?.severity === "TMS" || prodiOcrCheck?.severity === "TMS") {
+    const effProdiCheck = prodiOcrCheck || prodiCheck;
+    if (effProdiCheck?.severity === "TMS") {
       pushOverride("prodi", "TMS", "Prodi TMS!");
-    } else if (prodiCheck?.severity === "WARN" || prodiOcrCheck?.severity === "WARN") {
+    } else if (effProdiCheck?.severity === "WARN") {
       pushOverride("prodi", "WARN", "Prodi Kompulir!");
-    } else if (prodiCheck?.severity === "MS" && ocrData?.checks?.prodi_matches_ref === true) {
-      // Only push MS override if backend had non-MS (e.g. Kompulir Col C <-> Col D MS reconciliation)
+    } else if (effProdiCheck?.severity === "MS" && ocrData?.checks?.prodi_matches_ref === true) {
+      // Only push MS override if backend had non-MS (e.g. Kompulir Col C <-> Col D or Transcript-MS reconciliation)
       pushOverride("prodi", "MS", "OK Prodi", true);
     }
-    if (prodiCheck?.severity === "MS" && ocrData?.checks?.akred_prodi_matches_ref === true) {
+    if (
+      (prodiOcrCheck?.severity === "MS" || prodiCheck?.severity === "MS") &&
+      ocrData?.checks?.akred_prodi_matches_ref === true
+    ) {
       pushOverride("akred_scope", "MS", "OK Prodi Akred", true);
     }
     if (ipkCheck?.severity === "TMS") {
@@ -675,6 +679,7 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
       applicantNama,
       applicantTglLahir,
       applicantTglLahirIjazah,
+      jabatan = "",
       jenjang = "",
       formasi = "",
       mode = "replace",
@@ -766,10 +771,20 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
         };
       }
     }
+    const hasReconciledOcrProdiAlert = Boolean(
+      Array.isArray(transkripData?.findings) &&
+        transkripData.findings.some(
+          (f) =>
+            f &&
+            (f.severity === "TMS" || f.severity === "WARN") &&
+            (f.ocr_prodi_only || /Fakultas Syariah/i.test(String(f.title || "")))
+        )
+    );
+    const effectiveBioProdiCheck = hasReconciledOcrProdiAlert && prodiCheck?.severity === "MS" ? null : prodiCheck;
     const includeBiodata =
       mode === "replace" || source === "biodata" || "usiaChecks" in (opts || {}) || Boolean(prodiCheck || ipkCheck || cumCheck);
     const biodataFindings = includeBiodata
-      ? [...(Array.isArray(usiaChecks) ? usiaChecks : []), prodiCheck, ipkCheck, cumCheck].filter(Boolean)
+      ? [...(Array.isArray(usiaChecks) ? usiaChecks : []), effectiveBioProdiCheck, ipkCheck, cumCheck].filter(Boolean)
       : undefined;
 
     if (includeBiodata || Object.keys(inspectorDocs).length > 0) {
@@ -795,12 +810,28 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
             ? (typeof $ === "function" ? $("inTglIjazah")?.value || "" : "") || CURRENT_SSCASN_IDENTITY?.tgl_lahir_ijazah || ""
             : ""
       ).trim();
+      const effJabatan = String(
+        jabatan ||
+          (isSameAsActivePanel
+            ? (typeof $ === "function" ? $("inJabatan")?.value || "" : "") || CURRENT_APPLICANT_META?.jabatan || ""
+            : "")
+      ).trim();
+      const trSourceData =
+        transkripData?.ok && !transkripData?.corrupt
+          ? transkripData
+          : docData?.ok && !docData?.corrupt && String(docData?.doc_type || docType || "").toLowerCase() === "transkrip"
+            ? docData
+            : null;
+      const hasProdiOcrInfo = Boolean(trSourceData?.checks && "prodi_found" in trSourceData.checks);
+      const effProdiOcrFound = hasProdiOcrInfo ? String(trSourceData.checks.prodi_found || "").trim() : undefined;
       const inspectorPayload = {
         type: "UPDATE_FLOATING_INSPECTOR",
         applicantKey: cleanKey,
         ...(effApplicantNama ? { applicantNama: effApplicantNama } : {}),
         ...(effApplicantTglLahir ? { applicantTglLahir: effApplicantTglLahir } : {}),
         ...(effApplicantTglLahirIjazah ? { applicantTglLahirIjazah: effApplicantTglLahirIjazah } : {}),
+        ...(effJabatan ? { jabatan: effJabatan } : {}),
+        ...(hasProdiOcrInfo ? { prodiOcrFound: effProdiOcrFound, prodiOcrChecked: true } : {}),
         jenjang,
         formasi: effFormasi,
         mode: mode === "merge_source" ? "merge_source" : "replace",
@@ -1023,6 +1054,7 @@ function runVerification(opts = {}) {
       applicantNama,
       applicantTglLahir,
       applicantTglLahirIjazah,
+      jabatan,
       jenjang,
       formasi,
       mode: "merge_source",
@@ -1568,59 +1600,130 @@ function isStrongInlineAkredText(rawText) {
   return false;
 }
 
-function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck }) {
+function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck, jenjang = "" }) {
   const checks = transkripData?.checks;
   const prodiOcrFound = checks?.prodi_found || "";
+  const effJenjang =
+    String(jenjang || "").trim().toUpperCase() ||
+    (typeof inferJenjang === "function" ? inferJenjang(prodi, jabatan) : "") ||
+    "S-1";
+  const hasJabRule = Boolean(
+    jabatan &&
+      RULES &&
+      (typeof window.VerdokRulesEngine?.findJabatanRule === "function"
+        ? window.VerdokRulesEngine.findJabatanRule(RULES, jabatan)
+        : true)
+  );
   const prodiOcrCheck =
-    prodiOcrFound && jabatan
-      ? window.VerdokRulesEngine.checkProdi(jabatan, prodiOcrFound, "S-1", RULES)
+    prodiOcrFound && hasJabRule
+      ? window.VerdokRulesEngine.checkProdi(jabatan, prodiOcrFound, effJenjang, RULES)
       : null;
-  const isOfficialPair = (candProdi) => {
-    if (!candProdi || !prodi) return false;
+  const isOfficialPair = (candProdi, refCandidate = prodi) => {
+    if (!candProdi || !refCandidate) return false;
     if (typeof window.VerdokRulesEngine?.isOfficialMsEquivalentPair === "function") {
-      return window.VerdokRulesEngine.isOfficialMsEquivalentPair(jabatan, candProdi, prodi, RULES);
+      return window.VerdokRulesEngine.isOfficialMsEquivalentPair(jabatan, candProdi, refCandidate, RULES);
     }
-    return Boolean(window.VerdokRulesEngine?.isHukumSynonymPair?.(candProdi, prodi));
+    return Boolean(window.VerdokRulesEngine?.isHukumSynonymPair?.(candProdi, refCandidate));
+  };
+  const isSameBareProdi = (a, b) => {
+    const norm = (s) =>
+      String(s || "")
+        .toLowerCase()
+        .replace(
+          /^(?:s-?1|s-?2|d-?iv|d-?4|d-?iii|d-?3|sarjana(?:\s+terapan)?|diploma\s*(?:iv|iii|4|3)|magister)\s+/i,
+          ""
+        )
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+    const na = norm(a);
+    const nb = norm(b);
+    return Boolean(na && nb && na === nb);
   };
 
-  if (
-    checks?.prodi_matches_ref === false &&
-    prodiCheck?.severity === "MS" &&
-    prodiOcrCheck?.severity === "MS" &&
-    isOfficialPair(prodiOcrFound)
-  ) {
-    checks.prodi_matches_ref = true;
-    if (Array.isArray(transkripData.findings)) {
-      transkripData.findings = transkripData.findings.map((f) =>
-        f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
-          ? {
+  if (checks?.prodi_matches_ref === false && prodiOcrCheck) {
+    if (prodiOcrCheck.severity === "MS") {
+      checks.prodi_matches_ref = true;
+      const officialPair = prodiCheck?.severity === "MS" && isOfficialPair(prodiOcrFound);
+      if (Array.isArray(transkripData.findings)) {
+        transkripData.findings = transkripData.findings.map((f) => {
+          if (!(f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || ""))) return f;
+          if (officialPair) {
+            return {
               severity: "MS",
               title: `Prodi di Transkrip Sesuai (${prodiOcrFound} ↔ ${prodi} — Padanan Resmi MS)`,
               detail: `Program Studi "${prodiOcrFound}" pada Transkrip setara MS dengan "${prodi}" (Kompulir Kualdik / Kepdirjendikti 96/2025 & Surat BKN 8625/2026) untuk jabatan ${jabatan}.`,
               tms_id: "",
-            }
-          : f
-      );
+            };
+          }
+          const matchedNote = String(prodiOcrCheck.title || "").replace(/^Prodi\s+MS\s*[—-]\s*/i, "").trim();
+          const detailBody = String(prodiOcrCheck.detail || "").replace(/\.+$/, "").trim();
+          return {
+            severity: "MS",
+            title: `Prodi Transkrip MS: "${prodiOcrFound}"${matchedNote ? ` (${matchedNote})` : ""}`,
+            detail: `Program Studi "${prodiOcrFound}" pada Transkrip memenuhi syarat MS untuk ${jabatan}${detailBody ? ` (${detailBody})` : ""}. Input SSCASN berbeda ("${prodi}") diabaikan karena patokan mengikuti Transkrip asli.`,
+            tms_id: "",
+          };
+        });
+      }
+    } else if (prodiOcrCheck.severity === "TMS") {
+      if (Array.isArray(transkripData.findings)) {
+        transkripData.findings = transkripData.findings.map((f) =>
+          f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
+            ? {
+                severity: "TMS",
+                title: `Prodi Transkrip TMS: "${prodiOcrFound}" — ${prodiOcrCheck.title}`,
+                detail: `${prodiOcrCheck.detail} (Transkrip: "${prodiOcrFound}" • Input SSCASN: "${prodi}").`,
+                tms_id: prodiOcrCheck.tms_id || "3m",
+                ocr_prodi_only: true,
+              }
+            : f
+        );
+      }
+    } else if (prodiOcrCheck.severity === "WARN") {
+      if (Array.isArray(transkripData.findings)) {
+        transkripData.findings = transkripData.findings.map((f) =>
+          f && f.severity === "WARN" && /Beda Prodi:/i.test(f.title || "")
+            ? {
+                severity: "WARN",
+                title: `Prodi Transkrip "${prodiOcrFound}": ${prodiOcrCheck.title}`,
+                detail: `${prodiOcrCheck.detail} (Transkrip: "${prodiOcrFound}" • Input SSCASN: "${prodi}").`,
+                tms_id: prodiOcrCheck.tms_id || "3m",
+                ocr_prodi_only: true,
+              }
+            : f
+        );
+      }
     }
   }
 
   const akredProdiFound = checks?.akred_prodi_found || "";
+  const akredMatchesSscasnPair = prodiCheck?.severity === "MS" && isOfficialPair(akredProdiFound);
+  const akredMatchesTranscriptMs =
+    prodiOcrCheck?.severity === "MS" &&
+    (isSameBareProdi(akredProdiFound, prodiOcrFound) || isOfficialPair(akredProdiFound, prodiOcrFound));
   if (
     checks?.akred_prodi_matches_ref === false &&
-    prodiCheck?.severity === "MS" &&
+    akredProdiFound &&
     (!prodiOcrCheck || prodiOcrCheck.severity === "MS") &&
-    isOfficialPair(akredProdiFound)
+    (akredMatchesSscasnPair || akredMatchesTranscriptMs)
   ) {
     checks.akred_prodi_matches_ref = true;
     if (Array.isArray(transkripData.findings)) {
       transkripData.findings = transkripData.findings.map((f) =>
         f && f.severity === "WARN" && /Prodi pada Akreditasi Berbeda/i.test(f.title || "")
-          ? {
-              severity: "MS",
-              title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Padanan Resmi MS)`,
-              detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi setara MS dengan "${prodi}" (Kompulir Kualdik / Kepdirjendikti 96/2025 & Surat BKN 8625/2026) untuk jabatan ${jabatan}.`,
-              tms_id: "",
-            }
+          ? akredMatchesSscasnPair
+            ? {
+                severity: "MS",
+                title: `Prodi pada Akreditasi Sesuai (${akredProdiFound} ↔ ${prodi} — Padanan Resmi MS)`,
+                detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi setara MS dengan "${prodi}" (Kompulir Kualdik / Kepdirjendikti 96/2025 & Surat BKN 8625/2026) untuk jabatan ${jabatan}.`,
+                tms_id: "",
+              }
+            : {
+                severity: "MS",
+                title: `Prodi pada Akreditasi Sesuai Transkrip (${akredProdiFound} — MS Jabatan)`,
+                detail: `Program Studi "${akredProdiFound}" pada bukti Akreditasi cocok dengan Transkrip "${prodiOcrFound}" yang memenuhi syarat MS untuk jabatan ${jabatan}.`,
+                tms_id: "",
+              }
           : f
       );
     }
@@ -1732,11 +1835,11 @@ async function sendFileToOcr(file, options = {}) {
 
     const effDocType = String(data?.doc_type || docType || "").trim().toLowerCase();
     if (effDocType === "transkrip" && data?.ok && !data?.corrupt && RULES) {
-      const jabatan = ($("inJabatan")?.value || "").trim();
+      const jabatan = ($("inJabatan")?.value || CURRENT_APPLICANT_META?.jabatan || "").trim();
       const prodi = ($("inProdi")?.value || CURRENT_APPLICANT_META?.prodi || "").trim();
       const jenjang = inferJenjang(prodi, jabatan);
       const prodiCheck = jabatan && prodi ? window.VerdokRulesEngine?.checkProdi?.(jabatan, prodi, jenjang, RULES) : null;
-      reconcileS1TranskripOcr({ transkripData: data, jabatan, prodi, prodiCheck });
+      reconcileS1TranskripOcr({ transkripData: data, jabatan, prodi, prodiCheck, jenjang });
     }
 
     const out = $("ocrResults");
@@ -3489,7 +3592,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       const ipkCheck = window.VerdokRulesEngine.checkIpk(ipk, "S-1");
 
       const coreFindings = [...usiaChecks, prodiCheck, ipkCheck];
-      if (prodiOcrCheck && prodiOcrCheck.severity !== "MS") {
+      if (prodiOcrCheck && (prodiOcrCheck.severity !== "MS" || prodiCheck?.severity !== "MS")) {
         coreFindings.push({
           ...prodiOcrCheck,
           title: `OCR Prodi Transkrip ("${prodiOcrFound}"): ${prodiOcrCheck.title}`,
@@ -3535,6 +3638,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           applicantNama: ktpRef.nama || sscasnIdentity?.nama || CURRENT_SSCASN_IDENTITY?.nama || "",
           applicantTglLahir: ktpRef.tgl_lahir || sscasnIdentity?.tgl_lahir || CURRENT_SSCASN_IDENTITY?.tgl_lahir || "",
           applicantTglLahirIjazah: sscasnIdentity?.tgl_lahir_ijazah || CURRENT_SSCASN_IDENTITY?.tgl_lahir_ijazah || "",
+          jabatan,
           jenjang: "S-1",
           mode: "replace",
           usiaChecks,

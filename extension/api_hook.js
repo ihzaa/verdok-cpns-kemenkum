@@ -771,7 +771,7 @@
           : DEFAULT_PRELOCK_MAX_SWEEPS;
       const maxWins =
         Number.isFinite(Number(req.maxWins)) && Number(req.maxWins) >= 1
-          ? Math.min(20, Math.floor(Number(req.maxWins)))
+          ? Math.min(30, Math.floor(Number(req.maxWins)))
           : 1;
       const pollDelayMs =
         Number.isFinite(Number(req.pollDelayMs)) && Number(req.pollDelayMs) >= 0
@@ -1025,7 +1025,7 @@
           : DEFAULT_MAX_API_LOOP_SWEEPS,
       maxExtraWins:
         Number.isFinite(Number(config.maxExtraWins)) && Number(config.maxExtraWins) >= 0
-          ? Math.min(19, Math.floor(Number(config.maxExtraWins)))
+          ? Math.min(29, Math.floor(Number(config.maxExtraWins)))
           : 0,
       excludeNikSet: new Set((config.excludeNiks || []).map((x) => String(x || "").trim()).filter(Boolean)),
       excludeRegSet: new Set((config.excludeRegs || []).map((x) => String(x || "").trim()).filter(Boolean)),
@@ -1108,7 +1108,7 @@
         cfgSnapshot.genderFilter = normalizeGenderFilter(config.genderFilter);
         cfgSnapshot.maxExtraWins =
           Number.isFinite(Number(config.maxExtraWins)) && Number(config.maxExtraWins) >= 0
-            ? Math.min(19, Math.floor(Number(config.maxExtraWins)))
+            ? Math.min(29, Math.floor(Number(config.maxExtraWins)))
             : 0;
         cfgSnapshot.excludeNikSet = new Set((config.excludeNiks || []).map((x) => String(x || "").trim()).filter(Boolean));
         cfgSnapshot.excludeRegSet = new Set((config.excludeRegs || []).map((x) => String(x || "").trim()).filter(Boolean));
@@ -1787,7 +1787,7 @@
             : DEFAULT_MAX_API_LOOP_SWEEPS,
         maxExtraWins:
           Number.isFinite(Number(next.maxExtraWins)) && Number(next.maxExtraWins) >= 0
-            ? Math.min(19, Math.floor(Number(next.maxExtraWins)))
+            ? Math.min(29, Math.floor(Number(next.maxExtraWins)))
             : 0,
       };
       if (!config.enabled && (wasEnabled || batchRunning)) {

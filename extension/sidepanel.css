@@ -604,6 +604,18 @@ input[type="text"], input[type="date"], select {
   font-weight: 700;
   color: #145c32;
 }
+.slta-prebook-row {
+  padding-left: 14px;
+}
+.slta-prebook-select {
+  border-color: #6ee7b7;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.slta-prebook-badge {
+  font-weight: 700;
+  color: #065f46;
+}
 .s1-hunt-box {
   margin-top: 6px;
   padding: 6px 8px;

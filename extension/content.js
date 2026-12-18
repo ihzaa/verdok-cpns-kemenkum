@@ -8939,7 +8939,7 @@
       allowAutoRefresh: cfg?.allowAutoRefresh !== false,
       maxExtraWins:
         Number.isFinite(Number(cfg?.maxExtraWins)) && Number(cfg.maxExtraWins) >= 0
-          ? Math.min(19, Math.floor(Number(cfg.maxExtraWins)))
+          ? Math.min(29, Math.floor(Number(cfg.maxExtraWins)))
           : 0,
       sharedFilterReq: cfg?.sharedFilterReq || null,
       sharedApiBase: cfg?.sharedApiBase || "",

@@ -179,6 +179,110 @@ _NON_SLTA_ROW_RE = re.compile(
     r"\bpaket\s+[ab]\b|\bsetara\s+(?:sd|mi|smp|sltp|mts)\b|(?:tingkat|jenjang|madrasah|diniyah)\s+(?:wusth[ao]|ula)\b",
     re.IGNORECASE,
 )
+_NON_SLTA_PT_LEVELS: frozenset[str] = frozenset(
+    {"S-1", "S-2", "S-3", "D-IV", "D-III", "D-II", "D-I", "Profesi", "Perguruan Tinggi"}
+)
+_NON_SLTA_PT_DEGREE_ROW_RE = re.compile(
+    r"(?<!\d/)\b(?:program\s+(?:studi\s+)?(?:sarjana|magister|pascasarjana|doktor|profesi)|pascasarjana|pendidikan\s+profesi|program\s+spesialis|"
+    r"strata[\s\-]*(?:1|2|3|satu|dua|tiga|i|ii|iii)|s-?[123]|"
+    r"diploma[\s\-]*(?:iv|iii|ii|i|4|3|2|1|empat|tiga|dua|satu)|d-?(?:iv|iii|4|3)|d-(?:ii|2|i)|dii|"
+    r"sarjana(?:\s+terapan|\s+[a-z]{3,})?|ahli\s+(?:madya|muda|pratama)|"
+    r"magister\s+[a-z]{3,}|profesi\s+[a-z]{3,}|"
+    r"bachelor(?:'s)?\s+(?:of|degree)|master(?:'s)?\s+(?:of|degree)|doctor\s+of\s+philosophy)\b(?!\s*/\s*\d)|"
+    r"\bs\.\s*tr\.|\ba\.\s*md\.",
+    re.IGNORECASE,
+)
+_NON_SLTA_PT_INST_ROW_RE = re.compile(
+    r"\b(?:universitas|institut\s+[a-z]{3,}|politeknik|sekolah\s+tinggi|akademi\s+[a-z]{3,}|perguruan\s+tinggi|"
+    r"university\s+of|[a-z]{3,}\s+university|fakultas\s+[a-z]{3,}|faculty\s+of|"
+    r"uin|iain|stain|stie|stih|stikes|stmik|stisip|stia|stkip|stikom|stai|ikip|upn|"
+    r"transkrip\s+akademik|indeks\s+prestasi\s+kumulatif|\bipk\b|program\s+studi(?!\s+keahlian)|"
+    r"nomor\s+induk\s+mahasiswa|nama\s+mahasiswa|rektor|dekan|yudisium|ban[\s\-]*pt|pddikti)\b|\b(?:nim|npm|nrp|stambuk)\s*[:;=]",
+    re.IGNORECASE,
+)
+_SLTA_LEVEL_PRIMARY_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("SMA", re.compile(r"sek[o0]l[a4]h\s+meneng[a4]h\s+[a4]t[a4]s\b", re.IGNORECASE)),
+    ("SMK", re.compile(r"sek[o0]l[a4]h\s+meneng[a4]h\s+kejur[uv][a4]n\b", re.IGNORECASE)),
+    ("SMU", re.compile(r"sek[o0]l[a4]h\s+meneng[a4]h\s+umum\b", re.IGNORECASE)),
+    ("MAK", re.compile(r"m[a4]dr[a4]s[a4]h\s+[a4]l[il1]y?[a4]h\s+kejur[uv][a4]n\b", re.IGNORECASE)),
+    ("MA", re.compile(r"m[a4]dr[a4]s[a4]h\s+[a4]l[il1]y?[a4]h\b", re.IGNORECASE)),
+    ("Paket C", re.compile(r"(?:(?:program|kejar|kesetaraan|pend[il1]d[il1]kan\s+kesetaraan)\s+)?p[a4]ket\s+c\b", re.IGNORECASE)),
+    ("SMTK", re.compile(r"sek[o0]l[a4]h\s+meneng[a4]h\s+te[o0]l[o0]g[il1]\s+kr[il1]sten\b", re.IGNORECASE)),
+    ("SMAK", re.compile(r"sek[o0]l[a4]h\s+meneng[a4]h\s+[a4]g[a4]m[a4]\s+kr[il1]sten\b", re.IGNORECASE)),
+    ("SMAKat", re.compile(r"sek[o0]l[a4]h\s+meneng[a4]h\s+[a4]g[a4]m[a4]\s+k[a4]t[o0]l[il1]k\b", re.IGNORECASE)),
+    ("STM", re.compile(r"sek[o0]l[a4]h\s+tekn[il1]k\s+meneng[a4]h\b", re.IGNORECASE)),
+    ("SMEA", re.compile(r"sek[o0]l[a4]h\s+meneng[a4]h\s+ek[o0]n[o0]m[il1]\s+[a4]t[a4]s\b", re.IGNORECASE)),
+    ("Ulya", re.compile(r"(?:tingkat|jenjang|madrasah|diniyah|marhalah|mu['’]?adalah)\s+ulya\b", re.IGNORECASE)),
+)
+_SLTA_LEVEL_ABBREV_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("SLTA", re.compile(r"\b(?:slta|sma\s*/\s*(?:ma|smk)(?:\s*/\s*(?:ma|smk))?)\b", re.IGNORECASE)),
+    (
+        "SMK",
+        re.compile(
+            r"\bsmk\s*n\b|\bsmkn\s*\d+|\bsmk\s*it\b|\bsmkit\b|"
+            r"\bsmk\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|plus|terpadu|it\b|ma['’]?arif|al[\s\-]|darul|nurul|pgri|"
+            r"kesehatan|farmasi|pelayaran|penerbangan|pertanian|pariwisata|teknologi|industri|bisnis|bina|tunas|karya|telekomunikasi|"
+            r"telkom|ypp|yapim|pembangunan|nusantara|harapan|mandiri|bhakti|utama|cahaya|putra|bakti|\d+)\b|"
+            r"(?:^|\b(?:kepala|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?|satuan\s+pendidikan|nama\s+sekolah)\s*[:\-]?\s*)smk\b|"
+            r"^\s*smk\s+[a-z]{2,}|^\s*smk\s*$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "SMA",
+        re.compile(
+            r"\bsma\s*n\b|\bsman\s*\d+|\bsma\s*it\b|\bsmait\b|"
+            r"\bsma\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|buddha|hindu|plus|terpadu|it\b|ma['’]?arif|al[\s\-]|darul|nurul|"
+            r"pgri|labschool|model|unggulan|terbuka|bina|tunas|karya|harapan|nusantara|utama|cahaya|bhakti|bakti|\d+)\b|"
+            r"(?:^|\b(?:kepala|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?|satuan\s+pendidikan|nama\s+sekolah)\s*[:\-]?\s*)sma\b|"
+            r"^\s*sma\s+[a-z]{2,}|^\s*sma\s*$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "MAK",
+        re.compile(
+            r"\bm\.?a\.?k\.?\s+(?:negeri|swasta|al[\s\-]|darul|nurul|islam|muhammadiyah|ma['’]?arif|terpadu|plus|\d+)\b|"
+            r"(?:^|\b(?:kepala|ijazah|daftar\s+nilai|transkrip(?:\s+nilai)?|satuan\s+pendidikan|nama\s+madrasah|nama\s+sekolah)\s*[:\-]?\s*)m\.?a\.?k\.?\b|"
+            r"^\s*m\.?a\.?k\.?\s*$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "MA",
+        re.compile(
+            r"\bman\s+\d+|\bman\s+(?:insan|model|ic\b|kota|kab(?:upaten)?|negeri)|\bm\.?a\.?n\.?\s*\d+\b|"
+            r"\bm\.?a\.?\s+(?:negeri|swasta|al[\s\-]|darul|nurul|islam|muhammadiyah|ma['’]?arif|terpadu|plus|hidayatullah|nahdlatul|mathla|tarbiyatul|persis|unggulan|model|\d+)\b|"
+            r"\b(?:kepala|ijazah|skhun|shun|skhu|daftar\s+nilai|transkrip(?:\s+nilai)?|satuan\s+pendidikan|nama\s+madrasah|nama\s+sekolah)\s*[:\-]?\s*m\.?a\.?(?:n)?\b|"
+            r"^\s*m\.?a\.?(?:n)?(?:\s+(?!yang\b|dan\b|di\b|ke\b|dari\b)[a-z0-9]|\s*$)",
+            re.IGNORECASE,
+        ),
+    ),
+    ("SMU", re.compile(r"\bsmun\b|\bsmu\b", re.IGNORECASE)),
+    ("STM", re.compile(r"\bstm\b", re.IGNORECASE)),
+    ("SMEA", re.compile(r"\bsmea\b", re.IGNORECASE)),
+    ("SPMA", re.compile(r"\bspma\b", re.IGNORECASE)),
+    ("SMAK", re.compile(r"\bsmak\b", re.IGNORECASE)),
+    ("SMTK", re.compile(r"\bsmtk\b", re.IGNORECASE)),
+    ("SMAKat", re.compile(r"\bsmakat\b", re.IGNORECASE)),
+)
+
+
+def _find_slta_level_row(
+    rows_by_page: dict[int, list[dict[str, Any]]],
+    pages: list[int],
+) -> tuple[int, dict[str, Any], str] | None:
+    """Locate the SLTA school-level line (SMA/SMK/MA/Paket C/etc.), preferring full level names over abbreviations."""
+    for specs in (_SLTA_LEVEL_PRIMARY_SPECS, _SLTA_LEVEL_ABBREV_SPECS):
+        for p_idx in pages:
+            for r in rows_by_page.get(p_idx) or []:
+                txt = r["text"]
+                if _NON_SLTA_ROW_SKIP_RE.search(txt) or _NAMA_ROW_RE.search(txt) or _TTL_ROW_RE.search(txt):
+                    continue
+                for tag, pat in specs:
+                    if pat.search(txt):
+                        return p_idx, r, tag
+    return None
 _SKL_RAPOR_RE = re.compile(
     r"transkrip\s+(?:nilai\s+|akademik\s+)?sementara|daftar\s+nilai\s+sementara|surat\s+keterangan\s+lulus|\bskl\b|"
     r"(?:transkrip\s+)?standar\s+kompetensi\s+utama|"
@@ -798,13 +902,14 @@ def build_document_highlights(
             _add(0, [0.05, 0.015, 0.95, 0.05], "TMS", "page_banner", "HITAM-PUTIH (TMS 3d)", f_bw["title"])
         if f_non_slta:
             non_slta_lvl = (chk.get("non_slta_level") or "NON-SLTA").strip()
+            non_slta_short = "PT" if non_slta_lvl == "Perguruan Tinggi" else non_slta_lvl
             banner_box = [0.05, 0.055, 0.95, 0.095] if f_bw else [0.05, 0.015, 0.95, 0.055]
             _add(
                 0,
                 banner_box,
                 "TMS",
                 "page_banner",
-                f"BUKAN SLTA: {non_slta_lvl} (TMS 3p)",
+                f"BUKAN SLTA: {non_slta_short} (TMS 3p)",
                 f_non_slta["title"],
                 exempt_cap=True,
             )
@@ -818,17 +923,40 @@ def build_document_highlights(
             rows = page_rows[p_idx]
             if f_non_slta and not found_non_slta_row:
                 non_slta_lvl = (chk.get("non_slta_level") or "NON-SLTA").strip()
-                r_lvl = next(
-                    (r for r in rows if _NON_SLTA_ROW_RE.search(r["text"]) and not _NON_SLTA_ROW_SKIP_RE.search(r["text"])),
-                    None,
-                )
+                non_slta_short = "PT" if non_slta_lvl == "Perguruan Tinggi" else non_slta_lvl
+                if non_slta_lvl in _NON_SLTA_PT_LEVELS:
+                    pt_row_pats = (
+                        (_NON_SLTA_PT_INST_ROW_RE, _NON_SLTA_PT_DEGREE_ROW_RE)
+                        if non_slta_lvl == "Perguruan Tinggi"
+                        else (_NON_SLTA_PT_DEGREE_ROW_RE, _NON_SLTA_PT_INST_ROW_RE)
+                    )
+                    r_lvl = None
+                    for pt_pat in pt_row_pats:
+                        r_lvl = next(
+                            (
+                                r
+                                for r in rows
+                                if pt_pat.search(r["text"])
+                                and not _NON_SLTA_ROW_SKIP_RE.search(r["text"])
+                                and not _NAMA_ROW_RE.search(r["text"])
+                                and not _TTL_ROW_RE.search(r["text"])
+                            ),
+                            None,
+                        )
+                        if r_lvl:
+                            break
+                else:
+                    r_lvl = next(
+                        (r for r in rows if _NON_SLTA_ROW_RE.search(r["text"]) and not _NON_SLTA_ROW_SKIP_RE.search(r["text"])),
+                        None,
+                    )
                 if r_lvl:
                     _add(
                         p_idx,
                         r_lvl["bbox_norm"],
                         "TMS",
                         "jenjang",
-                        f"BUKAN SLTA: {non_slta_lvl} (3p)",
+                        f"BUKAN SLTA: {non_slta_short} (3p)",
                         r_lvl["text"],
                         exempt_cap=True,
                     )
@@ -854,6 +982,13 @@ def build_document_highlights(
                 r_leg = _find_first_row(rows, _LEGALISIR_RE)
                 if r_leg:
                     _add(p_idx, r_leg["bbox_norm"], "WARN", "legalisir", "CEK Legalisir (3d)", r_leg["text"])
+
+        if not f_non_slta:
+            slta_hit = _find_slta_level_row(page_rows, all_p)
+            if slta_hit:
+                slta_p, r_slta, slta_tag = slta_hit
+                slta_lbl = "OK SLTA" if slta_tag == "SLTA" else f"OK SLTA ({slta_tag})"
+                _add(slta_p, r_slta["bbox_norm"], "MS", "jenjang", slta_lbl, r_slta["text"])
 
         _highlight_identity_on_pages(all_p, include_nik=False)
 

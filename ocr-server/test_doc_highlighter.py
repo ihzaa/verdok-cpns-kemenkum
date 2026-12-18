@@ -668,9 +668,12 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         sma_hls = res_sma.get("highlights") or []
         self.assertFalse(any(h["category"] == "judul" and h["severity"] == "MS" for h in sma_hls), sma_hls)
         self.assertTrue(any(h["severity"] == "TMS" and "3o" in h.get("label", "").lower() for h in sma_hls), sma_hls)
-        self.assertFalse(any(h["category"] == "jenjang" for h in sma_hls), sma_hls)
+        self.assertFalse(any(h["category"] == "jenjang" and h["severity"] == "TMS" for h in sma_hls), sma_hls)
+        sma_jenj = next((h for h in sma_hls if h["category"] == "jenjang" and h["severity"] == "MS"), None)
+        self.assertIsNotNone(sma_jenj, sma_hls)
+        self.assertEqual(sma_jenj["label"], "OK SLTA (SMA)")
 
-        # Genuine SMA DAFTAR NILAI & TRANSKRIP NILAI SEMESTER must highlight green OK Judul and have NO jenjang box
+        # Genuine SMA DAFTAR NILAI & TRANSKRIP NILAI SEMESTER must highlight green OK Judul and green OK SLTA (SMA)
         for hdr_ok in ("DAFTAR NILAI", "TRANSKRIP NILAI SEMESTER", "TRANSKRIP NILAI RAPOR"):
             dn_lines = [
                 "KEMENTERIAN PENDIDIKAN DAN KEBUDAYAAN",
@@ -692,7 +695,112 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
             self.assertTrue(res_dn["ok"])
             dn_hls = res_dn.get("highlights") or []
             self.assertTrue(any(h["category"] == "judul" and h["severity"] == "MS" for h in dn_hls), (hdr_ok, dn_hls))
-            self.assertFalse(any(h["category"] == "jenjang" for h in dn_hls), (hdr_ok, dn_hls))
+            self.assertFalse(any(h["category"] == "jenjang" and h["severity"] == "TMS" for h in dn_hls), (hdr_ok, dn_hls))
+            dn_jenj = next((h for h in dn_hls if h["category"] == "jenjang" and h["severity"] == "MS"), None)
+            self.assertIsNotNone(dn_jenj, (hdr_ok, dn_hls))
+            self.assertEqual(dn_jenj["label"], "OK SLTA (SMA)")
+            self.assertIn("MENENGAH ATAS", dn_jenj["text"].upper())
+
+    def test_slta_school_level_highlights_full_and_abbreviated_names(self):
+        cases = [
+            ("SEKOLAH MENENGAH ATAS", "OK SLTA (SMA)", "MENENGAH ATAS"),
+            ("SEKOLAH MENENGAH KEJURUAN", "OK SLTA (SMK)", "KEJURUAN"),
+            ("MADRASAH ALIYAH", "OK SLTA (MA)", "MADRASAH ALIYAH"),
+            ("MADRASAH ALIAH", "OK SLTA (MA)", "MADRASAH ALIAH"),
+            ("PROGRAM PAKET C", "OK SLTA (Paket C)", "PAKET C"),
+            ("SMA NEGERI 1 JAKARTA", "OK SLTA (SMA)", "SMA NEGERI 1"),
+            ("SMKN 2 BANDUNG", "OK SLTA (SMK)", "SMKN 2"),
+            ("MAN 1 MALANG", "OK SLTA (MA)", "MAN 1"),
+            ("MA AL-AZHAR", "OK SLTA (MA)", "MA AL-AZHAR"),
+        ]
+        for school_line, expected_label, expected_substr in cases:
+            lines = [
+                "DAFTAR NILAI",
+                school_line,
+                "TAHUN PELAJARAN 2021/2022",
+                "Nama : CANIA SAKRA DAMAIANTI",
+                "Tempat dan Tanggal Lahir : Jakarta, 24 Juli 2003",
+            ]
+            pdf_bytes = _make_pdf([{"lines": lines, "color_stamp": True}])
+            res = inspector.analyze_bytes(
+                pdf_bytes,
+                "dn_slta.pdf",
+                "transkrip_slta",
+                "Umum",
+                8,
+                {"nama": "CANIA SAKRA DAMAIANTI", "tgl_lahir": "2003-07-24", "tahun_lulus": "2022"},
+            )
+            self.assertTrue(res["ok"], school_line)
+            hls = res.get("highlights") or []
+            jenj_hl = next((h for h in hls if h["category"] == "jenjang" and h["severity"] == "MS"), None)
+            self.assertIsNotNone(jenj_hl, (school_line, hls))
+            self.assertEqual(jenj_hl["label"], expected_label, (school_line, jenj_hl))
+            self.assertIn(expected_substr, jenj_hl["text"].upper(), (school_line, jenj_hl))
+
+    def test_slta_slot_with_s1_div_pt_transcript_highlights_red_tms_3p_without_ok_judul(self):
+        pt_cases = [
+            (
+                "S-1",
+                "BUKAN SLTA: S-1",
+                [
+                    "UNIVERSITAS INDONESIA",
+                    "FAKULTAS HUKUM",
+                    "TRANSKRIP AKADEMIK",
+                    "Nama : ANDI PRATAMA",
+                    "Jenjang : Sarjana (S-1)",
+                    "Program Studi : Ilmu Hukum",
+                    "Indeks Prestasi Kumulatif : 3.68",
+                ],
+            ),
+            (
+                "D-IV",
+                "BUKAN SLTA: D-IV",
+                [
+                    "POLITEKNIK NEGERI JAKARTA",
+                    "TRANSKRIP NILAI",
+                    "Nama Mahasiswa : SITI RAHMA",
+                    "Program Studi : D-IV Teknik Informatika",
+                    "Jenjang : Sarjana Terapan",
+                    "IPK : 3.55",
+                ],
+            ),
+            (
+                "Perguruan Tinggi",
+                "BUKAN SLTA: PT",
+                [
+                    "UNIVERSITAS BRAWIJAYA",
+                    "FAKULTAS EKONOMIKA DAN BISNIS",
+                    "TRANSKRIP NILAI",
+                    "Nama : BUDI SANTOSO",
+                    "NIM : 185020300111001",
+                    "Program Studi : Akuntansi",
+                    "Indeks Prestasi Kumulatif : 3.65",
+                ],
+            ),
+        ]
+        for expected_lvl, expected_label_prefix, lines in pt_cases:
+            pdf_bytes = _make_pdf([{"lines": lines, "color_stamp": True}])
+            res = inspector.analyze_bytes(
+                pdf_bytes,
+                "pt_in_slta.pdf",
+                "transkrip_slta",
+                "Umum",
+                8,
+                {"nama": "ANDI PRATAMA", "tgl_lahir": "2000-04-09", "tahun_lulus": "2022"},
+            )
+            self.assertTrue(res["ok"], expected_lvl)
+            self.assertEqual(res["checks"]["non_slta_level"], expected_lvl)
+            self.assertFalse(res["checks"]["title_ok"])
+            hls = res.get("highlights") or []
+            banner = next((h for h in hls if h["category"] == "page_banner" and h["severity"] == "TMS"), None)
+            self.assertIsNotNone(banner, (expected_lvl, hls))
+            self.assertIn(expected_label_prefix, banner["label"], (expected_lvl, banner))
+            jenj_hl = next((h for h in hls if h["category"] == "jenjang" and h["severity"] == "TMS"), None)
+            self.assertIsNotNone(jenj_hl, (expected_lvl, hls))
+            self.assertIn(expected_label_prefix, jenj_hl["label"], (expected_lvl, jenj_hl))
+            self.assertFalse(any(h["category"] == "judul" and h["severity"] == "MS" for h in hls), hls)
+            self.assertFalse(any(h["category"] == "jenjang" and h["severity"] == "MS" for h in hls), hls)
+            self.assertIn(1, res.get("highlight_alert_pages") or [])
 
     def test_s1_single_page_inline_akred_highlights_green_ms_row_without_4a_banner(self):
         lines = [

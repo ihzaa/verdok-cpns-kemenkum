@@ -1121,7 +1121,101 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         self.assertFalse(any(f["tms_id"] == "3p" for f in f_shun_sma), f_shun_sma)
         self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "3o" for f in f_shun_sma), f_shun_sma)
 
-        # 4. Tier-2 precision escalation must double-check Tier-1 TMS 3p on scanned documents
+        # 4. Higher-education transcripts (S-1 / D-IV / D-III / D-II / D-I / S-2 / S-3 / Profesi / PT)
+        # uploaded into SLTA slot MUST be flagged TMS 3p (BUKAN SLTA)
+        pt_non_slta_cases = [
+            (
+                "S-1",
+                "UNIVERSITAS INDONESIA\nFAKULTAS HUKUM\nTRANSKRIP AKADEMIK\n"
+                "Nama : ANDI PRATAMA\nNPM : 1906123456\nProgram Studi : Ilmu Hukum\n"
+                "Jenjang : Sarjana (S-1)\nIndeks Prestasi Kumulatif (IPK) : 3.68\nDekan,",
+            ),
+            (
+                "D-IV",
+                "POLITEKNIK NEGERI JAKARTA\nTRANSKRIP NILAI\nNama Mahasiswa : SITI RAHMA\n"
+                "NIM : 20012345\nProgram Studi : D-IV Teknik Informatika\n"
+                "Jenjang Pendidikan : Sarjana Terapan\nIPK : 3.55",
+            ),
+            (
+                "D-III",
+                "AKADEMI KEPERAWATAN HUSADA\nTRANSKRIP NILAI\nProgram Pendidikan : Diploma III Keperawatan\n"
+                "Nama : RINA\nNIM : 1809911\nIPK : 3.40",
+            ),
+            (
+                "D-II",
+                "POLITEKNIK NEGERI MALANG\nTRANSKRIP NILAI\nJenjang : Diploma II\nNama : DONI\nIPK : 3.30",
+            ),
+            (
+                "D-I",
+                "SEKOLAH TINGGI AKUNTANSI NEGARA\nTRANSKRIP NILAI\nProgram Diploma I Pajak\nNama : DONI\nIPK : 3.30",
+            ),
+            (
+                "S-2",
+                "UNIVERSITAS GADJAH MADA\nPROGRAM PASCASARJANA\nTRANSKRIP NILAI\n"
+                "Program Studi : Magister Hukum (S-2)\nNama : FARHAN\nIPK : 3.80",
+            ),
+            (
+                "S-3",
+                "UNIVERSITAS AIRLANGGA\nPROGRAM DOKTOR ILMU HUKUM\nTRANSKRIP AKADEMIK\n"
+                "Jenjang : Strata 3 (S-3)\nNama : HENDRA\nIPK : 3.90",
+            ),
+            (
+                "Profesi",
+                "UNIVERSITAS PADJADJARAN\nPROGRAM PROFESI APOTEKER\nTRANSKRIP NILAI\n"
+                "Nama : LIA\nNIM : 210112\nIPK : 3.75",
+            ),
+            (
+                "Perguruan Tinggi",
+                "UNIVERSITAS BRAWIJAYA\nFAKULTAS EKONOMIKA DAN BISNIS\nTRANSKRIP NILAI\n"
+                "Nama : BUDI SANTOSO\nNIM : 185020300111001\nProgram Studi : Akuntansi\n"
+                "No | Mata Kuliah | SKS | Nilai\nIndeks Prestasi Kumulatif : 3.65\nDekan,",
+            ),
+            (
+                "S-1",
+                "UNIVERSITAS NEGERI MALANG\nFAKULTAS MIPA\nTRANSKRIP AKADEMIK\n"
+                "Program Studi : Pendidikan Matematika (S-1)\nNIM : 190311615201\n"
+                "14. Telaah Kurikulum SMA/MA | 3 | A\nIndeks Prestasi Kumulatif : 3.71\nDekan,",
+            ),
+            (
+                "S-1",
+                "UNIVERSITAS PADJADJARAN\nTRANSKRIP AKADEMIK\nNama Mahasiswa : DEWI LESTARI\n"
+                "Asal Sekolah : SMA Negeri 1 Bandung\nProgram Studi : Ilmu Hukum\n"
+                "Jenjang : Sarjana\nIPK : 3.50",
+            ),
+        ]
+        for expected_lvl, sample_txt in pt_non_slta_cases:
+            lvl, _matched = detect_non_slta_level(sample_txt)
+            self.assertEqual(lvl, expected_lvl, (expected_lvl, sample_txt, lvl))
+            f_case = inspect_document_rules("transkrip_slta", sample_txt, 1, self.quality_ok)
+            self.assertTrue(
+                any(f["severity"] == "TMS" and f["tms_id"] == "3p" for f in f_case),
+                (expected_lvl, f_case),
+            )
+            self.assertFalse(
+                any(f["severity"] == "MS" and "Judul Dokumen Sesuai" in f["title"] for f in f_case),
+                (expected_lvl, f_case),
+            )
+
+        # Genuine SLTA documents with university-affiliated names, Kepala Sekolah degrees (M.Pd./S.Pd./Dr.),
+        # SMK "Program Studi Keahlian", or serial codes containing S1 must NOT false-positive as PT
+        slta_pt_safe_cases = [
+            "DAFTAR NILAI\nSEKOLAH MENENGAH ATAS\nSMA LABSCHOOL UNIVERSITAS NEGERI JAKARTA\n"
+            "Nama : BUDI SANTOSO\nNomor Induk Siswa Nasional : 0034834351\nNilai Ujian Sekolah\n"
+            "Kepala Sekolah,\nDra. Wahyu Murniningsih, M.Pd.",
+            "DAFTAR NILAI\nSEKOLAH MENENGAH KEJURUAN\nProgram Studi Keahlian : Teknik Komputer\n"
+            "Nomor : 420/S1/SMKN1/2023\nNama : SITI\nKepala Sekolah,\nDrs. Ahmad, S.Pd., M.Pd.",
+            "DAFTAR NILAI\nMADRASAH ALIAH NEGERI 1\nNama : RUDI\nKepala Madrasah,\nDr. H. Hasan, M.Ag.",
+            "TRANSKRIP NILAI RAPOR\nSMAN 1 JAKARTA\nNama : SARJANA\nNo | Mata Pelajaran | S1 | S2 | S3 | S4 | S5 | S6",
+            "TRANSKRIP NILAI\nSMKN 2 BANDUNG\nNomor : 420 / D3 / 2023\nNama : BUDI\n1. Bahasa Indonesia 85",
+        ]
+        for ok_txt in slta_pt_safe_cases:
+            self.assertEqual(detect_non_slta_level(ok_txt), ("", ""), ok_txt)
+            f_ok = inspect_document_rules(
+                "transkrip_slta", ok_txt, 1, self.quality_ok, reference={"tahun_lulus": "2023"}
+            )
+            self.assertFalse(any(f["tms_id"] == "3p" for f in f_ok), (ok_txt, f_ok))
+
+        # 5. Tier-2 precision escalation must double-check Tier-1 TMS 3p on scanned documents
         self.assertTrue(
             _needs_precision_recheck(
                 detected_type="transkrip_slta",

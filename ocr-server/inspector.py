@@ -281,13 +281,132 @@ _SLTA_KW_RE = re.compile(
     r"tr[a4][nm][s5]?k?r?[il1][pb]|d[a4]f?t[a4]r\s+[nmh][il1]l[a4][il1]|ujian\s+sekolah|ujian\s+nasional|ujian\s+madrasah|nilai\s+ujian|nilai\s+sekolah|rata[\s-]*rata\s+rapor[t]?|ijazah|sekolah\s+menengah\s+(?:atas|kejuruan|umum)|madrasah\s+aliyah|paket\s+c|kepala\s+sekolah|\bskhun\b|\bshun\b|\bskhu\b|\bshku\b|\bskhus\b|\bshus\b|\bskhum\b|\bshum\b|has[il1]l\s+uj[il1]an"
 )
 _NON_SLTA_SKIP_LINE_RE = re.compile(
-    r"^\s*(?:asal\s+(?:sekolah|madrasah|pendidikan)|sekolah\s+asal|madrasah\s+asal|lulusan\s+dari|dari\s+(?:sekolah|smp|mts|sd|mi)|"
+    r"^\s*(?:asal\s+(?:sekolah|madrasah|pendidikan)|sekolah\s+asal|madrasah\s+asal|pendidikan\s+sebelumnya|"
+    r"lulusan\s+dari|dari\s+(?:sekolah|smp|mts|sd|mi)|"
     r"alamat|jl\.?|jalan|kompleks?|desa|kel\.?|kelurahan|kec\.?|kecamatan|rt\s*[/.\d]|website|email|telp|telepon|hp|fax)\b|\byayasan\b",
     re.IGNORECASE,
 )
+_SLTA_DOC_HEADER_RE = re.compile(
+    r"sek[o0]l[a4]h\s+meneng[a4]h\s+(?:[a4]t[a4]s|kejur[uv][a4]n|umum)\b|"
+    r"m[a4]dr[a4]s[a4]h\s+[a4]l[il1]y?[a4]h\b|"
+    r"\bpaket\s+c\b|"
+    r"kepala\s+(?:sekolah|madrasah|sma|smk|ma|smu|stm|smea|smak|smtk)\b|"
+    r"\bnilai\s+ujian\s+(?:sekolah|madrasah)\b|"
+    r"\bnomor\s+induk\s+siswa(?:\s+(?:nasional|madrasah))?\b|\bnisn\b|\bnism\b|"
+    r"^[ \t]*(?:no\.?[ \t]+)?mata\s+pelajaran\b|"
+    r"^[ \t]*(?:satuan\s+pendidikan|nama\s+(?:sekolah|madrasah))?\s*[:\-]?\s*(?:sman|smkn|man|sma|smk)\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|plus|terpadu|it\b|pgri|labschool|model|unggulan|\d+)\b|"
+    r"\b(?:daftar\s+nilai|ijazah|transkrip(?:\s+nilai)?)\s+(?:sma|smk|ma|slta|smu|paket\s+c)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_SLTA_SEMESTER_COLS_LINE_RE = re.compile(
+    r"\bs-?1\b[^\n]{0,25}\bs-?2\b|\bs-?[456]\b",
+    re.IGNORECASE,
+)
+_PT_NON_SLTA_DEGREE_EXPLICIT_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "S-3",
+        re.compile(
+            r"\b(?:program\s+(?:studi\s+)?doktor|strata[\s\-]*(?:3|tiga|iii)|"
+            r"(?:jenjang|strata|program|pendidikan|tingkat)(?:\s+pendidikan)?\s*[:\-]?\s*(?:s[\-\s]?3|doktor)|"
+            r"doctor\s+of\s+philosophy|ph\.?\s*d\.?\s+program)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "S-2",
+        re.compile(
+            r"\b(?:program\s+(?:studi\s+)?(?:magister|pascasarjana)|pascasarjana|strata[\s\-]*(?:2|dua|ii)|"
+            r"(?:jenjang|strata|program|pendidikan|tingkat)(?:\s+pendidikan)?\s*[:\-]?\s*(?:s[\-\s]?2|magister)|"
+            r"magister\s+(?:hukum|manajemen|pendidikan|sains|teknik|kesehatan|ilmu|ekonomi|komunikasi|kenotariatan|administrasi|akuntansi|komputer|psikologi|agama|humaniora|pertanian)|"
+            r"master(?:'s)?\s+(?:of|degree)|graduate\s+program)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Profesi",
+        re.compile(
+            r"\b(?:program\s+(?:studi\s+)?profesi|pendidikan\s+profesi|program\s+spesialis|"
+            r"(?:jenjang|program|pendidikan)(?:\s+pendidikan)?\s*[:\-]?\s*profesi|"
+            r"profesi\s+(?:ners|dokter|apoteker|bidan|akuntan|guru|insinyur|psikolog|dokter\s+gigi|dokter\s+hewan))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "D-IV",
+        re.compile(
+            r"(?<!/\s)(?<!\d/)\b(?:diploma[\s\-]*(?:iv|4|empat)|d-?iv|sarjana\s+terapan|"
+            r"(?:jenjang|strata|program|pendidikan|tingkat)(?:\s+pendidikan)?\s*[:\-]?\s*(?:d[\-\s]*(?:iv|4)|diploma\s*(?:iv|4)|sarjana\s+terapan))\b(?!\s*/)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "D-III",
+        re.compile(
+            r"(?<!/\s)(?<!\d/)\b(?:diploma[\s\-]*(?:iii|3|tiga)|d-?iii|ahli\s+madya|"
+            r"(?:jenjang|strata|program|pendidikan|tingkat)(?:\s+pendidikan)?\s*[:\-]?\s*(?:d[\-\s]*(?:iii|3)|diploma\s*(?:iii|3)|ahli\s+madya))\b(?!\s*/)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "D-II",
+        re.compile(
+            r"(?<!/\s)(?<!\d/)\b(?:diploma[\s\-]*(?:ii|2|dua)|d-ii|dii|ahli\s+muda|"
+            r"(?:jenjang|strata|program|pendidikan|tingkat)(?:\s+pendidikan)?\s*[:\-]?\s*(?:d[\-\s]*(?:ii|2)|diploma\s*(?:ii|2)|ahli\s+muda))\b(?!\s*/)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "D-I",
+        re.compile(
+            r"(?<!/\s)(?<!\d/)\b(?:diploma[\s\-]*(?:i|1|satu)|ahli\s+pratama|"
+            r"(?:jenjang|strata|program|pendidikan|tingkat)(?:\s+pendidikan)?\s*[:\-]?\s*(?:d[\-\s]*(?:i|1)|diploma\s*(?:i|1)|ahli\s+pratama))\b(?!\s*/)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "S-1",
+        re.compile(
+            r"\b(?:program\s+(?:studi\s+)?sarjana|strata[\s\-]*(?:1|satu|i)|"
+            r"(?:jenjang|strata|program|pendidikan|tingkat)(?:\s+pendidikan)?\s*[:\-]?\s*(?:s[\-\s]?1|sarjana)|"
+            r"gelar(?:\s+akademik)?\s*[:\-]?\s*sarjana|"
+            r"sarjana\s+(?:hukum|ekonomi|pendidikan|teknik|komputer|sains|sosial|ilmu|kesehatan|pertanian|kedokteran|farmasi|psikologi|sastra|humaniora|seni|agama|islam|manajemen|akuntansi|administrasi|komunikasi|keperawatan|kebidanan|gizi|arsitektur|perikanan|kehutanan|peternakan|teologi|filsafat|statistik|matematika|biologi|fisika|kimia)|"
+            r"bachelor(?:'s)?\s+(?:of|degree)|undergraduate\s+program)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+# Short alphanumeric codes (S-1/S1, D-4/D4, D-3/D3, S.Tr., A.Md.) require PT context to avoid SLTA
+# semester table columns ("S1 S2 S3 S4 S5 S6"), serial numbers ("420 / S1 / 2023"), or Kepala Sekolah titles.
+_PT_NON_SLTA_DEGREE_SHORT_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("S-3", re.compile(r"(?<!/\s)(?<!/)\bs-?3\b(?!\s*/)", re.IGNORECASE)),
+    ("S-2", re.compile(r"(?<!/\s)(?<!/)\bs-?2\b(?!\s*/)", re.IGNORECASE)),
+    ("D-IV", re.compile(r"(?<!/\s)(?<!/)\bd-?4\b(?!\s*/)|\bs\.\s*tr\.(?:\s*[a-z]{1,6}\.?)?", re.IGNORECASE)),
+    ("D-III", re.compile(r"(?<!/\s)(?<!/)\bd-?3\b(?!\s*/)|\ba\.\s*md\.(?:\s*[a-z]{1,6}\.?)?", re.IGNORECASE)),
+    ("D-II", re.compile(r"(?<!/\s)(?<!/)\bd-?2\b(?!\s*/)", re.IGNORECASE)),
+    ("D-I", re.compile(r"(?<!/\s)(?<!/)\bd-i\b(?!\s*/)", re.IGNORECASE)),
+    ("S-1", re.compile(r"(?<!/\s)(?<!/)\bs-?1\b(?!\s*/)", re.IGNORECASE)),
+)
+_PT_INSTITUTION_RE = re.compile(
+    r"\b(?:universitas|institut\s+(?:teknologi|pertanian|agama|seni|ilmu|kesehatan|bisnis|keguruan|pendidikan|pemerintahan|keuangan|informatika|sains|manajemen|komunikasi|maritim|perbankan)|"
+    r"politeknik|sekolah\s+tinggi|akademi\s+(?:keperawatan|kebidanan|farmasi|kesehatan|analis|teknik|manajemen|akuntansi|sekretari|pariwisata|maritim|pelayaran|komunikasi|komputer|bahasa|militer|kepolisian|ilmu|gizi|fisioterapi|perekam|refraksi|metrologi|statistika|komunitas)|"
+    r"perguruan\s+tinggi|university\s+of|[a-z]{3,}\s+university)\b|"
+    r"\b(?:uin|iain|stain|stie|stih|stikes|stmik|stisip|stia|stkip|stikom|stai|ikip|upn)\s+[a-z]{3,}",
+    re.IGNORECASE,
+)
+_PT_TRANSCRIPT_STRONG_SIGNALS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(?:[il1]ndeks\s+prestas[il1]\s+k(?:um|urn)ul[a4]t[il1ft]{1,2}f?|[il1]\.?p\.?\s+k(?:um|urn)ul[a4]t[il1ft]{1,2}f?|ipk)\b", re.IGNORECASE),
+    re.compile(r"\b(?:nomor\s+induk\s+mahasiswa|nama\s+mahasiswa|mahasiswa)\b|\b(?:nim|npm|nrp|stambuk)\s*[:;=]", re.IGNORECASE),
+    re.compile(r"\bfakultas\s+[a-z]{3,}|\bfaculty\s+of\b", re.IGNORECASE),
+    re.compile(r"\b(?:(?:wakil|pembantu)\s+)?(?:rektor|dekan)\b|\bdirektur\s+politeknik\b|\bketua\s+(?:sekolah\s+tinggi|stie|stih|stikes|stmik|stkip|stai)\b", re.IGNORECASE),
+    re.compile(r"\bmata\s*kuliah\b|\b(?:jumlah|total|beban)\s+sks\b|\bsks\b[^\n]{0,30}\b(?:nilai|bobot|mutu|angka|huruf)\b", re.IGNORECASE),
+    re.compile(r"\b(?:judul\s+(?:skripsi|tesis|disertasi|tugas\s+akhir)|tanggal\s+yudisium|yudisium|predikat\s+kelulusan|cum\s*laude|dengan\s+pujian)\b", re.IGNORECASE),
+    re.compile(r"\btranskrip\s+akademik\b", re.IGNORECASE),
+    re.compile(r"\bprogram\s+studi(?!\s+keahlian)\b", re.IGNORECASE),
+    re.compile(r"\bban[\s\-]*pt\b|\bpddikti\b", re.IGNORECASE),
+)
 _STRONG_SLTA_LEVEL_RE = re.compile(
     r"sek[o0]l[a4]h\s+meneng[a4]h\s+(?:[a4]t[a4]s|kejur[uv][a4]n|umum)\b|"
-    r"m[a4]dr[a4]s[a4]h\s+[a4]l[il1]y[a4]h\b|"
+    r"m[a4]dr[a4]s[a4]h\s+[a4]l[il1]y?[a4]h\b|"
     r"\bsma\s*n\b|\bsman\s*\d+|\bsma\s*it\b|\bsmait\b|"
     r"\bsma\s+(?:negeri|swasta|islam|muhammadiyah|kristen|katolik|buddha|hindu|plus|terpadu|it\b|ma['’]?arif|al[\s\-]|darul|nurul|pgri|labschool|model|unggulan|terbuka|\d+)\b|"
     r"\bsmk\s*n\b|\bsmkn\s*\d+|\bsmk\s*it\b|\bsmkit\b|"
@@ -1932,10 +2051,14 @@ def _detect_skhun_skhu_label(full_text: str, page_count: int = 1) -> str:
 
 
 def detect_non_slta_level(full_text: str) -> tuple[str, str]:
-    """Detect below-SLTA education levels (SMP/SLTP/MTs/SD/MI/Paket A/Paket B) uploaded into SLTA slot.
+    """Detect non-SLTA education levels uploaded into the SLTA slot (both below-SLTA and higher education).
 
-    Skips incidental lines (Asal Sekolah, street addresses, Yayasan headers) and returns ("", "")
-    whenever strong SLTA identity (SMA/SMK/MA/Paket C/SLTA) is present on the document.
+    Catches:
+    - Higher education (S-1 / D-IV / D-III / D-II / D-I / S-2 / S-3 / Profesi / Perguruan Tinggi)
+    - Below-SLTA (SMP / SLTP / MTs / SD / MI / Paket A / Paket B)
+
+    Skips incidental lines (Asal Sekolah, street addresses, Yayasan headers) and guards genuine SLTA
+    documents (including university-affiliated lab schools like SMA Labschool UNJ and Kepala Sekolah titles).
     """
     filtered = [
         ln.strip()
@@ -1945,6 +2068,36 @@ def detect_non_slta_level(full_text: str) -> tuple[str, str]:
     if not filtered:
         return "", ""
     joined = "\n".join(filtered)
+
+    # 1. Higher education (S-1 / D-IV / D-III / D-II / D-I / S-2 / S-3 / Profesi / Perguruan Tinggi)
+    has_slta_header = bool(_SLTA_DOC_HEADER_RE.search(joined))
+    pt_inst_match = _PT_INSTITUTION_RE.search(joined)
+    pt_academic_matches = [m for pat in _PT_TRANSCRIPT_STRONG_SIGNALS if (m := pat.search(joined))]
+
+    for level_label, pat in _PT_NON_SLTA_DEGREE_EXPLICIT_SPECS:
+        m = pat.search(joined)
+        if m and (not has_slta_header or len(pt_academic_matches) >= 1):
+            matched_clean = re.sub(r"\s+", " ", m.group(0)).strip().upper()
+            return level_label, matched_clean
+
+    if len(pt_academic_matches) >= 1 or (pt_inst_match and not has_slta_header):
+        non_sem_joined = "\n".join(ln for ln in filtered if not _SLTA_SEMESTER_COLS_LINE_RE.search(ln))
+        for level_label, pat in _PT_NON_SLTA_DEGREE_SHORT_SPECS:
+            m = pat.search(non_sem_joined)
+            if m and (not has_slta_header or len(pt_academic_matches) >= 1):
+                matched_clean = re.sub(r"\s+", " ", m.group(0)).strip().upper()
+                return level_label, matched_clean
+
+    if not has_slta_header:
+        if len(pt_academic_matches) >= 2 or (pt_inst_match and len(pt_academic_matches) >= 1):
+            chosen = pt_inst_match or pt_academic_matches[0]
+            matched_clean = re.sub(r"\s+", " ", chosen.group(0)).strip().upper()
+            return "Perguruan Tinggi", matched_clean
+        if pt_inst_match and not _STRONG_SLTA_LEVEL_RE.search(joined):
+            matched_clean = re.sub(r"\s+", " ", pt_inst_match.group(0)).strip().upper()
+            return "Perguruan Tinggi", matched_clean
+
+    # 2. Below-SLTA (SMP / SLTP / MTs / SD / MI / Paket A / Paket B)
     if _STRONG_SLTA_LEVEL_RE.search(joined):
         return "", ""
     for level_label, pat in _NON_SLTA_LEVEL_SPECS:

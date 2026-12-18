@@ -14,7 +14,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import resource
+try:
+    import resource
+except ImportError:  # Windows does not provide Unix stdlib 'resource'
+    resource = None  # type: ignore[assignment]
 import sys
 import threading
 from datetime import datetime
@@ -83,7 +86,7 @@ def get_max_bytes() -> int:
 
 
 def get_process_rss_mb() -> float:
-    """Fast (<0.05ms) current RSS in MiB via Linux /proc/self/status with getrusage fallback."""
+    """Fast (<0.05ms) current RSS in MiB via Linux /proc/self/status, getrusage, or psutil fallback."""
     try:
         with open("/proc/self/status", "r", encoding="utf-8") as fh:
             for line in fh:
@@ -93,9 +96,16 @@ def get_process_rss_mb() -> float:
                         return round(int(parts[1]) / 1024.0, 1)
     except Exception:
         pass
+    if resource is not None:
+        try:
+            # On macOS ru_maxrss is bytes; on Linux it is KiB
+            divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+            return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / divisor, 1)
+        except Exception:
+            pass
     try:
-        # On Linux ru_maxrss is KiB
-        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+        import psutil  # type: ignore[import-untyped]
+        return round(psutil.Process().memory_info().rss / (1024.0 * 1024.0), 1)
     except Exception:
         return 0.0
 

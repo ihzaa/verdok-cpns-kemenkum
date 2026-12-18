@@ -42,7 +42,7 @@ Pastikan perangkat sudah memiliki komponen berikut:
 | **Git** | Terbaru | Wajib | Untuk clone & update repository |
 | **Google Chrome** (atau Chromium/Edge/Brave) | Mendukung MV3 & Side Panel | Wajib | Menjalankan Chrome Extension |
 | **uv** (Astral Python Manager) | Terbaru | Wajib (untuk OCR Server) | Mengelola virtualenv `.venv` & versi Python secara otomatis |
-| **Python** | `>= 3.11` (disarankan 3.11–3.13) | Wajib (bisa diunduh otomatis oleh `uv`) | Runtime untuk `ocr-server` & `scripts/` |
+| **Python** | `>= 3.11, < 3.15` (dipin otomatis ke `3.13` via `ocr-server/.python-version`) | Wajib (diunduh otomatis oleh `uv`) | Runtime untuk `ocr-server` & `scripts/` |
 | **psmisc (`fuser`)** | — | Opsional (Linux) | Dipakai `start.sh` untuk menutup proses lama di port `8765` |
 | **Node.js** | `>= 18` | Opsional (Developer) | Hanya untuk menjalankan unit test extension (`extension/test_*.mjs`) |
 

@@ -2,7 +2,7 @@
 name = "verdok-ocr-server"
 version = "0.1.0"
 description = "100% Local & Offline OCR and Document Inspector for CPNS Kemenkum 2026 Verifikator Co-Pilot"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",

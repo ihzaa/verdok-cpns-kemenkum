@@ -114,12 +114,15 @@
     genderFilter: "auto",
     rapidBurst: true,
     allowAutoRefresh: true,
+    maxExtraWins: 0,
   };
   let apiDirectBatchInFlight = false;
   let apiDirectBatchStartedAt = 0;
   let apiDirectStartLoopAt = 0;
+  let apiDirectStartLoopWaitSince = 0;
   let apiHookPongAt = 0;
   let apiHookPingSentAt = 0;
+  let apiHookFirstPingAt = 0;
   const API_DIRECT_BATCH_MAX_MS = 12000;
   const API_PRELOCK_WON_TTL_MS = 45000;
   let apiDirectStatusText = "";
@@ -159,9 +162,44 @@
   const DETAIL_CLOSE_PENDING_TTL_MS = 60000;
   let lastDetailIdentity = null;
   let pendingDetailClose = null;
+  const FLOATING_INSPECTOR_ID = "verdok-pdf-inspector";
+  const FLOATING_INSPECTOR_POS_KEY = "verdok_floating_inspector_pos";
+  const floatingInspectorState = {
+    applicantKey: "",
+    applicantNama: "",
+    applicantTglLahir: "",
+    applicantTglLahirIjazah: "",
+    jabatan: "",
+    prodiOcrFound: "",
+    prodiOcrChecked: false,
+    manualProdiInput: "",
+    manualProdiCheck: null,
+    manualProdiBusy: false,
+    manualProdiError: "",
+    jenjang: "",
+    formasi: "Umum",
+    biodataFindings: [],
+    docs: {}, // docKind -> { docKind, docType, findings: [...] }
+    tmsTemplates: [],
+    activeDocKind: "transkrip",
+    activeTab: "rincian", // "rincian" | "template"
+    searchQuery: "",
+    showAllTemplates: false,
+    collapsedGroups: { TMS: false, WARN: false, OK: true },
+    minimized: false,
+    dismissed: false,
+    pos: null, // { left, top }
+    toastText: "",
+    toastWarn: false,
+    toastTimer: null,
+  };
 
   function isDetailPageUrl(url = window.location?.href || "") {
     return /\/detail(?:[/?#]|$)/i.test(String(url || ""));
+  }
+
+  function isSupervisorPageUrl(url = window.location?.href || "") {
+    return /\/(?:supervisor|supervisi)(?:[/?#]|$)/i.test(String(url || ""));
   }
 
   function isListPageUrl(url = window.location?.href || "") {
@@ -222,6 +260,8 @@
         hideMagnifierLens();
         activeMagnifierViewers.clear();
         activeMagnifierViewer = null;
+      } else if (isSupervisorPageUrl()) {
+        resetFloatingInspector();
       }
     });
     window.addEventListener("hashchange", () => {
@@ -231,6 +271,8 @@
         hideMagnifierLens();
         activeMagnifierViewers.clear();
         activeMagnifierViewer = null;
+      } else if (isSupervisorPageUrl()) {
+        resetFloatingInspector();
       }
     });
     window.addEventListener("resize", () => {
@@ -2840,6 +2882,14 @@
       }
       return { blocked: false, ageBlocked: false, status: "NOT_DETAIL", items: [], affectedKinds: [] };
     }
+    if (
+      isSupervisorPageUrl(url) &&
+      (floatingInspectorState.applicantKey ||
+        Object.keys(floatingInspectorState.docs).length > 0 ||
+        document.getElementById?.(FLOATING_INSPECTOR_ID))
+    ) {
+      resetFloatingInspector();
+    }
     let d = prefetchedData;
     if (!d) {
       try {
@@ -4742,39 +4792,8 @@
   }
 
   // ---------- FLOATING PDF INSPECTOR OVERLAY (DRAGGABLE, COLLAPSIBLE, CONTEXTUAL TMS TEMPLATES) ----------
-
-  const FLOATING_INSPECTOR_ID = "verdok-pdf-inspector";
-  const FLOATING_INSPECTOR_POS_KEY = "verdok_floating_inspector_pos";
-
-  const floatingInspectorState = {
-    applicantKey: "",
-    applicantNama: "",
-    applicantTglLahir: "",
-    applicantTglLahirIjazah: "",
-    jabatan: "",
-    prodiOcrFound: "",
-    prodiOcrChecked: false,
-    manualProdiInput: "",
-    manualProdiCheck: null,
-    manualProdiBusy: false,
-    manualProdiError: "",
-    jenjang: "",
-    formasi: "Umum",
-    biodataFindings: [],
-    docs: {}, // docKind -> { docKind, docType, findings: [...] }
-    tmsTemplates: [],
-    activeDocKind: "transkrip",
-    activeTab: "rincian", // "rincian" | "template"
-    searchQuery: "",
-    showAllTemplates: false,
-    collapsedGroups: { TMS: false, WARN: false, OK: true },
-    minimized: false,
-    dismissed: false,
-    pos: null, // { left, top }
-    toastText: "",
-    toastWarn: false,
-    toastTimer: null,
-  };
+  // State & constants (FLOATING_INSPECTOR_ID, FLOATING_INSPECTOR_POS_KEY, floatingInspectorState)
+  // are declared near the top of this script to avoid TDZ errors during early detail-page guards.
 
   function loadFloatingInspectorPos() {
     if (floatingInspectorState.pos) return floatingInspectorState.pos;
@@ -5328,7 +5347,7 @@
 
   function renderFloatingInspector() {
     if (!document.body || typeof document.createElement !== "function") return;
-    if (!isDetailPageUrl()) {
+    if (!isDetailPageUrl() || isSupervisorPageUrl()) {
       removeFloatingInspector();
       return;
     }
@@ -5882,6 +5901,10 @@
       resetFloatingInspector();
       return { ok: false, reason: "NOT_DETAIL" };
     }
+    if (isSupervisorPageUrl()) {
+      resetFloatingInspector();
+      return { ok: false, reason: "HIDDEN_ON_SUPERVISI" };
+    }
     const incomingKey = String(msg.applicantKey || "").trim();
     const isReplace = msg.mode === "replace";
     const isNewApplicant = Boolean(
@@ -5967,6 +5990,10 @@
 
   function openFloatingInspector({ docKind = "", tab = "" } = {}) {
     if (!isDetailPageUrl()) return { ok: false, reason: "NOT_DETAIL" };
+    if (isSupervisorPageUrl()) {
+      removeFloatingInspector();
+      return { ok: false, reason: "HIDDEN_ON_SUPERVISI" };
+    }
     const normKind = normalizeInspectorDocKind(docKind);
     if (normKind) floatingInspectorState.activeDocKind = normKind;
     if (tab === "rincian" || tab === "template") floatingInspectorState.activeTab = tab;
@@ -5977,7 +6004,7 @@
   }
 
   function attachFloatingInspectorButtonToBar(bar, viewerEl, docType = "") {
-    if (!bar || typeof document.createElement !== "function") return;
+    if (!bar || typeof document.createElement !== "function" || isSupervisorPageUrl()) return;
     const effKind = normalizeInspectorDocKind(docType || viewerEl?.dataset?.verdokDocType || inferViewerDocType(viewerEl));
     const btn = document.createElement("button");
     btn.setAttribute("type", "button");
@@ -7812,7 +7839,8 @@
             genderFilter: normalizeGenderFilter(msg.genderFilter),
             excludeNiks: Array.isArray(msg.excludeNiks) ? msg.excludeNiks : [],
             excludeRegs: Array.isArray(msg.excludeRegs) ? msg.excludeRegs : [],
-            maxSweeps: Number(msg.maxSweeps) || 10,
+            maxSweeps: Number(msg.maxSweeps) || 25,
+            maxWins: Number(msg.maxWins) || 1,
             pollDelayMs: Number.isFinite(Number(msg.pollDelayMs)) ? Number(msg.pollDelayMs) : 60,
           },
           "*"
@@ -8089,7 +8117,7 @@
     // Step 4: Select Jenis Formasi = UMUM
     const jfRes = await selectFilterDropdown(
       "Jenis Formasi",
-      /Jenis\s+Formasi|Semua\s+Jenis\s+Formasi/i,
+      /Jenis[\s_]+Formasi|Semua\s+Jenis\s+Formasi/i,
       /^UMUM$/i
     );
 
@@ -8244,7 +8272,7 @@
 
     const jfRes = await selectFilterDropdown(
       "Jenis Formasi",
-      /Jenis\s+Formasi|Semua\s+Jenis\s+Formasi/i,
+      /Jenis[\s_]+Formasi|Semua\s+Jenis\s+Formasi/i,
       /^UMUM$/i
     );
 
@@ -8788,10 +8816,20 @@
     }
   }
 
+  function isApiHookMissingNow() {
+    return Boolean(apiHookPongAt === 0 && apiHookFirstPingAt > 0 && Date.now() - apiHookFirstPingAt > 600);
+  }
+
   function isApiDirectBusy() {
     if (apiDirectBatchInFlight && Date.now() - apiDirectBatchStartedAt >= API_DIRECT_BATCH_MAX_MS) {
       apiDirectBatchInFlight = false;
       apiDirectBatchStartedAt = 0;
+      apiDirectStartLoopWaitSince = 0;
+      try {
+        window.postMessage({ source: "verdok-content", type: "VERDOK_API_CANCEL" }, "*");
+      } catch {
+        // ignore in isolated test harnesses
+      }
     }
     if (apiDirectWonTarget && Date.now() - (apiDirectWonTarget.wonAt || 0) > getApiWonTargetTtlMs(apiDirectWonTarget)) {
       apiDirectWonTarget = null;
@@ -8803,6 +8841,7 @@
     apiDirectBatchInFlight = false;
     apiDirectBatchStartedAt = 0;
     apiDirectStartLoopAt = 0;
+    apiDirectStartLoopWaitSince = 0;
     apiDirectStatusText = "";
     apiDirectWonTarget = null;
     if (apiDirectWonRetryTimer) {
@@ -8823,7 +8862,11 @@
   function pingApiHook(force = false) {
     if (!force && apiHookPongAt > 0) return;
     if (Date.now() - apiHookPingSentAt < 250) return;
-    apiHookPingSentAt = Date.now();
+    const now = Date.now();
+    apiHookPingSentAt = now;
+    if (apiHookPongAt === 0 && apiHookFirstPingAt === 0) {
+      apiHookFirstPingAt = now;
+    }
     try {
       window.postMessage({ source: "verdok-content", type: "VERDOK_API_PING" }, "*");
     } catch {
@@ -8831,21 +8874,55 @@
     }
   }
 
-  function triggerApiDirectLoop() {
+  function triggerApiDirectLoop(opts = {}) {
     stopRapidBurstSweep();
     disarmFastClaim();
     pingApiHook();
-    if (apiHookPongAt === 0 && apiHookPingSentAt > 0 && Date.now() - apiHookPingSentAt > 500) {
-      apiDirectStatusText = "⚠️ Hook API belum aktif di tab ini — tekan F5 (reload tab SSCASN) lalu klik Mulai lagi.";
-      return;
+    if (isApiHookMissingNow()) {
+      apiDirectStatusText = "⚠️ Hook API belum aktif di tab ini — mencoba mengaktifkan otomatis (atau tekan F5)...";
+      return { hookMissing: true };
     }
-    if (Date.now() - apiDirectStartLoopAt < 300) return;
-    apiDirectStartLoopAt = Date.now();
+    if (opts?.ensureEnabled && !apiDirectConfig.enabled) {
+      apiDirectConfig = { ...apiDirectConfig, enabled: true };
+      try {
+        window.postMessage(
+          { source: "verdok-content", type: "VERDOK_API_SYNC_CONFIG", config: apiDirectConfig },
+          "*"
+        );
+      } catch {
+        // ignore in isolated test harnesses
+      }
+    }
+    const now = Date.now();
+    if (!apiDirectStartLoopWaitSince) {
+      apiDirectStartLoopWaitSince = now;
+    }
+    if (now - apiDirectStartLoopAt < 300) return { hookMissing: false };
+    apiDirectStartLoopAt = now;
+    const stalled = now - apiDirectStartLoopWaitSince >= 2000;
     try {
-      window.postMessage({ source: "verdok-content", type: "VERDOK_API_START_LOOP" }, "*");
+      if (stalled) {
+        apiDirectStartLoopWaitSince = now;
+        window.postMessage({ source: "verdok-content", type: "VERDOK_API_CANCEL" }, "*");
+        window.postMessage(
+          { source: "verdok-content", type: "VERDOK_API_SYNC_CONFIG", config: { ...apiDirectConfig, enabled: true } },
+          "*"
+        );
+        pingApiHook(true);
+      }
+      window.postMessage(
+        {
+          source: "verdok-content",
+          type: "VERDOK_API_START_LOOP",
+          forceEnable: Boolean(opts?.ensureEnabled || stalled),
+          forceRestart: stalled,
+        },
+        "*"
+      );
     } catch {
       // ignore in isolated test harnesses
     }
+    return { hookMissing: false };
   }
 
   function syncApiDirectBridge(cfg) {
@@ -8860,6 +8937,10 @@
       genderFilter: normalizeGenderFilter(cfg?.genderFilter),
       rapidBurst: false,
       allowAutoRefresh: cfg?.allowAutoRefresh !== false,
+      maxExtraWins:
+        Number.isFinite(Number(cfg?.maxExtraWins)) && Number(cfg.maxExtraWins) >= 0
+          ? Math.min(8, Math.floor(Number(cfg.maxExtraWins)))
+          : 0,
       sharedFilterReq: cfg?.sharedFilterReq || null,
       sharedApiBase: cfg?.sharedApiBase || "",
       sharedFilterResponseTemplate: cfg?.sharedFilterResponseTemplate || "",
@@ -9004,8 +9085,16 @@
       if (ev.source !== window || !ev.data || ev.data.source !== "verdok-api-hook") return;
       if (ev.data.type === "VERDOK_API_PONG") {
         apiHookPongAt = Date.now();
+        apiHookFirstPingAt = 0;
         if (ev.data.filterReq) {
           reportCapturedSltaFilter(ev.data, false);
+        }
+        if (ev.data.batchRunning && !apiDirectBatchInFlight && !apiDirectWonTarget && isListPageUrl()) {
+          try {
+            window.postMessage({ source: "verdok-content", type: "VERDOK_API_CANCEL" }, "*");
+          } catch {
+            // ignore
+          }
         }
         if (ev.data.wonLockTarget && !apiDirectWonTarget && isListPageUrl()) {
           apiDirectWonTarget = {
@@ -9042,6 +9131,8 @@
       }
       if (ev.data.type === "VERDOK_API_DIAG") {
         apiHookPongAt = Date.now();
+        apiHookFirstPingAt = 0;
+        apiDirectStartLoopWaitSince = 0;
         if (ev.data.message) {
           apiDirectStatusText = `⚠️ [API] ${ev.data.message}`;
         }
@@ -9075,6 +9166,7 @@
       }
       if (ev.data.type === "VERDOK_API_CARD_LOCKED") {
         apiHookPongAt = Date.now();
+        if (apiDirectBatchInFlight) apiDirectBatchStartedAt = Date.now();
         recordLockedCard({
           nik: ev.data.nik || "",
           noRegister: ev.data.noRegister || "",
@@ -9085,6 +9177,7 @@
       }
       if (ev.data.type === "VERDOK_API_CARDS_LOCKED") {
         apiHookPongAt = Date.now();
+        if (apiDirectBatchInFlight) apiDirectBatchStartedAt = Date.now();
         const items = Array.isArray(ev.data.items) ? ev.data.items : [];
         let changed = false;
         for (const it of items) {
@@ -9105,16 +9198,20 @@
       }
       if (ev.data.type === "VERDOK_API_BATCH_START") {
         apiHookPongAt = Date.now();
+        apiHookFirstPingAt = 0;
+        apiDirectStartLoopWaitSince = 0;
         stopRapidBurstSweep();
         disarmFastClaim();
         apiDirectBatchInFlight = true;
         apiDirectBatchStartedAt = Date.now();
-        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 1}/${ev.data.maxSweeps || 25} — mencari pelamar bebas tanpa Refresh DOM...`;
+        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 1}/${ev.data.maxSweeps || 60} — mencari pelamar bebas tanpa Refresh DOM...`;
         apiDirectWonTarget = null;
         return;
       }
       if (ev.data.type === "VERDOK_API_SWEEP_RETRY") {
         apiHookPongAt = Date.now();
+        apiHookFirstPingAt = 0;
+        apiDirectStartLoopWaitSince = 0;
         stopRapidBurstSweep();
         disarmFastClaim();
         apiDirectBatchInFlight = true;
@@ -9122,11 +9219,37 @@
         const whoLocked = extractLockerNameFromText(ev.data.errorText);
         const reasonSummary = whoLocked ? `terakhir dikunci ${whoLocked}` : (ev.data.errorText || "mencari pelamar bebas");
         const genderTag = formatGenderSliceTag(ev.data.genderSlice);
-        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 2}/${ev.data.maxSweeps || 25}${genderTag} (refresh API di background) — ${reasonSummary}...`;
+        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 2}/${ev.data.maxSweeps || 60}${genderTag} (refresh API di background) — ${reasonSummary}...`;
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_BONUS_LOCK_WON") {
+        apiHookPongAt = Date.now();
+        try {
+          Promise.resolve(
+            chrome?.runtime?.sendMessage?.({
+              type: "SSCASN_API_BONUS_LOCK_WON",
+              id: ev.data.id || "",
+              nik: ev.data.nik || "",
+              noRegister: ev.data.noRegister || "",
+              nama: ev.data.nama || "",
+              winningItem: ev.data.winningItem || null,
+              responseText: ev.data.responseText || "",
+              filterResponseTemplate: ev.data.filterResponseTemplate || "[]",
+              filterReq: ev.data.filterReq || null,
+              apiBase: ev.data.apiBase || "",
+              sweep: ev.data.sweep || 1,
+              genderSlice: ev.data.genderSlice || "",
+            })
+          ).catch(() => {});
+        } catch {
+          // ignore messaging errors in isolated harnesses
+        }
         return;
       }
       if (ev.data.type === "VERDOK_API_NEED_FILTER_CAPTURE") {
         apiHookPongAt = Date.now();
+        apiHookFirstPingAt = 0;
+        apiDirectStartLoopWaitSince = 0;
         if (!isListPageUrl() || getActivePendingDetailClose() || !apiDirectConfig.enabled) return;
         const refreshSnap = getRefreshTrackSnapshot();
         if (refreshSnap.refreshPending) return;
@@ -9136,6 +9259,8 @@
       }
       if (ev.data.type === "VERDOK_API_LOCK_WON") {
         apiHookPongAt = Date.now();
+        apiHookFirstPingAt = 0;
+        apiDirectStartLoopWaitSince = 0;
         apiDirectBatchInFlight = false;
         apiDirectBatchStartedAt = 0;
         const wonGenderTag = formatGenderSliceTag(ev.data.genderSlice);
@@ -9157,6 +9282,9 @@
         return;
       }
       if (ev.data.type === "VERDOK_API_ALL_FAILED") {
+        apiHookPongAt = Date.now();
+        apiHookFirstPingAt = 0;
+        apiDirectStartLoopWaitSince = 0;
         apiDirectBatchInFlight = false;
         apiDirectBatchStartedAt = 0;
         apiDirectStatusText = "";
@@ -9772,6 +9900,7 @@
           pendingDetailClose: activePendingClose,
           apiDirectBusy: isApiDirectBusy(),
           apiDirectStatus: apiDirectStatusText,
+          apiHookMissing: isApiHookMissingNow(),
           autoClaimed,
           fastRoamEvents,
           ...refreshSnap,
@@ -9837,6 +9966,7 @@
         pendingDetailClose: activePendingClose,
         apiDirectBusy: isApiDirectBusy(),
         apiDirectStatus: apiDirectStatusText,
+        apiHookMissing: isApiHookMissingNow(),
         capturedSltaFilter: lastCapturedSltaFilter,
         autoClaimed,
         fastRoamEvents,
@@ -9950,8 +10080,14 @@
       return { ok: false, error: "Filter SLTA (Status: BELUM_VERIFIKASI + Pengadministrasi Perkantoran + Umum) belum aktif." };
     }
     if (apiDirectConfig.enabled || opts?.apiDirect) {
-      triggerApiDirectLoop();
-      return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "⚡ Mode API Langsung aktif — memulai Direct API Loop (tanpa klik DOM)..." };
+      const trig = triggerApiDirectLoop({ ensureEnabled: true });
+      return {
+        ok: false,
+        busy: true,
+        apiDirect: true,
+        apiHookMissing: Boolean(trig?.hookMissing),
+        error: apiDirectStatusText || "⚡ Mode API Langsung aktif — memulai Direct API Loop (tanpa klik DOM)...",
+      };
     }
     const allCards = findVisibleSltaUmumCards();
     const cards = filterCardsByExclusions(allCards, opts);
@@ -9988,8 +10124,14 @@
       return { ok: false, error: `Filter ${label} belum aktif.` };
     }
     if (!koreksiOnly && (apiDirectConfig.enabled || opts?.apiDirect)) {
-      triggerApiDirectLoop();
-      return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "⚡ Mode API Langsung aktif — memulai Direct API Loop (tanpa klik DOM)..." };
+      const trig = triggerApiDirectLoop({ ensureEnabled: true });
+      return {
+        ok: false,
+        busy: true,
+        apiDirect: true,
+        apiHookMissing: Boolean(trig?.hookMissing),
+        error: apiDirectStatusText || "⚡ Mode API Langsung aktif — memulai Direct API Loop (tanpa klik DOM)...",
+      };
     }
     const allCards = koreksiOnly ? findVisibleS1KoreksiCards(targetJabatan) : findVisibleS1UmumCards(targetJabatan);
     const cards = filterCardsByExclusions(allCards, opts);

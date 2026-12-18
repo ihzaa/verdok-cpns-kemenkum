@@ -86,6 +86,7 @@ function createApiHookHarness({
     XMLHttpRequest: FakeXHR,
     Event: win.Event,
     ProgressEvent: win.ProgressEvent,
+    AbortController,
     setTimeout,
     clearTimeout,
     Date,
@@ -823,4 +824,434 @@ test("api_hook.js VERDOK_API_PRELOCK_RUN rotates byJenisKelamin and skips recent
   assert.equal(res?.ok, true);
   assert.equal(res?.id, "id-pre-fresh");
   assert.equal(res?.genderSlice, "1");
+});
+
+test("api_hook.js never deadlocks batchRunning after early URL exit, hung fetch abort, or forceEnable/forceRestart", async () => {
+  let hungAborted = false;
+  let takeAttempt = 0;
+  const h = createApiHookHarness({
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-recover-1", formasi: "PENGADMINISTRASI PERKANTORAN | Unit Utama", noRegister: "9001", pendaftarId: { nik: "1806042608050002", nama: "JAELANI" } },
+            ]),
+        };
+      }
+      takeAttempt += 1;
+      if (takeAttempt === 1) {
+        return await new Promise((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            hungAborted = true;
+            reject(new Error("aborted"));
+          });
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ pendaftaran: { id: "id-recover-1", noRegister: "9001" }, persyaratanDokumen: [] }),
+      };
+    },
+  });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: {
+      enabled: true,
+      mode: "slta",
+      pickOrder: "top",
+      genderFilter: "all",
+      pollDelayMs: 5,
+      maxSweeps: 2,
+      sharedFilterReq: {
+        url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+        bodyText: JSON.stringify({ byStatus: "BELUM_VERIFIKASI", byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
+        contentType: "application/json",
+      },
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "jwt-tok" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  // 1) Start a batch whose first take-detail fetch hangs forever
+  h.sendContentMsg({ type: "VERDOK_API_START_LOOP" });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(takeAttempt, 1, "First take-detail must be in flight");
+
+  // 2) Cancel or forceRestart must abort the hung fetch and let the next loop win cleanly
+  h.sendContentMsg({ type: "VERDOK_API_START_LOOP", forceRestart: true, forceEnable: true });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(hungAborted, true, "Hung fetch must be aborted by AbortController on forceRestart");
+  assert.equal(takeAttempt, 2, "Second batch must start cleanly after cancelling hung batch");
+  const won = h.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON");
+  assert.equal(won?.id, "id-recover-1");
+
+  // 3) Even if config.enabled is false, forceEnable: true on VERDOK_API_START_LOOP re-enables and starts cleanly
+  h.sendContentMsg({ type: "VERDOK_API_SYNC_CONFIG", config: { enabled: false, mode: "slta" } });
+  h.sendContentMsg({ type: "VERDOK_API_PING" });
+  const pongAfterDisable = h.postedMessages.filter((m) => m.type === "VERDOK_API_PONG").at(-1);
+  assert.equal(pongAfterDisable?.batchRunning, false, "batchRunning must be false after disable/cancel");
+});
+
+test("content.js detects missing api_hook after 600ms (without resetting ping timer) and cancels orphaned batchRunning on PONG", async () => {
+  const contentSrc = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+  const posted = [];
+  const winListeners = [];
+  let msgHandler = null;
+  let fakeNow = 100000;
+  const origNow = Date.now;
+
+  const makeEl = (tag, opts = {}) => ({
+    tagName: tag.toUpperCase(),
+    className: "",
+    id: "",
+    innerText: opts.innerText || "",
+    textContent: opts.innerText || "",
+    offsetParent: {},
+    dataset: {},
+    disabled: false,
+    classList: { contains: () => false, add: () => {}, remove: () => {} },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getAttribute: () => "",
+    closest: () => null,
+    click: () => {},
+  });
+
+  const body = makeEl("body", {
+    innerText:
+      "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+  });
+
+  const sandbox = {
+    console,
+    Date: Object.assign(function (...a) { return new Date(...a); }, { now: () => fakeNow }),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    window: null,
+    document: {
+      body,
+      documentElement: body,
+      readyState: "complete",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      addEventListener: () => {},
+      dispatchEvent: () => {},
+    },
+    chrome: {
+      runtime: {
+        onMessage: { addListener: (fn) => { msgHandler = fn; } },
+        sendMessage: () => Promise.resolve({}),
+      },
+      storage: {
+        local: {
+          get: (_k, cb) => cb?.({}),
+          set: () => {},
+          remove: () => {},
+        },
+        onChanged: { addListener: () => {} },
+      },
+    },
+  };
+  sandbox.window = {
+    location: { href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026" },
+    addEventListener: (ev, fn) => { if (ev === "message") winListeners.push(fn); },
+    postMessage: (data) => posted.push(data),
+    document: sandbox.document,
+  };
+  sandbox.self = sandbox.window;
+  sandbox.globalThis = sandbox;
+
+  try {
+    vm.runInNewContext(contentSrc, sandbox, { filename: "content.js" });
+    const dispatch = (msg) =>
+      new Promise((resolve) => {
+        msgHandler(msg, {}, resolve);
+      });
+
+    // Simulate repeated polling every 260ms when NO api_hook responds (previously reset timer every 250ms!)
+    const r1 = await dispatch({ type: "CLICK_TOP_SLTA_VERIFIKASI", apiDirect: true });
+    assert.equal(r1.apiDirect, true);
+    assert.equal(r1.apiHookMissing, false);
+
+    fakeNow += 300;
+    await dispatch({ type: "CLICK_TOP_SLTA_VERIFIKASI", apiDirect: true });
+
+    fakeNow += 350; // total 650ms since first ping, even though pingApiHook ran again at +300ms
+    const r3 = await dispatch({ type: "CLICK_TOP_SLTA_VERIFIKASI", apiDirect: true });
+    assert.equal(r3.apiHookMissing, true, "Must detect missing api_hook after 600ms despite 250ms ping cadence");
+    assert.match(r3.error, /Hook API belum aktif/i);
+
+    // Now simulate an orphaned api_hook responding PONG with batchRunning=true while content.js is idle
+    const cancelCountBefore = posted.filter((m) => m.type === "VERDOK_API_CANCEL").length;
+    for (const fn of winListeners) {
+      fn({
+        source: sandbox.window,
+        data: { source: "verdok-api-hook", type: "VERDOK_API_PONG", batchRunning: true },
+      });
+    }
+    const cancelCountAfter = posted.filter((m) => m.type === "VERDOK_API_CANCEL").length;
+    assert.equal(
+      cancelCountAfter,
+      cancelCountBefore + 1,
+      "Must send VERDOK_API_CANCEL when PONG reports orphaned batchRunning=true while content.js is idle"
+    );
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("api_hook.js VERDOK_API_PRELOCK_RUN races up to min(4, maxWins) locks in parallel and returns all wins in wins[]", async () => {
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const takeOrder = [];
+
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "p-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9101", pendaftarId: { nik: "1111111111111101", nama: "SATU" } },
+              { id: "p-2", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9102", pendaftarId: { nik: "1111111111111102", nama: "DUA" } },
+              { id: "p-3", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9103", pendaftarId: { nik: "1111111111111103", nama: "TIGA" } },
+              { id: "p-4", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9104", pendaftarId: { nik: "1111111111111104", nama: "EMPAT" } },
+            ]),
+        };
+      }
+      inFlight += 1;
+      if (inFlight > peakInFlight) peakInFlight = inFlight;
+      takeOrder.push(url);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight -= 1;
+      if (url.includes("/take-detail/p-2") || url.includes("/take-detail/p-3") || url.includes("/take-detail/p-4")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ pendaftaran: { id: url.split("/").pop() }, persyaratanDokumen: [] }),
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, BUDI" }),
+      };
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-par-1",
+    filterReq: {
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+      bodyText: JSON.stringify({ byStatus: "BELUM_VERIFIKASI", byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
+      contentType: "application/json",
+    },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    genderFilter: "all",
+    excludeNiks: [],
+    excludeRegs: [],
+    maxSweeps: 3,
+    maxWins: 3,
+    pollDelayMs: 5,
+  });
+
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(peakInFlight, 3, "Must launch exactly min(4, maxWins) = 3 take-detail calls concurrently");
+  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-par-1");
+  assert.equal(res?.ok, true);
+  assert.equal(Array.isArray(res?.wins), true);
+  assert.ok(res.wins.length >= 2 && res.wins.length <= 3, "Must return all parallel winners without ever exceeding maxWins");
+  assert.ok(res.wins.some((w) => w.id === "p-2"));
+  assert.ok(res.wins.some((w) => w.id === "p-3"));
+});
+
+test("api_hook.js runDirectLockBatch with maxExtraWins races in parallel and emits VERDOK_API_BONUS_LOCK_WON for sibling wins", async () => {
+  let inFlight = 0;
+  let peakInFlight = 0;
+
+  const h = createApiHookHarness({
+    fetchImpl: async (url) => {
+      inFlight += 1;
+      if (inFlight > peakInFlight) peakInFlight = inFlight;
+      const isWin2 = url.includes("/take-detail/b-2");
+      const isWin3 = url.includes("/take-detail/b-3");
+      await new Promise((r) => setTimeout(r, isWin2 ? 10 : isWin3 ? 30 : 20));
+      inFlight -= 1;
+      if (isWin2 || isWin3) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ pendaftaran: { id: url.split("/").pop() }, persyaratanDokumen: [] }),
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, SARI" }),
+      };
+    },
+  });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: {
+      enabled: true,
+      mode: "slta",
+      pickOrder: "top",
+      genderFilter: "all",
+      allowAutoRefresh: true,
+      pollDelayMs: 5,
+      maxSweeps: 2,
+      maxExtraWins: 2,
+    },
+  });
+
+  h.simulateFilterResponse(
+    { byStatus: "BELUM_VERIFIKASI", byJabatanId: "abc", byJenisFormasiId: "1" },
+    [
+      { id: "b-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9201", pendaftarId: { nik: "2222222222222201", nama: "ONE" } },
+      { id: "b-2", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9202", pendaftarId: { nik: "2222222222222202", nama: "TWO" } },
+      { id: "b-3", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9203", pendaftarId: { nik: "2222222222222203", nama: "THREE" } },
+      { id: "b-4", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9204", pendaftarId: { nik: "2222222222222204", nama: "FOUR" } },
+    ]
+  );
+
+  // Immediately simulate Tab 1 navigating to /detail right after first win (~18ms)
+  await new Promise((r) => setTimeout(r, 18));
+  const primaryWin = h.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON");
+  assert.equal(primaryWin?.id, "b-2", "First 200 OK (b-2) must immediately emit VERDOK_API_LOCK_WON");
+  h.sendContentMsg({ type: "VERDOK_API_SYNC_CONFIG", config: { enabled: false, mode: "slta" } });
+  h.sendContentMsg({ type: "VERDOK_API_CANCEL" });
+
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(peakInFlight, 3, "Must race 1 + maxExtraWins = 3 candidates concurrently");
+  const bonusWin = h.postedMessages.find((m) => m.type === "VERDOK_API_BONUS_LOCK_WON");
+  assert.ok(bonusWin, "Sibling in-flight 200 OK (b-3) must survive /detail handoff and emit VERDOK_API_BONUS_LOCK_WON");
+  assert.equal(bonusWin.id, "b-3");
+  assert.equal(bonusWin.nik, "2222222222222203");
+});
+
+test("content.js keeps 12s API batch watchdog alive on VERDOK_API_CARD_LOCKED and relays VERDOK_API_BONUS_LOCK_WON", async () => {
+  const contentSrc = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+  const posted = [];
+  const runtimeMessages = [];
+  const winListeners = [];
+  let msgHandler = null;
+  let fakeNow = 200000;
+  const origNow = Date.now;
+
+  const makeEl = (tag, opts = {}) => ({
+    tagName: tag.toUpperCase(),
+    className: "",
+    id: "",
+    innerText: opts.innerText || "",
+    textContent: opts.innerText || "",
+    offsetParent: {},
+    dataset: {},
+    disabled: false,
+    classList: { contains: () => false, add: () => {}, remove: () => {} },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getAttribute: () => "",
+    closest: () => null,
+    click: () => {},
+  });
+  const body = makeEl("body", {
+    innerText:
+      "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM",
+  });
+
+  const sandbox = {
+    console,
+    Date: Object.assign(function (...a) { return new Date(...a); }, { now: () => fakeNow }),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    window: null,
+    document: {
+      body,
+      documentElement: body,
+      readyState: "complete",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      addEventListener: () => {},
+      dispatchEvent: () => {},
+    },
+    chrome: {
+      runtime: {
+        onMessage: { addListener: (fn) => { msgHandler = fn; } },
+        sendMessage: (m) => {
+          runtimeMessages.push(m);
+          return Promise.resolve({});
+        },
+      },
+      storage: {
+        local: { get: (_k, cb) => cb?.({}), set: () => {}, remove: () => {} },
+        onChanged: { addListener: () => {} },
+      },
+    },
+  };
+  sandbox.window = {
+    location: { href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026" },
+    addEventListener: (ev, fn) => { if (ev === "message") winListeners.push(fn); },
+    postMessage: (data) => posted.push(data),
+    document: sandbox.document,
+  };
+  sandbox.self = sandbox.window;
+  sandbox.globalThis = sandbox;
+
+  const fireFromHook = (data) => {
+    for (const fn of winListeners) {
+      fn({ source: sandbox.window, data: { source: "verdok-api-hook", ...data } });
+    }
+  };
+
+  try {
+    vm.runInNewContext(contentSrc, sandbox, { filename: "content.js" });
+    const dispatch = (msg) => new Promise((resolve) => msgHandler(msg, {}, resolve));
+
+    fireFromHook({ type: "VERDOK_API_BATCH_START", sweep: 1, maxSweeps: 60 });
+    fakeNow += 8000;
+    fireFromHook({ type: "VERDOK_API_CARD_LOCKED", id: "x1", nik: "1111111111111111", lockedBy: "ANDI", message: "Sedang diverifikasi oleh verifikator lain, ANDI" });
+    fakeNow += 8000; // 16s since start, but only 8s since last card activity -> must STILL be busy, NOT cancelled!
+
+    const st = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta" });
+    assert.equal(st.state.apiDirectBusy, true, "Live batch receiving VERDOK_API_CARD_LOCKED must NOT be cancelled at 12s");
+    assert.equal(posted.filter((m) => m.type === "VERDOK_API_CANCEL").length, 0);
+
+    fireFromHook({
+      type: "VERDOK_API_BONUS_LOCK_WON",
+      id: "bonus-9",
+      nik: "3333333333333309",
+      noRegister: "9909",
+      nama: "BONUS",
+      winningItem: { id: "bonus-9" },
+      responseText: "{\"ok\":true}",
+    });
+    const relayed = runtimeMessages.find((m) => m.type === "SSCASN_API_BONUS_LOCK_WON");
+    assert.ok(relayed, "Must relay VERDOK_API_BONUS_LOCK_WON to sidepanel via chrome.runtime.sendMessage");
+    assert.equal(relayed.id, "bonus-9");
+    assert.equal(relayed.nik, "3333333333333309");
+  } finally {
+    Date.now = origNow;
+  }
 });

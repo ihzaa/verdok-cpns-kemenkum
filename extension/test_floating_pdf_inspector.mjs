@@ -219,6 +219,7 @@ function createHarness(url = "https://operator-sscasn.bkn.go.id/portal/verificat
     });
 
   return {
+    window: windowObj,
     document,
     body,
     textarea,
@@ -226,6 +227,7 @@ function createHarness(url = "https://operator-sscasn.bkn.go.id/portal/verificat
     getCopiedText: () => copiedText,
     localStorageMap,
     winListeners,
+    chrome: sandbox.chrome,
   };
 }
 
@@ -556,4 +558,52 @@ test("Floating inspector manual Prodi checker re-evaluates TMS/MS/Kompulir via b
   card.querySelector("[data-verdok-fi-prodi-clear]").click();
   card = h.document.getElementById("verdok-pdf-inspector");
   assert.equal(card.querySelector('[data-verdok-fi-group="TMS"]'), null);
+});
+
+test("Floating inspector stays hidden on Supervisor (/Supervisor/.../detail) pages", async () => {
+  const supUrl = "https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/2ebb3c23-e7db-11f1-961f-005056b4b9fa/detail";
+  const h = createHarness(supUrl);
+
+  const updResp = await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101950001",
+    jenjang: "S-1",
+    formasi: "Umum",
+    mode: "replace",
+    biodataFindings: [{ severity: "TMS", title: "Prodi TMS", detail: "Contoh", tms_id: "3n" }],
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "Scan Berwarna" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  assert.equal(updResp.ok, false);
+  assert.equal(updResp.reason, "HIDDEN_ON_SUPERVISI");
+  assert.equal(h.document.getElementById("verdok-pdf-inspector"), null);
+
+  const openResp = await h.sendMessage({
+    type: "OPEN_FLOATING_INSPECTOR",
+    docKind: "transkrip",
+    tab: "rincian",
+  });
+  assert.equal(openResp.ok, false);
+  assert.equal(openResp.reason, "HIDDEN_ON_SUPERVISI");
+  assert.equal(h.document.getElementById("verdok-pdf-inspector"), null);
+
+  // Also verify SPA navigation from Verifikator detail -> Supervisor detail removes existing floating card
+  const h2 = createHarness("https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-1/detail");
+  const vResp = await h2.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101950001",
+    jenjang: "S-1",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "Scan Berwarna" }] },
+    },
+  });
+  assert.equal(vResp.ok, true);
+  assert.ok(h2.document.getElementById("verdok-pdf-inspector"));
+
+  h2.window.location.href = supUrl;
+  for (const fn of h2.winListeners.popstate || []) fn();
+  assert.equal(h2.document.getElementById("verdok-pdf-inspector"), null);
 });

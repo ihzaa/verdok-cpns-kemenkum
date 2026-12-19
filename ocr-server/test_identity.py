@@ -1487,6 +1487,48 @@ class TestJuknis2026UpdateAndAuditFixes(unittest.TestCase):
         self.assertFalse(ok_b)
         self.assertIsNone(bbox_b)
 
+    def test_detect_bottom_stamp_bbox_ignores_dark_tinted_text_and_picks_strongest(self):
+        from inspector import detect_bottom_stamp_bbox_from_hsv
+
+        bgr = np.full((1000, 700, 3), 252, dtype=np.uint8)
+        # Simulated dark black table lines/text with slight purple scanner cast (low V, low chroma)
+        # located higher up inside the lower-half ROI (y ~ 470..560).
+        dark_tinted = (50, 35, 50)  # BGR: V=50, S~76, chroma=15
+        for ry in range(470, 560, 18):
+            cv2.line(bgr, (330, ry), (430, ry), dark_tinted, 2)
+            cv2.putText(bgr, "89.55", (345, ry - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.55, dark_tinted, 2)
+        # Real bright purple circular stamp at the bottom
+        cv2.circle(bgr, (360, 840), 68, (180, 40, 150), 4)
+        cv2.circle(bgr, (360, 840), 48, (180, 40, 150), 2)
+        cv2.putText(bgr, "SMAN 1", (318, 846), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (180, 40, 150), 2)
+
+        ok, bbox = detect_bottom_stamp_bbox_from_hsv(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV))
+        self.assertTrue(ok)
+        self.assertIsNotNone(bbox)
+        self.assertGreater(bbox[1], 0.72, bbox)
+        self.assertLess(bbox[3], 0.96, bbox)
+
+        # Only dark tinted table text (no stamp) -> MUST reject False
+        only_dark = np.full((1000, 700, 3), 252, dtype=np.uint8)
+        for ry in range(470, 560, 18):
+            cv2.line(only_dark, (330, ry), (430, ry), dark_tinted, 2)
+            cv2.putText(only_dark, "89.55", (345, ry - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.55, dark_tinted, 2)
+        ok_d, bbox_d = detect_bottom_stamp_bbox_from_hsv(cv2.cvtColor(only_dark, cv2.COLOR_BGR2HSV))
+        self.assertFalse(ok_d)
+        self.assertIsNone(bbox_d)
+
+        # Smaller valid colored artifact above the real stamp -> real (larger) stamp MUST win
+        multi = np.full((1000, 700, 3), 252, dtype=np.uint8)
+        cv2.circle(multi, (380, 510), 28, (180, 40, 150), 2)
+        cv2.putText(multi, "OK", (366, 516), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 40, 150), 2)
+        cv2.circle(multi, (360, 840), 68, (180, 40, 150), 4)
+        cv2.circle(multi, (360, 840), 48, (180, 40, 150), 2)
+        cv2.putText(multi, "SMAN 1", (318, 846), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (180, 40, 150), 2)
+        ok_m, bbox_m = detect_bottom_stamp_bbox_from_hsv(cv2.cvtColor(multi, cv2.COLOR_BGR2HSV))
+        self.assertTrue(ok_m)
+        self.assertIsNotNone(bbox_m)
+        self.assertGreater(bbox_m[1], 0.72, bbox_m)
+
     def test_disabilitas_checks_fisik_6d_and_kemandirian_6f(self):
         ok_txt = (
             "RSUD DR. SOETOMO\nSURAT KETERANGAN DOKTER\n"

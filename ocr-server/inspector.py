@@ -852,6 +852,8 @@ def _has_stamp_in_mask_bbox(
     )
     num, _, stats, _ = cv2.connectedComponentsWithStats(clustered, connectivity=8)
     has_oversized = False
+    best_box: tuple[int, int, int, int] | None = None
+    best_ink_px = -1
     for i in range(1, num):
         cx, cy, bw, bh, _ = stats[i]
         w_frac = bw / sw
@@ -889,7 +891,12 @@ def _has_stamp_in_mask_bbox(
             if sum(1 for qc in q_counts if qc >= min_q) < 3:
                 has_oversized = True
                 continue
-        return True, (int(cx), int(cy), int(cx + bw), int(cy + bh))
+        if ink_px > best_ink_px:
+            best_ink_px = ink_px
+            best_box = (int(cx), int(cy), int(cx + bw), int(cy + bh))
+
+    if best_box is not None:
+        return True, best_box
 
     if has_oversized:
         return _has_stamp_core_window_bbox(
@@ -931,7 +938,10 @@ def detect_bottom_stamp_bbox_from_hsv(hsv: np.ndarray) -> tuple[bool, list[float
         return False, None
 
     h_ch, s_ch, v_ch = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
-    val_ok = (v_ch >= 20) & (v_ch <= 238)
+    # Require minimum RGB-equivalent chroma (V*S/255) so dark black table text/borders
+    # with faint scanner color cast (high S only because V is low) are not treated as stamp ink.
+    chroma = (v_ch.astype(np.uint16) * s_ch.astype(np.uint16)) // 255
+    val_ok = (v_ch >= 20) & (v_ch <= 238) & (chroma >= 22)
 
     def _to_norm(box: tuple[int, int, int, int] | None) -> list[float] | None:
         if not box or sw <= 0 or sh <= 0:
@@ -953,7 +963,7 @@ def detect_bottom_stamp_bbox_from_hsv(hsv: np.ndarray) -> tuple[bool, list[float
 
     # Pass B: All stamp inks including blue stamps (90..121)
     all_hue = (h_ch <= 10) | (h_ch >= 40)
-    mask_all = (all_hue & (s_ch >= 38) & (v_ch >= 20) & (v_ch <= 235)).astype(np.uint8)
+    mask_all = (all_hue & (s_ch >= 38) & (v_ch >= 20) & (v_ch <= 235) & (chroma >= 22)).astype(np.uint8)
     ok_b, box_b = _has_stamp_in_mask_bbox(mask_all, sh, sw, is_blue_inclusive=True)
     if ok_b:
         return True, _to_norm(box_b)

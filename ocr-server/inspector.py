@@ -914,14 +914,110 @@ def _has_stamp_in_mask(
     return _has_stamp_in_mask_bbox(ink_mask, sh, sw, is_blue_inclusive)[0]
 
 
+def _has_rect_stamp_border(sub: np.ndarray) -> bool:
+    """Detect a rectangular rubber-stamp border frame inside a cropped binary ink mask."""
+    bh, bw = sub.shape[:2]
+    if bh < 16 or bw < 20:
+        return False
+    band_y = max(2, int(round(bh * 0.16)))
+    band_x = max(2, int(round(bw * 0.16)))
+    top_cov = float(sub[:band_y, :].max(axis=0).mean())
+    bot_cov = float(sub[bh - band_y :, :].max(axis=0).mean())
+    left_cov = float(sub[:, :band_x].max(axis=1).mean())
+    right_cov = float(sub[:, bw - band_x :].max(axis=1).mean())
+    return min(top_cov, bot_cov) >= 0.72 and min(left_cov, right_cov) >= 0.65
+
+
+def _verify_blue_mask_is_stamp(
+    mask_all: np.ndarray,
+    box: tuple[int, int, int, int] | None,
+) -> bool:
+    """Verify that a blue-inclusive ink cluster is an actual stamp (circular/oval ring or
+    rectangular stamp frame), rejecting blue handwritten ballpoint signatures (TTD).
+    """
+    if box is None:
+        return False
+    bx0, by0, bx1, by1 = box
+    rh, rw = mask_all.shape[:2]
+    pad = max(10, int(round(max(bx1 - bx0, by1 - by0) * 0.18)))
+    px0, py0 = max(0, bx0 - pad), max(0, by0 - pad)
+    px1, py1 = min(rw, bx1 + pad), min(rh, by1 + pad)
+    sub = mask_all[py0:py1, px0:px1]
+    if sub.size == 0:
+        return False
+
+    # 1. Rectangular stamp frame check directly on the tight candidate crop
+    if _has_rect_stamp_border(mask_all[by0:by1, bx0:bx1]):
+        return True
+
+    # 2. Circular / oval ring check with radially-aligned edge normals
+    sh_c, sw_c = sub.shape[:2]
+    if sh_c < 24 or sw_c < 24:
+        return False
+    # Build a synthetic grayscale image where blue ink = dark (0) and background = white (255)
+    # so the existing ring+normal verifier evaluates ONLY the blue ink strokes.
+    blurred = cv2.GaussianBlur((sub * 255).astype(np.uint8), (5, 5), 1.2)
+    gx = cv2.Sobel(blurred, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
+
+    min_r = max(12, int(round(min(bx1 - bx0, by1 - by0) * 0.28)))
+    max_r = max(min_r + 6, int(round(max(bx1 - bx0, by1 - by0) * 0.62)))
+    circles = cv2.HoughCircles(
+        blurred,
+        cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=max(12, int(round(min(sh_c, sw_c) * 0.25))),
+        param1=75,
+        param2=20,
+        minRadius=min_r,
+        maxRadius=max_r,
+    )
+    if circles is not None and circles.size > 0:
+        for cx, cy, r in circles[0][:12]:
+            if _verify_grayscale_stamp_ellipse(
+                sub, gx, gy, float(cx), float(cy), float(r), float(r), 0.0,
+                min_cov=0.72, min_grad_cov=0.68, min_in_fill=0.0,
+            ):
+                return True
+
+    closed = cv2.morphologyEx(
+        sub,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+    )
+    contours, _ = cv2.findContours(closed, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+    for cnt in contours:
+        if len(cnt) < 24:
+            continue
+        _, _, bw, bh = cv2.boundingRect(cnt)
+        if bw < 20 or bh < 16:
+            continue
+        aspect = bw / max(1.0, float(bh))
+        if not (0.48 <= aspect <= 2.2):
+            continue
+        try:
+            (ecx, ecy), (ew, eh), eang = cv2.fitEllipse(cnt)
+        except cv2.error:
+            continue
+        rx, ry = ew * 0.5, eh * 0.5
+        if min(rx, ry) < 10.0 or max(rx, ry) / max(1.0, min(rx, ry)) > 2.15:
+            continue
+        if _verify_grayscale_stamp_ellipse(
+            sub, gx, gy, float(ecx), float(ecy), float(rx), float(ry), float(eang), min_cov=0.72, min_grad_cov=0.62
+        ):
+            return True
+    return False
+
+
 def detect_bottom_stamp_bbox_from_hsv(hsv: np.ndarray) -> tuple[bool, list[float] | None]:
     """Detect a colored official stamp (cap stempel) in the lower half of a page and return (found, bbox_norm).
 
     Uses a 2-pass hue-separated strategy:
     - Pass A checks purple/violet/magenta/red/green inks first so a purple/green/red stamp
       overlapping a blue-pen signature & handwritten Name/NIP never merges with the blue pen.
-    - Pass B checks all stamp inks including blue stamps, with a local stamp-core window fallback
-      for merged stamp+signature clusters while rejecting handwriting-only & solid blocks.
+    - Pass B checks all stamp inks including blue stamps, requiring stamp geometry (circular/oval
+      ring with radial normals or rectangular frame border) so blue handwritten signatures (TTD)
+      are never mistaken for an official stamp (cap stempel).
     """
     sh, sw = hsv.shape[:2]
     if sh < 40 or sw < 40:
@@ -961,11 +1057,13 @@ def detect_bottom_stamp_bbox_from_hsv(hsv: np.ndarray) -> tuple[bool, list[float
     if ok_a:
         return True, _to_norm(box_a)
 
-    # Pass B: All stamp inks including blue stamps (90..121)
+    # Pass B: All stamp inks including blue stamps (90..121).
+    # Require actual stamp geometry (circular/oval ring or rectangular border) so blue
+    # handwritten ballpoint signatures (TTD) are NOT misclassified as cap stempel.
     all_hue = (h_ch <= 10) | (h_ch >= 40)
     mask_all = (all_hue & (s_ch >= 38) & (v_ch >= 20) & (v_ch <= 235) & (chroma >= 22)).astype(np.uint8)
     ok_b, box_b = _has_stamp_in_mask_bbox(mask_all, sh, sw, is_blue_inclusive=True)
-    if ok_b:
+    if ok_b and _verify_blue_mask_is_stamp(mask_all, box_b):
         return True, _to_norm(box_b)
     return False, None
 
@@ -991,6 +1089,7 @@ def _verify_grayscale_stamp_ellipse(
     angle_deg: float,
     min_cov: float,
     min_grad_cov: float = 0.58,
+    min_in_fill: float = 0.015,
 ) -> bool:
     """Verify that an elliptical/circular candidate has consistent ink along its perimeter ring,
     radially-aligned edge normals (rejecting coincidental text+signature boxes), textured interior
@@ -1065,7 +1164,7 @@ def _verify_grayscale_stamp_ellipse(
     if in_area < 20:
         return False
     in_fill = float(mask[iy0:iy1, ix0:ix1][inside].sum()) / in_area
-    return 0.015 <= in_fill <= 0.58
+    return min_in_fill <= in_fill <= 0.58
 
 
 def _ring_ink_is_colored(
@@ -2650,6 +2749,7 @@ def _build_transkrip_checks(
         "non_slta_matched": non_slta_matched,
         "bottom_stamp": bool(quality_summary.get("any_bottom_stamp")),
         "grayscale_bottom_stamp": bool(quality_summary.get("any_grayscale_bottom_stamp")),
+        "transkrip_tte": bool(quality_summary.get("any_qr")),
         "legalisir_detected": bool(_LEGALISIR_RE.search(full_text or "")),
         "lost_doc_exception": lost_exc,
     }
@@ -2992,11 +3092,18 @@ def inspect_document_rules(
                     "detail": "Terdeteksi cap stempel berwarna di bagian bawah dokumen (pengesahan sekolah/pejabat).",
                     "tms_id": "",
                 })
+            elif quality_summary.get("any_qr"):
+                findings.append({
+                    "severity": "MS",
+                    "title": "Pengesahan Barcode / QR Digital (TTE) Terdeteksi",
+                    "detail": "Terdeteksi barcode/QR tanda tangan elektronik (TTE) — dinyatakan MS walau tanpa cap stempel basah.",
+                    "tms_id": "",
+                })
             else:
                 findings.append({
                     "severity": "WARN",
-                    "title": "Cap Stempel Bagian Bawah Tidak Terdeteksi",
-                    "detail": "Cek visual apakah terdapat cap stempel basah & tanda tangan Kepala Sekolah di bagian bawah dokumen.",
+                    "title": "Cap Stempel / TTE Bagian Bawah Tidak Terdeteksi",
+                    "detail": "Tidak ditemukan cap stempel maupun barcode/QR TTE. Cek visual pengesahan Kepala Sekolah di bagian bawah dokumen (TMS 3i).",
                     "tms_id": "3i",
                 })
 
@@ -3796,6 +3903,9 @@ def _maybe_run_lazy_qr(
         return
     if detected_type == "surat_lamaran":
         if _METERAI_TEXT_RE.search(full_text.lower()) or quality_summary.get("any_meterai_patch"):
+            return
+    elif detected_type == "transkrip_slta":
+        if quality_summary.get("any_bottom_stamp"):
             return
     elif detected_type not in ("oap", "auto"):
         return

@@ -999,7 +999,7 @@ def build_document_highlights(
                 _add(p_idx, q["bottom_stamp_bbox"], "MS", "cap_stempel", "OK Cap Stempel", "Cap stempel bawah")
                 stamp_added = True
                 break
-        if not stamp_added and not chk.get("bottom_stamp"):
+        if not stamp_added and not chk.get("bottom_stamp") and not chk.get("transkrip_tte"):
             f_3i = next((f for f in f_list if f.get("tms_id") == "3i"), None)
             if f_3i:
                 _add(0, [0.45, 0.84, 0.95, 0.94], "WARN", "cap_stempel", "CEK Stempel (3i)", f_3i["title"])

@@ -656,6 +656,52 @@ class TestTranskripTitleAndStamp(unittest.TestCase):
         )
         self.assertFalse(analyze_image_quality(warm_sig, doc_type="transkrip_slta")["bottom_stamp"])
 
+    def test_tall_blue_handwritten_signature_rejected_and_qr_tte_passes_without_stamp(self):
+        # 1. Tall/loopy blue ballpoint signature (no circular/oval/rect stamp) -> MUST reject bottom_stamp=False
+        sig_img = np.full((1754, 1240, 3), 252, dtype=np.uint8)
+        cv2.putText(sig_img, "Kepala Sekolah,", (740, 1380), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (25, 25, 25), 2)
+        blue_pen = (115, 20, 10)
+        strokes = [
+            np.array([[790, 1510], [805, 1390], [820, 1505], [840, 1420], [855, 1490]], np.int32),
+            np.array([[835, 1455], [865, 1435], [890, 1475], [915, 1445], [960, 1465]], np.int32),
+            np.array([[780, 1485], [830, 1470], [920, 1475]], np.int32),
+            np.array([[770, 1525], [860, 1518], [950, 1522]], np.int32),
+        ]
+        for pts in strokes:
+            cv2.polylines(sig_img, [pts], False, blue_pen, 4, cv2.LINE_AA)
+        q_sig = analyze_image_quality(sig_img, doc_type="transkrip_slta")
+        self.assertFalse(q_sig["bottom_stamp"], f"Blue signature alone must NOT trigger bottom_stamp: {q_sig}")
+
+        # 2. Blue rectangular rubber stamp -> MUST detect bottom_stamp=True
+        rect_img = np.full((1754, 1240, 3), 252, dtype=np.uint8)
+        cv2.rectangle(rect_img, (740, 1390), (960, 1510), (185, 85, 35), 4)
+        cv2.putText(rect_img, "SMKN 2 SERANG", (758, 1458), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (185, 85, 35), 2)
+        self.assertTrue(analyze_image_quality(rect_img, doc_type="transkrip_slta")["bottom_stamp"])
+
+        # 3. SLTA Transkrip with NO stamp BUT with QR/barcode TTE -> MS (no 3i!)
+        text = """
+        TRANSKRIP NILAI
+        SMK NEGERI 2 KOTA SERANG
+        Nama : RIO REY'FAN
+        Tempat, Tanggal Lahir : Serang, 22 Juli 2008
+        Kepala Sekolah,
+        """
+        q_qr = {
+            "any_color": True,
+            "max_color_ratio": 0.05,
+            "all_blurry": False,
+            "min_blur_score": 250.0,
+            "any_qr": True,
+            "qr_values": ["https://tte.kemdikbud.go.id/verify/123"],
+            "any_meterai_patch": False,
+            "any_bottom_stamp": False,
+            "any_grayscale_bottom_stamp": False,
+        }
+        findings_qr = inspect_document_rules("transkrip_slta", text, 1, q_qr)
+        self.assertFalse(any(f["tms_id"] == "3i" for f in findings_qr), findings_qr)
+        self.assertTrue(any(f["severity"] == "MS" and ("QR" in f["title"] or "Barcode" in f["title"]) for f in findings_qr), findings_qr)
+
+
 
 class TestEndToEndPipeline(unittest.TestCase):
     @staticmethod

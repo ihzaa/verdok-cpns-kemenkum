@@ -608,6 +608,54 @@ class TestTranskripTitleAndStamp(unittest.TestCase):
         cv2.putText(shadow, "SMAN 1", (635, 1455), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (168, 138, 160), 2)
         self.assertTrue(analyze_image_quality(shadow, doc_type="transkrip_slta")["bottom_stamp"])
 
+    def test_faded_colored_ring_stamp_fallback_on_warm_paper(self):
+        # 1. Faded blue stamp on warm/yellowed paper (HSV clustering misses due to low S)
+        #    with a warm paper corner so is_color=True -> geometry+color-ring fallback MUST detect True
+        warm_blue = np.full((1754, 1240, 3), (204, 215, 217), dtype=np.uint8)
+        warm_blue[1650:, :180] = (145, 185, 200)  # small warm border so page is_color=True
+        cv2.circle(warm_blue, (560, 1450), 82, (170, 152, 150), 3)
+        cv2.circle(warm_blue, (560, 1450), 58, (170, 152, 150), 2)
+        cv2.putText(warm_blue, "SMAN 1", (515, 1455), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (170, 152, 150), 2)
+        cv2.polylines(
+            warm_blue,
+            [np.array([[600, 1470], [720, 1410], [880, 1490], [1050, 1430], [1160, 1475]], np.int32)],
+            False,
+            (45, 45, 45),
+            3,
+        )
+        q_wb = analyze_image_quality(warm_blue, doc_type="transkrip_slta")
+        self.assertTrue(q_wb["is_color"])
+        self.assertTrue(q_wb["bottom_stamp"])
+        self.assertIsInstance(q_wb.get("bottom_stamp_bbox"), list)
+        self.assertEqual(len(q_wb["bottom_stamp_bbox"]), 4)
+
+        # 2. Neutral gray photocopy stamp on warm paper (color scan) -> MUST reject False
+        warm_gray = np.full((1754, 1240, 3), (204, 215, 217), dtype=np.uint8)
+        warm_gray[1650:, :180] = (145, 185, 200)
+        cv2.circle(warm_gray, (680, 1450), 82, (110, 116, 117), 3)
+        cv2.circle(warm_gray, (680, 1450), 58, (110, 116, 117), 2)
+        cv2.putText(warm_gray, "SMAN 1", (635, 1455), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (110, 116, 117), 2)
+        self.assertFalse(analyze_image_quality(warm_gray, doc_type="transkrip_slta")["bottom_stamp"])
+
+        # 3. Pure black stamp on strongly yellowed paper -> MUST reject False (no fake blue ratio artifact)
+        warm_black = np.full((1754, 1240, 3), (195, 222, 232), dtype=np.uint8)
+        cv2.circle(warm_black, (680, 1450), 82, (40, 40, 40), 3)
+        cv2.circle(warm_black, (680, 1450), 58, (40, 40, 40), 2)
+        cv2.putText(warm_black, "SMAN 1", (635, 1455), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (40, 40, 40), 2)
+        self.assertFalse(analyze_image_quality(warm_black, doc_type="transkrip_slta")["bottom_stamp"])
+
+        # 4. Warm paper with black signature only (no stamp) -> MUST reject False
+        warm_sig = np.full((1754, 1240, 3), (204, 215, 217), dtype=np.uint8)
+        warm_sig[1650:, :180] = (145, 185, 200)
+        cv2.polylines(
+            warm_sig,
+            [np.array([[680, 1470], [760, 1410], [860, 1490], [990, 1430], [1120, 1475]], np.int32)],
+            False,
+            (45, 45, 45),
+            3,
+        )
+        self.assertFalse(analyze_image_quality(warm_sig, doc_type="transkrip_slta")["bottom_stamp"])
+
 
 class TestEndToEndPipeline(unittest.TestCase):
     @staticmethod

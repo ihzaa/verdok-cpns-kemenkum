@@ -1058,29 +1058,102 @@ def _verify_grayscale_stamp_ellipse(
     return 0.015 <= in_fill <= 0.58
 
 
-def detect_grayscale_bottom_stamp(gray: np.ndarray) -> bool:
-    """Detect a grayscale/B&W circular or oval official stamp in the lower half of a page (~1-3ms).
+def _ring_ink_is_colored(
+    roi_bgr_small: np.ndarray,
+    clean_ink: np.ndarray,
+    k_bg: int,
+    cx: float,
+    cy: float,
+    rx: float,
+    ry: float,
+    angle_deg: float,
+    min_colored_frac: float = 0.10,
+    min_wb_sat: int = 16,
+    min_raw_sat: int = 12,
+) -> bool:
+    """Verify that ink pixels along a detected circular/oval stamp ring are genuinely colored
+    both relative to the local paper background (multiplicative transmittance white-balance)
+    and in raw HSV.
 
-    Used exclusively on zero-color/B&W Transkrip pages to distinguish genuine B&W photocopies
-    that contain a gray/black school/university stamp (3d) from completely unstamped documents (3g).
+    Separates faded blue/purple/red/green wet stamps on warm/yellowed scans from neutral
+    black/gray photocopy stamps and pure-black-on-yellow-paper contrast artifacts.
+    """
+    rh, rw = clean_ink.shape[:2]
+    rad = np.deg2rad(angle_deg)
+    ca, sa = float(np.cos(rad)), float(np.sin(rad))
+    pad = max(rx, ry) * 1.18
+    x0 = max(0, int(np.floor(cx - pad)))
+    x1 = min(rw, int(np.ceil(cx + pad)) + 1)
+    y0 = max(0, int(np.floor(cy - pad)))
+    y1 = min(rh, int(np.ceil(cy + pad)) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return False
+
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    dx = xx - cx
+    dy = yy - cy
+    ux = (dx * ca + dy * sa) / max(1.0, rx)
+    uy = (-dx * sa + dy * ca) / max(1.0, ry)
+    edist = np.hypot(ux, uy)
+    ring = (edist >= 0.85) & (edist <= 1.15) & (clean_ink[y0:y1, x0:x1] > 0)
+    if int(ring.sum()) < 25:
+        return False
+
+    roi_f = roi_bgr_small.astype(np.float32)
+    bg_bgr = cv2.boxFilter(roi_f, -1, (k_bg, k_bg), normalize=True)
+    raw_ring = roi_bgr_small[y0:y1, x0:x1][ring]
+    ring_bgr = roi_f[y0:y1, x0:x1][ring]
+    ring_bg = np.maximum(bg_bgr[y0:y1, x0:x1][ring], 1.0)
+    ratio = ring_bgr / ring_bg
+    wb = np.clip(ratio * 255.0, 0, 255).astype(np.uint8).reshape(-1, 1, 3)
+    wb_hsv = cv2.cvtColor(wb, cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    raw_hsv = cv2.cvtColor(raw_ring.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    # Classic stamp hues (exclude warm yellow/brown 13..39 so black ink on yellow paper stays rejected)
+    wb_ok = ((wb_hsv[:, 0] <= 12) | (wb_hsv[:, 0] >= 40)) & (wb_hsv[:, 1] >= min_wb_sat)
+    raw_ok = ((raw_hsv[:, 0] <= 12) | (raw_hsv[:, 0] >= 40)) & (raw_hsv[:, 1] >= min_raw_sat)
+    colored_frac = float(np.mean(wb_ok & raw_ok))
+    return colored_frac >= min_colored_frac
+
+
+def _detect_bottom_stamp_geometry(
+    gray: np.ndarray,
+    bgr: np.ndarray | None = None,
+    require_color_ring: bool = False,
+) -> tuple[bool, list[float] | None]:
+    """Detect a circular or oval official stamp in the lower half of a page (~1-3ms).
+
+    When ``require_color_ring`` is True (used as a fallback on color scans where the HSV
+    cluster detector missed a faded/low-saturation blue or purple stamp overlapping a signature),
+    every geometric candidate must also pass ``_ring_ink_is_colored`` so neutral black/gray
+    photocopy stamps are never mistaken for colored wet stamps.
     """
     if gray is None or gray.size == 0:
-        return False
+        return False, None
     gh, gw = gray.shape[:2]
     if gh < 60 or gw < 60:
-        return False
+        return False, None
     if gw > 440:
         scale = 440.0 / float(gw)
-        small = cv2.resize(gray, (440, max(60, int(round(gh * scale)))), interpolation=cv2.INTER_AREA)
+        new_size = (440, max(60, int(round(gh * scale))))
+        small = cv2.resize(gray, new_size, interpolation=cv2.INTER_AREA)
+        small_bgr = (
+            cv2.resize(bgr, new_size, interpolation=cv2.INTER_AREA)
+            if (require_color_ring and bgr is not None and bgr.shape[:2] == (gh, gw))
+            else None
+        )
     else:
         small = gray
+        small_bgr = bgr if (require_color_ring and bgr is not None and bgr.shape[:2] == (gh, gw)) else None
+    if require_color_ring and small_bgr is None:
+        return False, None
     sh, sw = small.shape[:2]
 
     y0, y1 = int(sh * 0.45), int(sh * 0.98)
     x0, x1 = int(sw * 0.02), int(sw * 0.98)
     roi = small[y0:y1, x0:x1]
     if roi.size == 0:
-        return False
+        return False, None
+    roi_bgr = small_bgr[y0:y1, x0:x1] if small_bgr is not None else None
 
     # O(1)-per-pixel boxFilter background subtraction catches dark AND faded photocopy stamps in <0.5ms
     k_bg = max(15, int(round(sw * 0.08)) | 1)
@@ -1088,7 +1161,7 @@ def detect_grayscale_bottom_stamp(gray: np.ndarray) -> bool:
     diff = cv2.subtract(bg, roi)
     ink = ((diff >= 18) & (roi <= 228)).astype(np.uint8)
     if int(ink.sum()) < max(40, int(sw * sh * 0.0008)):
-        return False
+        return False, None
 
     # Remove long horizontal & vertical table borders so grade-table lines never interfere
     kh = max(13, int(round(sw * 0.09)))
@@ -1098,12 +1171,23 @@ def detect_grayscale_bottom_stamp(gray: np.ndarray) -> bool:
     line_mask = cv2.dilate(h_lines | v_lines, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
     clean_ink = ink & (1 - line_mask)
     if int(clean_ink.sum()) < max(35, int(sw * sh * 0.0006)):
-        return False
+        return False, None
 
     # Compute smooth gradients of clean_ink once for radial-normal perimeter verification
     blurred = cv2.GaussianBlur((clean_ink * 255).astype(np.uint8), (5, 5), 1.2)
     gx = cv2.Sobel(blurred, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
+
+    def _bbox_norm(cx: float, cy: float, rx: float, ry: float, angle_deg: float) -> list[float]:
+        rad = np.deg2rad(angle_deg)
+        ca, sa = float(np.cos(rad)), float(np.sin(rad))
+        hw = float(np.hypot(rx * ca, ry * sa))
+        hh = float(np.hypot(rx * sa, ry * ca))
+        bx0 = max(0.0, min(1.0, (x0 + cx - hw) / float(sw)))
+        by0 = max(0.0, min(1.0, (y0 + cy - hh) / float(sh)))
+        bx1 = max(0.0, min(1.0, (x0 + cx + hw) / float(sw)))
+        by1 = max(0.0, min(1.0, (y0 + cy + hh) / float(sh)))
+        return [round(bx0, 4), round(by0, 4), round(bx1, 4), round(by1, 4)]
 
     # Pass 1: Circular stamps via HoughCircles + 36-sector polar ring & radial-normal verification
     min_r = max(14, int(round(sw * 0.048)))
@@ -1123,7 +1207,10 @@ def detect_grayscale_bottom_stamp(gray: np.ndarray) -> bool:
             if _verify_grayscale_stamp_ellipse(
                 clean_ink, gx, gy, float(cx), float(cy), float(r), float(r), 0.0, min_cov=0.66, min_grad_cov=0.58
             ):
-                return True
+                if not require_color_ring or _ring_ink_is_colored(
+                    roi_bgr, clean_ink, k_bg, float(cx), float(cy), float(r), float(r), 0.0
+                ):
+                    return True, _bbox_norm(float(cx), float(cy), float(r), float(r), 0.0)
 
     # Pass 2: Oval / elliptical stamps via contour ellipse fitting
     closed = cv2.morphologyEx(
@@ -1155,9 +1242,21 @@ def detect_grayscale_bottom_stamp(gray: np.ndarray) -> bool:
         if _verify_grayscale_stamp_ellipse(
             clean_ink, gx, gy, float(ecx), float(ecy), float(rx), float(ry), float(eang), min_cov=0.72, min_grad_cov=0.62
         ):
-            return True
+            if not require_color_ring or _ring_ink_is_colored(
+                roi_bgr, clean_ink, k_bg, float(ecx), float(ecy), float(rx), float(ry), float(eang)
+            ):
+                return True, _bbox_norm(float(ecx), float(ecy), float(rx), float(ry), float(eang))
 
-    return False
+    return False, None
+
+
+def detect_grayscale_bottom_stamp(gray: np.ndarray) -> bool:
+    """Detect a grayscale/B&W circular or oval official stamp in the lower half of a page (~1-3ms).
+
+    Used exclusively on zero-color/B&W Transkrip pages to distinguish genuine B&W photocopies
+    that contain a gray/black school/university stamp (3d) from completely unstamped documents (3g).
+    """
+    return _detect_bottom_stamp_geometry(gray, bgr=None, require_color_ring=False)[0]
 
 
 def _has_vivid_color_cluster(sat: np.ndarray, val: np.ndarray) -> bool:
@@ -1247,6 +1346,13 @@ def analyze_image_quality(
     # Blur check calibrated for 150 DPI scans (threshold 40.0 ≈ 45.0 at 200 DPI)
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     blur_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+    # Fallback for color scans where HSV clustering missed a faded/low-saturation blue or purple
+    # circular/oval stamp (e.g. warm/yellowed paper cast or stamp overlapping a black signature).
+    if doc_type in ("transkrip_slta", "transkrip", "auto") and is_color and not bottom_stamp:
+        bottom_stamp, bottom_stamp_bbox = _detect_bottom_stamp_geometry(
+            gray, bgr=bgr, require_color_ring=True
+        )
 
     # On B&W/zero-color Transkrip pages without a colored stamp, detect grayscale circular/oval stamp
     # to distinguish B&W photocopies with a gray stamp (3d) from completely unstamped documents (3g).

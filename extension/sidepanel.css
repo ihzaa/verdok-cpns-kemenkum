@@ -771,3 +771,99 @@ input[type="text"], input[type="date"], select {
   min-width: 38px;
   text-align: right;
 }
+
+/* --- Daily Counter Card --- */
+.daily-counter-card {
+  background: linear-gradient(135deg, #f8fbff 0%, #eef4fc 100%);
+  border-color: #bdd0ea;
+  padding: 8px 10px;
+}
+.daily-counter-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.daily-counter-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.daily-counter-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  white-space: nowrap;
+}
+.daily-counter-date {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: rgba(15, 61, 122, 0.08);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.daily-counter-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.daily-stat-total {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.daily-stat-num {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+.daily-stat-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.daily-stat-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.daily-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.daily-pill-ms {
+  background: var(--ms-bg);
+  border-color: var(--ms-border);
+  color: var(--ms-text);
+}
+.daily-pill-tms {
+  background: var(--tms-bg);
+  border-color: var(--tms-border);
+  color: var(--tms-text);
+}
+.daily-pill-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+.daily-counter-meta {
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed #c8d8ee;
+  font-size: 10.5px;
+  color: var(--muted);
+}

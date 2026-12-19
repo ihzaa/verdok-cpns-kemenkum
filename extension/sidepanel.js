@@ -101,6 +101,225 @@ function getTmsById(id) {
   return RULES.tms_templates.find((t) => t.id === id) || null;
 }
 
+// --- Daily Processed Counter (Counter Harian, local date, deduplicated per applicant) ---
+const DAILY_COUNTER_STORAGE_KEY = "dailyProcessedCounter";
+const DAILY_COUNTER_MAX_ITEMS = 2000;
+const DAILY_COUNTER_MONTHS_ID = [
+  "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+  "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+];
+
+function getDailyCounterDateKey(dateObj = new Date()) {
+  const d = dateObj instanceof Date && !Number.isNaN(dateObj.getTime()) ? dateObj : new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatDailyCounterDateLabel(dateKey) {
+  const m = String(dateKey || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(dateKey || "—");
+  const monthIdx = Math.max(0, Math.min(11, Number(m[2]) - 1));
+  return `${Number(m[3])} ${DAILY_COUNTER_MONTHS_ID[monthIdx]} ${m[1]}`;
+}
+
+function buildDailyApplicantKey({ applicantKey = "", nik = "", noRegister = "", nama = "" } = {}) {
+  const cleanKey = String(applicantKey || "").trim();
+  if (cleanKey) return cleanKey;
+  const cleanNik = String(nik || "").trim();
+  if (cleanNik) return cleanNik;
+  const cleanReg = String(noRegister || "").trim();
+  if (cleanReg) return `reg:${cleanReg}`;
+  const cleanNama = String(nama || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (cleanNama) return `nama:${cleanNama}`;
+  return "";
+}
+
+let dailyCounterState = {
+  date: getDailyCounterDateKey(),
+  items: {},
+  yesterday: null,
+};
+let dailyCounterResetArmedTimer = null;
+
+function ensureDailyCounterCurrentDate(now = new Date()) {
+  const today = getDailyCounterDateKey(now);
+  if (dailyCounterState.date === today) return false;
+  const prevTotal = Object.keys(dailyCounterState.items || {}).length;
+  if (prevTotal > 0 && dailyCounterState.date) {
+    dailyCounterState.yesterday = {
+      date: dailyCounterState.date,
+      total: prevTotal,
+    };
+  }
+  dailyCounterState.date = today;
+  dailyCounterState.items = {};
+  return true;
+}
+
+function getDailyCounterStats(now = new Date()) {
+  ensureDailyCounterCurrentDate(now);
+  let total = 0;
+  let ms = 0;
+  let tms = 0;
+  let warn = 0;
+  let slta = 0;
+  let s1 = 0;
+  for (const entry of Object.values(dailyCounterState.items || {})) {
+    if (!entry || typeof entry !== "object") continue;
+    total += 1;
+    if (entry.status === "TMS") tms += 1;
+    else if (entry.status === "WARN") warn += 1;
+    else ms += 1;
+    if (entry.mode === "s1") s1 += 1;
+    else slta += 1;
+  }
+  return {
+    date: dailyCounterState.date,
+    total,
+    ms,
+    tms,
+    warn,
+    slta,
+    s1,
+    yesterday: dailyCounterState.yesterday,
+  };
+}
+
+function saveDailyCounterState() {
+  try {
+    chrome.storage?.local?.set?.({
+      [DAILY_COUNTER_STORAGE_KEY]: {
+        date: dailyCounterState.date,
+        items: dailyCounterState.items,
+        yesterday: dailyCounterState.yesterday,
+      },
+    });
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function pruneDailyCounterItems() {
+  const keys = Object.keys(dailyCounterState.items || {});
+  if (keys.length <= DAILY_COUNTER_MAX_ITEMS) return;
+  const sorted = keys.sort(
+    (a, b) => Number(dailyCounterState.items[a]?.at || 0) - Number(dailyCounterState.items[b]?.at || 0)
+  );
+  const removeCount = sorted.length - DAILY_COUNTER_MAX_ITEMS;
+  for (let i = 0; i < removeCount; i += 1) {
+    delete dailyCounterState.items[sorted[i]];
+  }
+}
+
+function renderDailyCounter(now = new Date()) {
+  const stats = getDailyCounterStats(now);
+  const dateEl = $("dailyCounterDate");
+  const totalEl = $("dailyCounterTotal");
+  const msEl = $("dailyCounterMs");
+  const tmsEl = $("dailyCounterTms");
+  const warnEl = $("dailyCounterWarn");
+  const metaEl = $("dailyCounterMeta");
+  const resetBtn = $("btnResetDailyCounter");
+
+  if (dateEl) dateEl.textContent = formatDailyCounterDateLabel(stats.date);
+  if (totalEl) totalEl.textContent = String(stats.total);
+  if (msEl) msEl.textContent = `${stats.ms} MS`;
+  if (tmsEl) tmsEl.textContent = `${stats.tms} TMS`;
+  if (warnEl) warnEl.textContent = `${stats.warn} Cek`;
+  if (resetBtn) {
+    resetBtn.classList.toggle("hidden", stats.total === 0);
+  }
+  if (metaEl) {
+    const parts = [];
+    if (stats.slta > 0 || stats.s1 > 0) {
+      parts.push(`SLTA: ${stats.slta} • S-1: ${stats.s1}`);
+    }
+    if (stats.yesterday?.total > 0) {
+      parts.push(`Kemarin: ${stats.yesterday.total}`);
+    }
+    if (parts.length > 0) {
+      metaEl.textContent = parts.join("  |  ");
+      metaEl.classList.remove("hidden");
+    } else {
+      metaEl.textContent = "";
+      metaEl.classList.add("hidden");
+    }
+  }
+  return stats;
+}
+
+function recordDailyProcessed(payload = {}, now = new Date()) {
+  const rolledOver = ensureDailyCounterCurrentDate(now);
+  const key = buildDailyApplicantKey(payload);
+  if (!key) {
+    if (rolledOver) saveDailyCounterState();
+    return renderDailyCounter(now);
+  }
+  const status = payload.hasTms ? "TMS" : payload.hasWarn ? "WARN" : "MS";
+  const mode = payload.mode === "s1" ? "s1" : "slta";
+  dailyCounterState.items[key] = {
+    status,
+    mode,
+    at: now instanceof Date ? now.getTime() : Date.now(),
+  };
+  pruneDailyCounterItems();
+  saveDailyCounterState();
+  return renderDailyCounter(now);
+}
+
+function resetDailyCounter(now = new Date()) {
+  ensureDailyCounterCurrentDate(now);
+  dailyCounterState.items = {};
+  saveDailyCounterState();
+  return renderDailyCounter(now);
+}
+
+function loadDailyCounterFromStorage(raw, now = new Date()) {
+  const today = getDailyCounterDateKey(now);
+  const rawDate = typeof raw?.date === "string" ? raw.date.trim() : "";
+  const rawItems = raw?.items && typeof raw.items === "object" && !Array.isArray(raw.items) ? raw.items : {};
+  const rawYesterday =
+    raw?.yesterday && typeof raw.yesterday === "object" && Number(raw.yesterday.total) > 0
+      ? { date: String(raw.yesterday.date || ""), total: Number(raw.yesterday.total) }
+      : null;
+
+  if (rawDate === today) {
+    const cleanItems = {};
+    for (const [k, v] of Object.entries(rawItems)) {
+      if (!k || !v || typeof v !== "object") continue;
+      cleanItems[k] = {
+        status: v.status === "TMS" ? "TMS" : v.status === "WARN" ? "WARN" : "MS",
+        mode: v.mode === "s1" ? "s1" : "slta",
+        at: Number(v.at || 0),
+      };
+    }
+    dailyCounterState = { date: today, items: cleanItems, yesterday: rawYesterday };
+    pruneDailyCounterItems();
+  } else {
+    const prevTotal = Object.keys(rawItems).length;
+    const yesterday =
+      prevTotal > 0 && rawDate
+        ? { date: rawDate, total: prevTotal }
+        : rawYesterday;
+    dailyCounterState = { date: today, items: {}, yesterday };
+    saveDailyCounterState();
+  }
+  return renderDailyCounter(now);
+}
+
+if (typeof globalThis !== "undefined") {
+  globalThis.getDailyCounterDateKey = getDailyCounterDateKey;
+  globalThis.formatDailyCounterDateLabel = formatDailyCounterDateLabel;
+  globalThis.buildDailyApplicantKey = buildDailyApplicantKey;
+  globalThis.getDailyCounterStats = getDailyCounterStats;
+  globalThis.recordDailyProcessed = recordDailyProcessed;
+  globalThis.resetDailyCounter = resetDailyCounter;
+  globalThis.loadDailyCounterFromStorage = loadDailyCounterFromStorage;
+  globalThis.renderDailyCounter = renderDailyCounter;
+}
+
 let lastOcrOnline = false;
 let lastOcrCheckAt = 0;
 let onOcrServerOnlineHook = null;
@@ -3063,6 +3282,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       applicantKey: ctxIdentity.nik || ktpRef.nik || ctxMeta.no_register || "",
     };
 
+    recordDailyProcessed({
+      applicantKey: summary.applicantKey,
+      nik: ctxIdentity.nik || ktpRef.nik || "",
+      noRegister: ctxMeta.no_register || "",
+      nama: ctxIdentity.nama || ktpRef.nama || "",
+      hasTms,
+      hasWarn,
+      mode: "slta",
+    });
+
     let cacheEntry = null;
     if (targetTabId) {
       cacheEntry = {
@@ -4065,9 +4294,22 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
       };
 
+      const recordS1Daily = () => {
+        recordDailyProcessed({
+          applicantKey: CURRENT_SSCASN_IDENTITY.nik || CURRENT_APPLICANT_META.no_register || "",
+          nik: CURRENT_SSCASN_IDENTITY.nik || "",
+          noRegister: CURRENT_APPLICANT_META.no_register || "",
+          nama: CURRENT_SSCASN_IDENTITY.nama || "",
+          hasTms,
+          hasWarn,
+          mode: "s1",
+        });
+      };
+
       let pageActionsCommitted = !deferPageMutations;
       if (!deferPageMutations) {
         commitHighlights();
+        recordS1Daily();
       }
 
       const commitPageActions = async () => {
@@ -4077,6 +4319,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         await commitTranskripPageActions();
         await commitLamaranPageActions();
         commitHighlights();
+        recordS1Daily();
       };
 
       return {
@@ -8504,6 +8747,28 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
 
   updateAutoSltaUi();
+  renderDailyCounter();
+
+  if ($("btnResetDailyCounter")) {
+    $("btnResetDailyCounter").addEventListener("click", () => {
+      const btn = $("btnResetDailyCounter");
+      if (btn.dataset.armed !== "1") {
+        btn.dataset.armed = "1";
+        btn.textContent = "Yakin?";
+        clearTimeout(dailyCounterResetArmedTimer);
+        dailyCounterResetArmedTimer = setTimeout(() => {
+          btn.dataset.armed = "";
+          btn.textContent = "Reset";
+        }, 3000);
+        return;
+      }
+      clearTimeout(dailyCounterResetArmedTimer);
+      btn.dataset.armed = "";
+      btn.textContent = "Reset";
+      resetDailyCounter();
+      showToast("Counter harian direset ke 0.");
+    });
+  }
 
   $("btnQuickSlta").addEventListener("click", () =>
     autoMode === "s1" ? runQuickS1Check(null) : runQuickSltaCheck(null)
@@ -8723,6 +8988,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoGenderFilter",
       "verdokCapturedSltaFilter",
       "autoStartUrl",
+      DAILY_COUNTER_STORAGE_KEY,
     ],
     (res) => {
       $("chkHideKhusus").checked = Boolean(res?.hideKhusus);
@@ -8771,6 +9037,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         pendingClosedApplicant = res.verdokPendingDetailClose;
       }
       renderClosedSkippedUi();
+      loadDailyCounterFromStorage(res?.[DAILY_COUNTER_STORAGE_KEY]);
       if (typeof res?.autoS1Jabatan === "string" && res.autoS1Jabatan) {
         autoS1Jabatan = res.autoS1Jabatan;
         if ($("inAutoS1Jabatan")) $("inAutoS1Jabatan").value = autoS1Jabatan;

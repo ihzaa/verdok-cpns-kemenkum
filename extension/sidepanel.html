@@ -25,6 +25,28 @@
 
   <!-- TAB 1: VERIFIKASI -->
   <main id="tab-verif" class="tab-content active">
+    <section id="dailyCounterCard" class="card daily-counter-card" aria-label="Counter Harian Verifikasi">
+      <div class="daily-counter-head">
+        <div class="daily-counter-title-wrap">
+          <span class="daily-counter-title">📊 Counter Harian</span>
+          <span id="dailyCounterDate" class="daily-counter-date">—</span>
+        </div>
+        <button id="btnResetDailyCounter" type="button" class="btn-link-reset" title="Reset hitungan counter hari ini ke 0">Reset</button>
+      </div>
+      <div class="daily-counter-stats">
+        <div class="daily-stat-total">
+          <span id="dailyCounterTotal" class="daily-stat-num">0</span>
+          <span class="daily-stat-label">Diproses</span>
+        </div>
+        <div class="daily-stat-pills">
+          <span id="dailyCounterMs" class="daily-pill daily-pill-ms" title="Jumlah pelamar dengan hasil bersih MS">0 MS</span>
+          <span id="dailyCounterTms" class="daily-pill daily-pill-tms" title="Jumlah pelamar dengan indikasi TMS">0 TMS</span>
+          <span id="dailyCounterWarn" class="daily-pill daily-pill-warn" title="Jumlah pelamar perlu cek manual">0 Cek</span>
+        </div>
+      </div>
+      <div id="dailyCounterMeta" class="daily-counter-meta hidden"></div>
+    </section>
+
     <section class="card" style="background:#f8fbff; border-color:#bdd0ea;">
       <div class="card-title" style="display:flex; justify-content:space-between; align-items:center;">
         <span>Data Excel Pelamar (By-Request)</span>

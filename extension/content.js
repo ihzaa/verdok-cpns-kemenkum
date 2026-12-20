@@ -160,8 +160,15 @@
     other: "Dokumen Terkait",
   };
   const DETAIL_CLOSE_PENDING_TTL_MS = 60000;
+  const DETAIL_SUBMIT_PENDING_TTL_MS = 120000;
+  const DAILY_COUNTER_STORAGE_KEY = "dailyProcessedCounter";
+  const DAILY_COUNTER_MAX_ITEMS = 2000;
+  const PENDING_DETAIL_SUBMIT_KEY = "verdokPendingDetailSubmit";
+  const CONFIRM_SUBMIT_LABEL_RE =
+    /^(?:ya|yes|ok|oke|submit|kirim|konfirmasi|lanjut|lanjutkan|simpan|setuju)(?:\b|$)/i;
   let lastDetailIdentity = null;
   let pendingDetailClose = null;
+  let pendingDetailSubmit = null;
   const FLOATING_INSPECTOR_ID = "verdok-pdf-inspector";
   const FLOATING_INSPECTOR_POS_KEY = "verdok_floating_inspector_pos";
   const floatingInspectorState = {
@@ -218,12 +225,122 @@
     }
   }
 
+  function getDailyCounterDateKeyLocal(dateObj = new Date()) {
+    const d = dateObj instanceof Date && !Number.isNaN(dateObj.getTime()) ? dateObj : new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function buildDailySubmitKey(entry = {}) {
+    const cleanKey = String(entry.applicantKey || "").trim();
+    if (cleanKey) return cleanKey;
+    const cleanNik = String(entry.nik || "").trim();
+    if (cleanNik) return cleanNik;
+    const cleanReg = String(entry.noRegister || "").trim();
+    if (cleanReg) return `reg:${cleanReg}`;
+    const cleanNama = String(entry.nama || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (cleanNama) return `nama:${cleanNama}`;
+    return "";
+  }
+
+  function inferApplicantModeFromPage() {
+    const text = String(document.body?.innerText || "");
+    if (/PENGADMINISTRASI\s+PERKANTORAN/i.test(text)) return "slta";
+    if (
+      /Analis\s+Hukum\s+Ahli\s+Pertama|Perancang\s+Peraturan\s+Perundang[\-\s]*undangan\s+Ahli\s+Pertama|Penyuluh\s+Hukum\s+Ahli\s+Pertama|Pemeriksa\s+Merek\s+Ahli\s+Pertama|Analis\s+Kekayaan\s+Intelektual\s+Ahli\s+Pertama|Pemeriksa\s+Paten\s+Ahli\s+Pertama|Pemeriksa\s+Desain\s+Industri\s+Ahli\s+Pertama|Penerjemah\s+Ahli\s+Pertama|Pranata\s+Komputer\s+Ahli\s+Pertama|Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik(?:\s*\(\s*SPBE\s*\))?)\s+Ahli\s+Pertama|Penelaah\s+Teknis\s+Kebijakan/i.test(
+        text
+      )
+    ) {
+      return "s1";
+    }
+    return "slta";
+  }
+
+  function persistPendingDetailSubmit(entry) {
+    try {
+      if (entry) {
+        chrome?.storage?.local?.set?.({ [PENDING_DETAIL_SUBMIT_KEY]: entry });
+      } else {
+        chrome?.storage?.local?.remove?.(PENDING_DETAIL_SUBMIT_KEY);
+      }
+    } catch {
+      // ignore storage errors in restricted contexts/tests
+    }
+  }
+
+  function clearPendingDetailSubmit() {
+    if (!pendingDetailSubmit) return;
+    pendingDetailSubmit = null;
+    persistPendingDetailSubmit(null);
+  }
+
+  function commitDailySubmitEntry(entry, now = new Date()) {
+    if (!entry || typeof entry !== "object") return false;
+    const key = buildDailySubmitKey(entry);
+    if (!key) return false;
+    const status = entry.status === "TMS" ? "TMS" : "MS";
+    const mode = entry.mode === "s1" ? "s1" : "slta";
+    const today = getDailyCounterDateKeyLocal(now);
+    const ts = now instanceof Date ? now.getTime() : Date.now();
+    try {
+      chrome?.storage?.local?.get?.([DAILY_COUNTER_STORAGE_KEY], (res) => {
+        const raw = res?.[DAILY_COUNTER_STORAGE_KEY];
+        const rawDate = typeof raw?.date === "string" ? raw.date.trim() : "";
+        const rawItems =
+          raw?.items && typeof raw.items === "object" && !Array.isArray(raw.items) ? raw.items : {};
+        const rawYesterday =
+          raw?.yesterday && typeof raw.yesterday === "object" && Number(raw.yesterday.total) > 0
+            ? { date: String(raw.yesterday.date || ""), total: Number(raw.yesterday.total) }
+            : null;
+        let items = {};
+        let yesterday = rawYesterday;
+        if (rawDate === today) {
+          items = { ...rawItems };
+        } else {
+          const prevTotal = Object.keys(rawItems).length;
+          if (prevTotal > 0 && rawDate) {
+            yesterday = { date: rawDate, total: prevTotal };
+          }
+        }
+        items[key] = { status, mode, at: ts, source: "submit" };
+        const keys = Object.keys(items);
+        if (keys.length > DAILY_COUNTER_MAX_ITEMS) {
+          const sorted = keys.sort((a, b) => Number(items[a]?.at || 0) - Number(items[b]?.at || 0));
+          const removeCount = sorted.length - DAILY_COUNTER_MAX_ITEMS;
+          for (let i = 0; i < removeCount; i += 1) {
+            delete items[sorted[i]];
+          }
+        }
+        chrome?.storage?.local?.set?.({
+          [DAILY_COUNTER_STORAGE_KEY]: { date: today, items, yesterday },
+        });
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function commitPendingDetailSubmitIfActive() {
+    if (!pendingDetailSubmit) return false;
+    const entry = pendingDetailSubmit;
+    const isFresh = Date.now() - Number(entry.clickedAt || 0) <= DETAIL_SUBMIT_PENDING_TTL_MS;
+    pendingDetailSubmit = null;
+    persistPendingDetailSubmit(null);
+    if (!isFresh) return false;
+    return commitDailySubmitEntry(entry);
+  }
+
   function checkDetailCloseNavigation() {
-    if (!pendingDetailClose) return;
     if (isListPageUrl()) {
-      if (!pendingDetailClose.confirmedExit && Date.now() - (pendingDetailClose.clickedAt || 0) <= DETAIL_CLOSE_PENDING_TTL_MS) {
+      if (pendingDetailClose && !pendingDetailClose.confirmedExit && Date.now() - (pendingDetailClose.clickedAt || 0) <= DETAIL_CLOSE_PENDING_TTL_MS) {
         pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
         persistPendingDetailClose(pendingDetailClose);
+      }
+      if (pendingDetailSubmit) {
+        commitPendingDetailSubmitIfActive();
       }
     }
   }
@@ -239,6 +356,7 @@
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("beforeunload", () => {
       markPendingDetailCloseExitIfActive();
+      commitPendingDetailSubmitIfActive();
       for (const u of Array.from(createdHighlightBlobUrls)) {
         try {
           URL.revokeObjectURL(u);
@@ -3806,7 +3924,7 @@
     };
   }
 
-  function handleDetailCloseInteraction(target) {
+  function handleDetailCloseInteraction(target, evt = null) {
     if (!target || !isDetailPageUrl()) return;
     if (typeof target.closest === "function") {
       if (target.closest(`#${AGE_GUARD_MODAL_ID}`) || target.closest(`#${AGE_GUARD_BANNER_ID}`) || target.closest(".verdok-hl-bar")) {
@@ -3830,12 +3948,47 @@
       .replace(/\s+/g, " ")
       .trim();
 
-    if (/\b(?:SUBMIT\s+VERIFIKASI|SIMPAN\s+DRAF)\b/i.test(rawLabel)) {
+    if (/\bSUBMIT\s+VERIFIKASI\b/i.test(rawLabel)) {
+      if (evt?.defaultPrevented) return;
       clearPendingDetailClose({ notify: true });
+      const identity = extractQuickDetailIdentity();
+      const docSummary = getAllDocCardValidSummary();
+      if (buildDailySubmitKey(identity)) {
+        pendingDetailSubmit = {
+          ...identity,
+          status: docSummary.anyInvalid ? "TMS" : "MS",
+          mode: inferApplicantModeFromPage(),
+          clickedAt: Date.now(),
+          url: window.location?.href || "",
+        };
+        persistPendingDetailSubmit(pendingDetailSubmit);
+      }
+      return;
+    }
+
+    if (/\bSIMPAN\s+DRAF\b/i.test(rawLabel)) {
+      clearPendingDetailClose({ notify: true });
+      clearPendingDetailSubmit();
       return;
     }
 
     const activeDialog = findEnclosingDialog(actionBtn);
+    if (
+      pendingDetailSubmit &&
+      Date.now() - (pendingDetailSubmit.clickedAt || 0) <= DETAIL_SUBMIT_PENDING_TTL_MS &&
+      activeDialog &&
+      !hasViewerMediaInside(activeDialog)
+    ) {
+      if (/^(?:batal|tidak|cancel|no)$/i.test(rawLabel)) {
+        clearPendingDetailSubmit();
+        return;
+      }
+      if (CONFIRM_SUBMIT_LABEL_RE.test(rawLabel)) {
+        commitPendingDetailSubmitIfActive();
+        return;
+      }
+    }
+
     if (
       pendingDetailClose &&
       Date.now() - (pendingDetailClose.clickedAt || 0) <= DETAIL_CLOSE_PENDING_TTL_MS &&
@@ -3869,6 +4022,7 @@
 
     if (!isDetailPageUnlockButton(actionBtn) && !isDetailPageCloseButton(actionBtn)) return;
 
+    clearPendingDetailSubmit();
     const identity = extractQuickDetailIdentity();
     if (!identity.nik && !identity.noRegister) return;
     pendingDetailClose = {
@@ -3895,7 +4049,7 @@
       "click",
       (e) => {
         handleAgeGuardInteraction(e, e?.target);
-        handleDetailCloseInteraction(e?.target);
+        handleDetailCloseInteraction(e?.target, e);
       },
       true
     );
@@ -3904,7 +4058,7 @@
       (e) => {
         if (e?.key === "Enter" || e?.key === " ") {
           handleAgeGuardInteraction(e, e?.target);
-          handleDetailCloseInteraction(e?.target);
+          handleDetailCloseInteraction(e?.target, e);
         }
       },
       true

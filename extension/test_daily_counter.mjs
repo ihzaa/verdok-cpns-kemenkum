@@ -36,7 +36,6 @@ function loadSidepanelHarness() {
     ["dailyCounterTotal", createStubEl("dailyCounterTotal")],
     ["dailyCounterMs", createStubEl("dailyCounterMs")],
     ["dailyCounterTms", createStubEl("dailyCounterTms")],
-    ["dailyCounterWarn", createStubEl("dailyCounterWarn")],
     ["dailyCounterMeta", createStubEl("dailyCounterMeta")],
     ["btnResetDailyCounter", createStubEl("btnResetDailyCounter")],
   ]);
@@ -74,7 +73,7 @@ test("sidepanel.html includes the daily counter card in tab-verif", () => {
   assert.match(sidepanelHtml, /id="dailyCounterTotal"/);
   assert.match(sidepanelHtml, /id="dailyCounterMs"/);
   assert.match(sidepanelHtml, /id="dailyCounterTms"/);
-  assert.match(sidepanelHtml, /id="dailyCounterWarn"/);
+  assert.doesNotMatch(sidepanelHtml, /id="dailyCounterWarn"/);
   assert.match(sidepanelHtml, /id="btnResetDailyCounter"/);
 });
 
@@ -97,16 +96,14 @@ test("recordDailyProcessed counts unique applicants, updates status in place, an
   const stats = sp.recordDailyProcessed({ nik: "3201001", hasTms: true, hasWarn: false, mode: "slta" }, now);
 
   assert.equal(stats.total, 3);
-  assert.equal(stats.ms, 0);
+  assert.equal(stats.ms, 1);
   assert.equal(stats.tms, 2);
-  assert.equal(stats.warn, 1);
   assert.equal(stats.slta, 2);
   assert.equal(stats.s1, 1);
 
   assert.equal(elements.get("dailyCounterTotal").textContent, "3");
-  assert.equal(elements.get("dailyCounterMs").textContent, "0 MS");
+  assert.equal(elements.get("dailyCounterMs").textContent, "1 MS");
   assert.equal(elements.get("dailyCounterTms").textContent, "2 TMS");
-  assert.equal(elements.get("dailyCounterWarn").textContent, "1 Cek");
   assert.equal(elements.get("dailyCounterMeta").textContent, "SLTA: 2 • S-1: 1");
   assert.equal(elements.get("dailyCounterMeta").classList.contains("hidden"), false);
   assert.equal(elements.get("btnResetDailyCounter").classList.contains("hidden"), false);
@@ -144,6 +141,7 @@ test("loadDailyCounterFromStorage restores today's state and resetDailyCounter c
       items: {
         "3201001": { status: "MS", mode: "slta", at: 1000 },
         "3201002": { status: "TMS", mode: "s1", at: 2000 },
+        "3201003": { status: "WARN", mode: "slta", at: 3000 },
       },
       yesterday: { date: "2026-12-18", total: 15 },
     },
@@ -151,12 +149,29 @@ test("loadDailyCounterFromStorage restores today's state and resetDailyCounter c
   );
 
   let stats = sp.getDailyCounterStats(today);
-  assert.equal(stats.total, 2);
-  assert.equal(stats.ms, 1);
+  assert.equal(stats.total, 3);
+  assert.equal(stats.ms, 2);
   assert.equal(stats.tms, 1);
   assert.equal(stats.yesterday.total, 15);
 
   stats = sp.resetDailyCounter(today);
   assert.equal(stats.total, 0);
   assert.equal(stats.yesterday.total, 15);
+});
+
+test("sidepanel.js only syncs counter via storage and does not count on OCR scan", () => {
+  assert.doesNotMatch(sidepanelCode, /recordDailyProcessed\(\{/);
+  assert.match(sidepanelCode, /chrome\?\.storage\?\.onChanged\?\.addListener/);
+  assert.match(sidepanelCode, /changes\?\.\[DAILY_COUNTER_STORAGE_KEY\]/);
+});
+
+test("content.js records daily counter on SUBMIT VERIFIKASI and respects guard/cancel/close", () => {
+  const contentCode = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+  assert.match(contentCode, /const DAILY_COUNTER_STORAGE_KEY = "dailyProcessedCounter"/);
+  assert.match(contentCode, /if \(\/\\bSUBMIT\\s\+VERIFIKASI\\b\/i\.test\(rawLabel\)\)/);
+  assert.match(contentCode, /if \(evt\?\.defaultPrevented\) return;/);
+  assert.match(contentCode, /status: docSummary\.anyInvalid \? "TMS" : "MS"/);
+  assert.match(contentCode, /source: "submit"/);
+  assert.match(contentCode, /clearPendingDetailSubmit\(\);/);
+  assert.match(contentCode, /commitPendingDetailSubmitIfActive\(\);/);
 });

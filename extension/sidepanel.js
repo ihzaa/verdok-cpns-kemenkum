@@ -163,14 +163,12 @@ function getDailyCounterStats(now = new Date()) {
   let total = 0;
   let ms = 0;
   let tms = 0;
-  let warn = 0;
   let slta = 0;
   let s1 = 0;
   for (const entry of Object.values(dailyCounterState.items || {})) {
     if (!entry || typeof entry !== "object") continue;
     total += 1;
     if (entry.status === "TMS") tms += 1;
-    else if (entry.status === "WARN") warn += 1;
     else ms += 1;
     if (entry.mode === "s1") s1 += 1;
     else slta += 1;
@@ -180,7 +178,6 @@ function getDailyCounterStats(now = new Date()) {
     total,
     ms,
     tms,
-    warn,
     slta,
     s1,
     yesterday: dailyCounterState.yesterday,
@@ -219,7 +216,6 @@ function renderDailyCounter(now = new Date()) {
   const totalEl = $("dailyCounterTotal");
   const msEl = $("dailyCounterMs");
   const tmsEl = $("dailyCounterTms");
-  const warnEl = $("dailyCounterWarn");
   const metaEl = $("dailyCounterMeta");
   const resetBtn = $("btnResetDailyCounter");
 
@@ -227,7 +223,6 @@ function renderDailyCounter(now = new Date()) {
   if (totalEl) totalEl.textContent = String(stats.total);
   if (msEl) msEl.textContent = `${stats.ms} MS`;
   if (tmsEl) tmsEl.textContent = `${stats.tms} TMS`;
-  if (warnEl) warnEl.textContent = `${stats.warn} Cek`;
   if (resetBtn) {
     resetBtn.classList.toggle("hidden", stats.total === 0);
   }
@@ -257,7 +252,7 @@ function recordDailyProcessed(payload = {}, now = new Date()) {
     if (rolledOver) saveDailyCounterState();
     return renderDailyCounter(now);
   }
-  const status = payload.hasTms ? "TMS" : payload.hasWarn ? "WARN" : "MS";
+  const status = payload.hasTms ? "TMS" : "MS";
   const mode = payload.mode === "s1" ? "s1" : "slta";
   dailyCounterState.items[key] = {
     status,
@@ -290,7 +285,7 @@ function loadDailyCounterFromStorage(raw, now = new Date()) {
     for (const [k, v] of Object.entries(rawItems)) {
       if (!k || !v || typeof v !== "object") continue;
       cleanItems[k] = {
-        status: v.status === "TMS" ? "TMS" : v.status === "WARN" ? "WARN" : "MS",
+        status: v.status === "TMS" ? "TMS" : "MS",
         mode: v.mode === "s1" ? "s1" : "slta",
         at: Number(v.at || 0),
       };
@@ -3282,16 +3277,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       applicantKey: ctxIdentity.nik || ktpRef.nik || ctxMeta.no_register || "",
     };
 
-    recordDailyProcessed({
-      applicantKey: summary.applicantKey,
-      nik: ctxIdentity.nik || ktpRef.nik || "",
-      noRegister: ctxMeta.no_register || "",
-      nama: ctxIdentity.nama || ktpRef.nama || "",
-      hasTms,
-      hasWarn,
-      mode: "slta",
-    });
-
     let cacheEntry = null;
     if (targetTabId) {
       cacheEntry = {
@@ -4294,22 +4279,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
       };
 
-      const recordS1Daily = () => {
-        recordDailyProcessed({
-          applicantKey: CURRENT_SSCASN_IDENTITY.nik || CURRENT_APPLICANT_META.no_register || "",
-          nik: CURRENT_SSCASN_IDENTITY.nik || "",
-          noRegister: CURRENT_APPLICANT_META.no_register || "",
-          nama: CURRENT_SSCASN_IDENTITY.nama || "",
-          hasTms,
-          hasWarn,
-          mode: "s1",
-        });
-      };
-
       let pageActionsCommitted = !deferPageMutations;
       if (!deferPageMutations) {
         commitHighlights();
-        recordS1Daily();
       }
 
       const commitPageActions = async () => {
@@ -4319,7 +4291,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         await commitTranskripPageActions();
         await commitLamaranPageActions();
         commitHighlights();
-        recordS1Daily();
       };
 
       return {
@@ -9038,6 +9009,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
       renderClosedSkippedUi();
       loadDailyCounterFromStorage(res?.[DAILY_COUNTER_STORAGE_KEY]);
+      if (typeof chrome?.storage?.onChanged?.addListener === "function") {
+        chrome.storage.onChanged.addListener((changes, areaName) => {
+          if (areaName && areaName !== "local") return;
+          if (changes?.[DAILY_COUNTER_STORAGE_KEY]) {
+            loadDailyCounterFromStorage(changes[DAILY_COUNTER_STORAGE_KEY].newValue);
+          }
+        });
+      }
       if (typeof res?.autoS1Jabatan === "string" && res.autoS1Jabatan) {
         autoS1Jabatan = res.autoS1Jabatan;
         if ($("inAutoS1Jabatan")) $("inAutoS1Jabatan").value = autoS1Jabatan;

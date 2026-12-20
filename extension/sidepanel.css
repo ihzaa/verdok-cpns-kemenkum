@@ -855,11 +855,6 @@ input[type="text"], input[type="date"], select {
   border-color: var(--tms-border);
   color: var(--tms-text);
 }
-.daily-pill-warn {
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
-  color: var(--warn-text);
-}
 .daily-counter-meta {
   margin-top: 5px;
   padding-top: 4px;

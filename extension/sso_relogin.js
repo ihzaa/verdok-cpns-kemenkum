@@ -359,6 +359,9 @@
         submittedStepKey = stepKey;
         showBanner("Verdok Auto-Relogin: membuka SSO MyASN...", "info");
         ssoBtn.click();
+      } else {
+        // Roll back phase=sso_clicked so the 2400ms retry can click once the SPA finishes rendering
+        void sendRuntimeMsg({ type: "SSO_RELOGIN_SSO_BTN_MISSING" });
       }
       return;
     }
@@ -370,6 +373,7 @@
       return;
     }
 
+    submittedStepKey = "";
     clearRecentOidcCallbackFlag();
     const doneResp = await sendRuntimeMsg({
       type: "SSO_RELOGIN_REQUEST_STEP",
@@ -397,16 +401,20 @@
     // Safety guard 1: Never bypass CAPTCHA
     if (detectCaptchaElement()) {
       const msg = "CAPTCHA terdeteksi di halaman SSO — silakan selesaikan manual.";
-      showBanner(`Verdok Auto-Relogin: ${msg}`, "error");
-      await sendRuntimeMsg({ type: "SSO_RELOGIN_REPORT_ERROR", reason: msg });
+      const reportResp = await sendRuntimeMsg({ type: "SSO_RELOGIN_REPORT_ERROR", reason: msg });
+      if (reportResp && !reportResp.ignored) {
+        showBanner(`Verdok Auto-Relogin: ${msg}`, "error");
+      }
       return;
     }
 
     // Safety guard 2: Immediately halt on any Keycloak error banner (wrong password / wrong OTP / locked)
     const kcErr = detectKeycloakErrorText();
     if (kcErr) {
-      showBanner(`Verdok Auto-Relogin dihentikan: ${kcErr}`, "error");
-      await sendRuntimeMsg({ type: "SSO_RELOGIN_REPORT_ERROR", reason: kcErr });
+      const reportResp = await sendRuntimeMsg({ type: "SSO_RELOGIN_REPORT_ERROR", reason: kcErr });
+      if (reportResp && !reportResp.ignored) {
+        showBanner(`Verdok Auto-Relogin dihentikan: ${kcErr}`, "error");
+      }
       return;
     }
 

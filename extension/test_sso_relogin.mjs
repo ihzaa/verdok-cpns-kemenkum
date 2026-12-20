@@ -280,7 +280,7 @@ test("background.js triggers relogin on consecutive 502 (and resets on 200) and 
   });
   await new Promise((r) => setTimeout(r, 20));
 
-  // Two consecutive 502s trigger navigation to /auth/login
+  // Two consecutive 502s (same URL reported by webRequest + api_hook counts as 1; 2nd URL triggers)
   h.fireWebRequest({
     tabId: 10,
     type: "xmlhttprequest",
@@ -288,11 +288,24 @@ test("background.js triggers relogin on consecutive 502 (and resets on 200) and 
     url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
   });
   await new Promise((r) => setTimeout(r, 20));
+  // Duplicate signal from api_hook for the same failed URL must be deduplicated
+  const dup = await h.dispatch(
+    {
+      type: "SSO_RELOGIN_API_SIGNAL",
+      status: 502,
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+    },
+    { tab: { id: 10, url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-1" } }
+  );
+  assert.equal(dup.deduped, true);
+  assert.equal(h.tabUpdates.length, 0);
+
+  // Second consecutive 502 on another endpoint triggers navigation to /auth/login
   h.fireWebRequest({
     tabId: 10,
     type: "xmlhttprequest",
     statusCode: 502,
-    url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+    url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/detail",
   });
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(h.tabUpdates.length, 1);
@@ -403,4 +416,81 @@ test("background.js never double-clicks SSO when returning to /auth/login after 
     { tab: { id: 10, url: "https://verifikasi-sscasn.bkn.go.id/portal/dashboard" } }
   );
   assert.equal(portalCheck.action, "completed");
+});
+
+test("background.js ignores SSO_RELOGIN_REPORT_ERROR when disabled and rolls back missing SSO button", async () => {
+  const h = loadBackgroundHarness();
+  // Disabled by default -> error report from manual login must be ignored
+  const ignored = await h.dispatch(
+    { type: "SSO_RELOGIN_REPORT_ERROR", reason: "Invalid username or password." },
+    { tab: { id: 10, url: "https://sso-siasn.bkn.go.id/auth/realms/public-siasn/login-actions/authenticate" } }
+  );
+  assert.equal(ignored.ignored, true);
+  const stateAfterIgnored = await h.dispatch({ type: "SSO_RELOGIN_GET_STATE" });
+  assert.equal(stateAfterIgnored.runtime.blockedReason, "");
+
+  // Enable and test SSO button missing rollback
+  await h.dispatch({
+    type: "SSO_RELOGIN_SAVE_CONFIG",
+    enabled: true,
+    storageMode: "local",
+    username: "199501012020121001",
+    password: "secret-password",
+    totpSecret: "JBSWY3DPEHPK3PXP",
+  });
+  const first = await h.dispatch(
+    { type: "SSO_RELOGIN_REQUEST_STEP", step: "login_page", url: "https://verifikasi-sscasn.bkn.go.id/auth/login" },
+    { tab: { id: 10, url: "https://verifikasi-sscasn.bkn.go.id/auth/login" } }
+  );
+  assert.equal(first.action, "click_sso");
+
+  // Button not yet rendered -> rollback phase so retry clicks cleanly
+  await h.dispatch(
+    { type: "SSO_RELOGIN_SSO_BTN_MISSING" },
+    { tab: { id: 10, url: "https://verifikasi-sscasn.bkn.go.id/auth/login" } }
+  );
+  const retry = await h.dispatch(
+    { type: "SSO_RELOGIN_REQUEST_STEP", step: "login_page", url: "https://verifikasi-sscasn.bkn.go.id/auth/login" },
+    { tab: { id: 10, url: "https://verifikasi-sscasn.bkn.go.id/auth/login" } }
+  );
+  assert.equal(retry.action, "click_sso");
+});
+
+test("background.js reloads waiting tabs immediately when owner tab completes relogin", async () => {
+  const h = loadBackgroundHarness();
+  await h.dispatch({
+    type: "SSO_RELOGIN_SAVE_CONFIG",
+    enabled: true,
+    storageMode: "local",
+    username: "199501012020121001",
+    password: "secret-password",
+    totpSecret: "JBSWY3DPEHPK3PXP",
+  });
+  const owner = await h.dispatch(
+    { type: "SSO_RELOGIN_REQUEST_STEP", step: "login_page", url: "https://verifikasi-sscasn.bkn.go.id/auth/login" },
+    { tab: { id: 10, url: "https://verifikasi-sscasn.bkn.go.id/auth/login" } }
+  );
+  assert.equal(owner.action, "click_sso");
+
+  const waiter = await h.dispatch(
+    { type: "SSO_RELOGIN_REQUEST_STEP", step: "login_page", url: "https://verifikasi-sscasn.bkn.go.id/auth/login" },
+    { tab: { id: 22, url: "https://verifikasi-sscasn.bkn.go.id/auth/login" } }
+  );
+  assert.equal(waiter.action, "wait_other_tab");
+
+  // Simulate OIDC token exchange completing on owner tab
+  h.fireWebRequest({
+    tabId: 10,
+    type: "xmlhttprequest",
+    statusCode: 200,
+    url: "https://sso-siasn.bkn.go.id/auth/realms/public-siasn/protocol/openid-connect/token",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const done = await h.dispatch(
+    { type: "SSO_RELOGIN_REQUEST_STEP", step: "post_login_check", url: "https://verifikasi-sscasn.bkn.go.id/portal/dashboard", hasAuthToken: true },
+    { tab: { id: 10, url: "https://verifikasi-sscasn.bkn.go.id/portal/dashboard" } }
+  );
+  assert.equal(done.action, "completed");
+  assert.deepEqual(h.tabReloads, [22]);
 });

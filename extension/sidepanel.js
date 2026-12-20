@@ -9755,7 +9755,9 @@ function initSsoReloginPanel() {
   if (btnTriggerNow) {
     btnTriggerNow.addEventListener("click", async () => {
       // Save any typed edits first if user filled fields without clicking Simpan
-      if (inPass?.value || inTotp?.value) {
+      const typedUser = String(inUser?.value || "").trim();
+      const savedUser = String(ssoState?.credsSummary?.username || "").trim();
+      if (inPass?.value || inTotp?.value || (typedUser && typedUser !== savedUser)) {
         await saveFromForm();
       }
       if (!ssoState?.credsSummary?.complete) {

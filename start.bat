@@ -34,6 +34,19 @@ if errorlevel 1 (
 REM 2. Sinkronkan Python & dependency secara terisolasi lewat uv
 echo [2/3] Menyiapkan environment Python ^& dependency ^(pertama kali butuh internet ~1-2 menit^)...
 pushd "%OCR_DIR%"
+if exist ".venv" (
+    set "VENV_BROKEN=0"
+    if not exist ".venv\Scripts\python.exe" (
+        set "VENV_BROKEN=1"
+    ) else (
+        ".venv\Scripts\python.exe" -c "import sys" >nul 2>&1
+        if errorlevel 1 set "VENV_BROKEN=1"
+    )
+    if "!VENV_BROKEN!"=="1" (
+        echo       Environment lama/pindah folder terdeteksi. Membangun ulang .venv...
+        rmdir /s /q ".venv"
+    )
+)
 uv sync --frozen
 if errorlevel 1 (
     popd
@@ -75,7 +88,7 @@ echo [3/3] Menyalakan Local OCR Server di http://127.0.0.1:8765
 echo       Jangan tutup jendela ini selama verifikasi ^(Ctrl+C untuk berhenti^).
 echo.
 
-uv run uvicorn main:app --host 127.0.0.1 --port 8765 --log-level warning %RELOAD_FLAG%
+uv run python -m uvicorn main:app --host 127.0.0.1 --port 8765 --log-level warning %RELOAD_FLAG%
 set "EXIT_CODE=%ERRORLEVEL%"
 popd
 

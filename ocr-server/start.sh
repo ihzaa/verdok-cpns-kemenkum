@@ -21,6 +21,21 @@ if [[ "$STOPPED" -eq 1 ]]; then
   sleep 0.4
 fi
 
+# Rebuild .venv automatically if folder was moved/copied or interpreter is broken
+if [[ -d ".venv" ]]; then
+  VENV_BROKEN=0
+  if [[ ! -x ".venv/bin/python" ]] || ! ".venv/bin/python" -c "import sys" >/dev/null 2>&1; then
+    VENV_BROKEN=1
+  elif [[ -f ".venv/bin/uvicorn" ]] && ! ".venv/bin/uvicorn" --version >/dev/null 2>&1; then
+    VENV_BROKEN=1
+  fi
+  if [[ "$VENV_BROKEN" -eq 1 ]]; then
+    echo "Environment lama/pindah folder terdeteksi. Membangun ulang .venv..."
+    rm -rf ".venv"
+    uv sync --frozen
+  fi
+fi
+
 RELOAD_FLAG=""
 if [[ "${1:-}" == "--reload" || "${1:-}" == "--dev" ]]; then
   RELOAD_FLAG="--reload"
@@ -29,4 +44,4 @@ else
   echo "Menjalankan Local OCR & Excel Server (http://127.0.0.1:8765, mode cepat OpenVINO/ONNX)..."
 fi
 
-exec uv run uvicorn main:app --host 127.0.0.1 --port 8765 --log-level warning ${RELOAD_FLAG}
+exec uv run python -m uvicorn main:app --host 127.0.0.1 --port 8765 --log-level warning ${RELOAD_FLAG}

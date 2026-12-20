@@ -53,6 +53,19 @@ fi
 
 # 3. Sinkronkan Python & dependency secara terisolasi lewat uv
 echo "[2/3] Menyiapkan environment Python & dependency (pertama kali butuh internet ~1-2 menit)..."
+VENV_DIR="$OCR_DIR/.venv"
+if [[ -d "$VENV_DIR" ]]; then
+  VENV_BROKEN=0
+  if [[ ! -x "$VENV_DIR/bin/python" ]] || ! "$VENV_DIR/bin/python" -c "import sys" >/dev/null 2>&1; then
+    VENV_BROKEN=1
+  elif [[ -f "$VENV_DIR/bin/uvicorn" ]] && ! "$VENV_DIR/bin/uvicorn" --version >/dev/null 2>&1; then
+    VENV_BROKEN=1
+  fi
+  if [[ "$VENV_BROKEN" -eq 1 ]]; then
+    echo "      Environment lama/pindah folder terdeteksi. Membangun ulang .venv..."
+    rm -rf "$VENV_DIR"
+  fi
+fi
 (cd "$OCR_DIR" && uv sync --frozen)
 echo "      Environment siap."
 echo ""

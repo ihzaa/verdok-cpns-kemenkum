@@ -165,10 +165,13 @@
   const DAILY_COUNTER_MAX_ITEMS = 2000;
   const PENDING_DETAIL_SUBMIT_KEY = "verdokPendingDetailSubmit";
   const CONFIRM_SUBMIT_LABEL_RE =
-    /^(?:ya|yes|ok|oke|submit|kirim|konfirmasi|lanjut|lanjutkan|simpan|setuju)(?:\b|$)/i;
+    /\b(?:ya|iya|yakin|yes|ok|oke|submit|kirim|konfirmasi|lanjut|lanjutkan|simpan|setuju|selesai)\b/i;
+  const CANCEL_SUBMIT_LABEL_RE =
+    /^(?:batal|tidak|cancel|no|tutup|close|kembali)(?:\b|$)/i;
   let lastDetailIdentity = null;
   let pendingDetailClose = null;
   let pendingDetailSubmit = null;
+  let pendingSubmitReconciling = false;
   const FLOATING_INSPECTOR_ID = "verdok-pdf-inspector";
   const FLOATING_INSPECTOR_POS_KEY = "verdok_floating_inspector_pos";
   const floatingInspectorState = {
@@ -282,6 +285,31 @@
     if (!key) return false;
     const status = entry.status === "TMS" ? "TMS" : "MS";
     const mode = entry.mode === "s1" ? "s1" : "slta";
+    const payload = { ...entry, status, mode };
+    try {
+      if (typeof chrome?.runtime?.sendMessage === "function") {
+        Promise.resolve(
+          chrome.runtime.sendMessage({
+            type: "VERDOK_DAILY_SUBMIT_COMMIT",
+            entry: payload,
+          })
+        ).catch(() => {
+          commitDailySubmitEntryDirect(payload, now);
+        });
+        return true;
+      }
+    } catch {
+      // fall through to direct storage write
+    }
+    return commitDailySubmitEntryDirect(payload, now);
+  }
+
+  function commitDailySubmitEntryDirect(entry, now = new Date()) {
+    if (!entry || typeof entry !== "object") return false;
+    const key = buildDailySubmitKey(entry);
+    if (!key) return false;
+    const status = entry.status === "TMS" ? "TMS" : "MS";
+    const mode = entry.mode === "s1" ? "s1" : "slta";
     const today = getDailyCounterDateKeyLocal(now);
     const ts = now instanceof Date ? now.getTime() : Date.now();
     try {
@@ -323,6 +351,26 @@
     }
   }
 
+  function reconcilePendingDetailSubmitFromStorage() {
+    if (pendingSubmitReconciling || !isListPageUrl()) return;
+    try {
+      if (typeof chrome?.storage?.local?.get !== "function") return;
+      pendingSubmitReconciling = true;
+      chrome.storage.local.get([PENDING_DETAIL_SUBMIT_KEY], (res) => {
+        pendingSubmitReconciling = false;
+        const stored = res?.[PENDING_DETAIL_SUBMIT_KEY];
+        if (!stored || typeof stored !== "object") return;
+        const isFresh = Date.now() - Number(stored.clickedAt || 0) <= DETAIL_SUBMIT_PENDING_TTL_MS;
+        persistPendingDetailSubmit(null);
+        if (isFresh) {
+          commitDailySubmitEntry(stored);
+        }
+      });
+    } catch {
+      pendingSubmitReconciling = false;
+    }
+  }
+
   function commitPendingDetailSubmitIfActive() {
     if (!pendingDetailSubmit) return false;
     const entry = pendingDetailSubmit;
@@ -341,6 +389,8 @@
       }
       if (pendingDetailSubmit) {
         commitPendingDetailSubmitIfActive();
+      } else {
+        reconcilePendingDetailSubmitFromStorage();
       }
     }
   }
@@ -354,6 +404,9 @@
   }
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", () => {
+      commitPendingDetailSubmitIfActive();
+    });
     window.addEventListener("beforeunload", () => {
       markPendingDetailCloseExitIfActive();
       commitPendingDetailSubmitIfActive();
@@ -3951,7 +4004,12 @@
     if (/\bSUBMIT\s+VERIFIKASI\b/i.test(rawLabel)) {
       if (evt?.defaultPrevented) return;
       clearPendingDetailClose({ notify: true });
-      const identity = extractQuickDetailIdentity();
+      const extracted = extractQuickDetailIdentity();
+      const identity = buildDailySubmitKey(extracted)
+        ? extracted
+        : lastDetailIdentity && buildDailySubmitKey(lastDetailIdentity)
+          ? { ...lastDetailIdentity }
+          : extracted;
       const docSummary = getAllDocCardValidSummary();
       if (buildDailySubmitKey(identity)) {
         pendingDetailSubmit = {
@@ -3979,7 +4037,7 @@
       activeDialog &&
       !hasViewerMediaInside(activeDialog)
     ) {
-      if (/^(?:batal|tidak|cancel|no)$/i.test(rawLabel)) {
+      if (CANCEL_SUBMIT_LABEL_RE.test(rawLabel)) {
         clearPendingDetailSubmit();
         return;
       }

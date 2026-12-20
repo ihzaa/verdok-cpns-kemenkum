@@ -762,6 +762,64 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   // ---------- SSO AUTO-RELOGIN COORDINATOR ----------
 
+  if (msg?.type === "VERDOK_DAILY_SUBMIT_COMMIT") {
+    const entry = msg.entry || {};
+    const key =
+      String(entry.applicantKey || "").trim() ||
+      String(entry.nik || "").trim() ||
+      (String(entry.noRegister || "").trim() ? `reg:${String(entry.noRegister).trim()}` : "") ||
+      (String(entry.nama || "").trim()
+        ? `nama:${String(entry.nama).replace(/\s+/g, " ").trim().toLowerCase()}`
+        : "");
+    if (!key) {
+      sendResponse({ ok: false, reason: "empty_key" });
+      return false;
+    }
+    const status = entry.status === "TMS" ? "TMS" : "MS";
+    const mode = entry.mode === "s1" ? "s1" : "slta";
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+      now.getDate()
+    ).padStart(2, "0")}`;
+    const ts = now.getTime();
+    (async () => {
+      const res = await chrome.storage.local.get(["dailyProcessedCounter"]);
+      const raw = res?.dailyProcessedCounter;
+      const rawDate = typeof raw?.date === "string" ? raw.date.trim() : "";
+      const rawItems =
+        raw?.items && typeof raw.items === "object" && !Array.isArray(raw.items) ? raw.items : {};
+      const rawYesterday =
+        raw?.yesterday && typeof raw.yesterday === "object" && Number(raw.yesterday.total) > 0
+          ? { date: String(raw.yesterday.date || ""), total: Number(raw.yesterday.total) }
+          : null;
+      let items = {};
+      let yesterday = rawYesterday;
+      if (rawDate === today) {
+        items = { ...rawItems };
+      } else {
+        const prevTotal = Object.keys(rawItems).length;
+        if (prevTotal > 0 && rawDate) {
+          yesterday = { date: rawDate, total: prevTotal };
+        }
+      }
+      items[key] = { status, mode, at: ts, source: "submit" };
+      const keys = Object.keys(items);
+      if (keys.length > 2000) {
+        const sorted = keys.sort((a, b) => Number(items[a]?.at || 0) - Number(items[b]?.at || 0));
+        const removeCount = sorted.length - 2000;
+        for (let i = 0; i < removeCount; i += 1) {
+          delete items[sorted[i]];
+        }
+      }
+      await chrome.storage.local.set({
+        dailyProcessedCounter: { date: today, items, yesterday },
+      });
+      await chrome.storage.local.remove("verdokPendingDetailSubmit");
+      sendResponse({ ok: true, key, status, total: Object.keys(items).length });
+    })().catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
   if (msg?.type === "SSO_RELOGIN_GET_STATE") {
     getSanitizedStateForPanel()
       .then((data) => sendResponse(data))

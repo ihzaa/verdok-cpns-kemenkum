@@ -8720,6 +8720,15 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   updateAutoSltaUi();
   renderDailyCounter();
 
+  if (typeof chrome?.storage?.onChanged?.addListener === "function") {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName && areaName !== "local") return;
+      if (changes?.[DAILY_COUNTER_STORAGE_KEY]) {
+        loadDailyCounterFromStorage(changes[DAILY_COUNTER_STORAGE_KEY].newValue);
+      }
+    });
+  }
+
   if ($("btnResetDailyCounter")) {
     $("btnResetDailyCounter").addEventListener("click", () => {
       const btn = $("btnResetDailyCounter");
@@ -9009,14 +9018,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
       renderClosedSkippedUi();
       loadDailyCounterFromStorage(res?.[DAILY_COUNTER_STORAGE_KEY]);
-      if (typeof chrome?.storage?.onChanged?.addListener === "function") {
-        chrome.storage.onChanged.addListener((changes, areaName) => {
-          if (areaName && areaName !== "local") return;
-          if (changes?.[DAILY_COUNTER_STORAGE_KEY]) {
-            loadDailyCounterFromStorage(changes[DAILY_COUNTER_STORAGE_KEY].newValue);
-          }
-        });
-      }
       if (typeof res?.autoS1Jabatan === "string" && res.autoS1Jabatan) {
         autoS1Jabatan = res.autoS1Jabatan;
         if ($("inAutoS1Jabatan")) $("inAutoS1Jabatan").value = autoS1Jabatan;

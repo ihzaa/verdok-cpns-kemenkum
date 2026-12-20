@@ -167,11 +167,16 @@ test("sidepanel.js only syncs counter via storage and does not count on OCR scan
 
 test("content.js records daily counter on SUBMIT VERIFIKASI and respects guard/cancel/close", () => {
   const contentCode = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+  const bgCode = fs.readFileSync(path.join(__dirname, "background.js"), "utf8");
   assert.match(contentCode, /const DAILY_COUNTER_STORAGE_KEY = "dailyProcessedCounter"/);
   assert.match(contentCode, /if \(\/\\bSUBMIT\\s\+VERIFIKASI\\b\/i\.test\(rawLabel\)\)/);
   assert.match(contentCode, /if \(evt\?\.defaultPrevented\) return;/);
   assert.match(contentCode, /status: docSummary\.anyInvalid \? "TMS" : "MS"/);
   assert.match(contentCode, /source: "submit"/);
+  assert.match(contentCode, /VERDOK_DAILY_SUBMIT_COMMIT/);
+  assert.match(contentCode, /reconcilePendingDetailSubmitFromStorage\(\);/);
   assert.match(contentCode, /clearPendingDetailSubmit\(\);/);
   assert.match(contentCode, /commitPendingDetailSubmitIfActive\(\);/);
+  assert.match(bgCode, /if \(msg\?\.type === "VERDOK_DAILY_SUBMIT_COMMIT"\)/);
+  assert.match(bgCode, /chrome\.storage\.local\.remove\("verdokPendingDetailSubmit"\)/);
 });

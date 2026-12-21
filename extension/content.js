@@ -70,7 +70,9 @@
   const sbsAutoOpenedKeys = new Set();
   const sbsPaneOverrideHash = { transkrip: "", surat_lamaran: "" };
   const sbsMatSelectOptionsCache = new Map();
+  const sbsAutoLoadedOptionKeys = new Set();
   const sbsLoadingOptionsKinds = new Set();
+  let sbsSuppressEscapeUntil = 0;
   let sbsKeyListenerAttached = false;
   let sbsChangeListenerAttached = false;
   let sbsSavedBodyOverflow = null;
@@ -469,7 +471,7 @@
     });
   }
 
-  const STYLE_VERSION = "2026-12-21-slta-sbs-v5";
+  const STYLE_VERSION = "2026-12-21-slta-sbs-v7";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -1556,8 +1558,17 @@
       #${SLTA_SBS_OVERLAY_ID}.has-inspector-dock .verdok-sbs-footer {
         padding-right: 332px;
       }
-      body.verdok-sbs-open .cdk-overlay-container {
+      body.verdok-sbs-open .modal-backdrop {
+        z-index: 2147483641 !important;
+      }
+      body.verdok-sbs-open .cdk-overlay-container,
+      body.verdok-sbs-open .modal,
+      body.verdok-sbs-open .swal2-container {
         z-index: 2147483644 !important;
+      }
+      body.verdok-sbs-prefetching-select .cdk-overlay-container {
+        opacity: 0 !important;
+        pointer-events: none !important;
       }
       #verdok-pdf-inspector.is-sbs-docked {
         top: 46px !important;
@@ -8396,6 +8407,7 @@
       sbsSavedBodyOverflow = null;
     }
     document.body?.classList?.remove?.("verdok-sbs-open");
+    document.body?.classList?.remove?.("verdok-sbs-prefetching-select");
   }
 
   function resetSltaSbsState() {
@@ -8407,6 +8419,7 @@
     sbsLastApplicantKey = "";
     sbsAutoOpenedKeys.clear();
     sbsMatSelectOptionsCache.clear();
+    sbsAutoLoadedOptionKeys.clear();
     sbsLoadingOptionsKinds.clear();
     sbsPaneOverrideHash.transkrip = "";
     sbsPaneOverrideHash.surat_lamaran = "";
@@ -8417,10 +8430,18 @@
     sbsKeyListenerAttached = true;
     window.addEventListener("keydown", (ev) => {
       if (ev?.key !== "Escape") return;
+      // Never let synthetic Escape (e.g. closeOpenSelectOverlay) close the 2-PDF overlay
+      if (ev?.isTrusted === false) return;
+      if (sbsLoadingOptionsKinds.size > 0 || Date.now() < sbsSuppressEscapeUntil) return;
       const overlay = document.getElementById?.(SLTA_SBS_OVERLAY_ID);
       if (!overlay) return;
       // Let Age Guard modal handle Escape first if open
       if (document.getElementById?.(AGE_GUARD_MODAL_ID)) return;
+      // Let any open Angular Material select/dialog or Bootstrap/Swal modal handle Escape first
+      const openPopup = Array.from(
+        document.querySelectorAll?.(".cdk-overlay-pane, .modal.show, .swal2-container") || []
+      ).some((p) => p && p.offsetParent !== null && !isInsideSltaSbsOverlay(p));
+      if (openPopup) return;
       const targetTag = String(ev?.target?.tagName || "").toUpperCase();
       if (
         targetTag === "INPUT" ||
@@ -8758,15 +8779,27 @@
     return null;
   }
 
-  async function loadMatSelectOptionsForSbs(kind) {
-    if (sbsLoadingOptionsKinds.has(kind)) return false;
+  async function loadMatSelectOptionsForSbs(kind, { force = false, silent = false } = {}) {
+    // Serialize Angular CDK overlay opens so two <mat-select>s never collide
+    if (sbsLoadingOptionsKinds.size > 0) return false;
+    // Never disturb an already-open popup/dialog
+    const existingPopup = Array.from(
+      document.querySelectorAll?.(".cdk-overlay-pane, .modal.show, .swal2-container") || []
+    ).some((p) => p && p.offsetParent !== null && !isInsideSltaSbsOverlay(p));
+    if (existingPopup) return false;
+
     const info = getSltaSbsApplicantInfo();
     const btn = kind === "transkrip" ? info.transkripBtn : info.lamaranBtn;
     const viewer = kind === "transkrip" ? info.transkripViewer : info.lamaranViewer;
     const scope = findRealCardScopeForSbsKind(kind, btn, viewer);
     const sel = findRealTmsSelectForSbsCard(scope);
     if (!sel || sel.isNative) return false;
+    if (!force && sbsMatSelectOptionsCache.has(sel.cacheKey)) {
+      return true;
+    }
+    sbsAutoLoadedOptionKeys.add(sel.cacheKey);
     sbsLoadingOptionsKinds.add(kind);
+    if (silent) document.body?.classList?.add?.("verdok-sbs-prefetching-select");
     try {
       sel.el.click?.();
       const found = await waitForCondition(() => findOpenedMatSelectPanel(sel.el), 1200, 40);
@@ -8776,13 +8809,19 @@
           .filter(Boolean)
           .map((t) => ({ value: t, text: t }));
         sbsMatSelectOptionsCache.set(sel.cacheKey, list);
+        sbsSuppressEscapeUntil = Date.now() + 250;
         closeOpenSelectOverlay(found.panel);
         scheduleSltaSbsSync(30);
         return true;
       }
       return false;
     } finally {
+      if (silent) document.body?.classList?.remove?.("verdok-sbs-prefetching-select");
       sbsLoadingOptionsKinds.delete(kind);
+      // Kick sync so a second invalid card (if any) can preload next in sequence
+      if (sltaSideBySideEnabled && isSltaSbsOverlayVisible()) {
+        scheduleSltaSbsSync(50);
+      }
     }
   }
 
@@ -8814,6 +8853,7 @@
       found.options.find((o) => optionTextsEqual(o.textContent || o.innerText || "", targetText)) ||
       found.options.find((o) => optionMatchesTarget(o.textContent || o.innerText || "", targetText));
     if (!matchOpt) {
+      sbsSuppressEscapeUntil = Date.now() + 250;
       closeOpenSelectOverlay(found.panel);
       return { ok: false, reason: `Opsi "${targetText}" tidak ditemukan.` };
     }
@@ -8997,7 +9037,7 @@
     tmsReloadBtn.addEventListener("click", (ev) => {
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
-      void loadMatSelectOptionsForSbs(kind);
+      void loadMatSelectOptionsForSbs(kind, { force: true });
     });
     tmsRow.appendChild(tmsLabel);
     tmsRow.appendChild(tmsSelect);
@@ -9167,12 +9207,8 @@
       const realBtn = findRealFooterActionBtn("submit");
       if (!realBtn || realBtn.disabled) return;
       realBtn.click?.();
-      // If Age/TMS Guard did not pop up a modal, exit overlay so SSCASN's confirmation dialog is always visible
-      setTimeout(() => {
-        if (!document.getElementById?.(AGE_GUARD_MODAL_ID)) {
-          dismissSltaSbsForCurrentApplicant();
-        }
-      }, 40);
+      // Keep 2-PDF mode open so cancelling the confirmation dialog leaves the user right here;
+      // confirmation dialogs (.cdk-overlay-container / .modal / .swal2-container) render on top.
     });
     actionBtns.appendChild(draftBtn);
     actionBtns.appendChild(submitBtn);
@@ -9280,6 +9316,15 @@
             tmsSelect.value = realSel.isNative
               ? realSel.currentValue
               : (realSel.currentText && !isPlaceholderReasonText(realSel.currentText) ? realSel.currentText : "");
+          }
+          // Silently preload <mat-select> options right when row becomes visible so 1st click already has all options!
+          if (
+            !realSel.isNative &&
+            !opts.length &&
+            sbsLoadingOptionsKinds.size === 0 &&
+            !sbsAutoLoadedOptionKeys.has(realSel.cacheKey)
+          ) {
+            void loadMatSelectOptionsForSbs(kind, { silent: true });
           }
         } else {
           tmsSelect.disabled = true;

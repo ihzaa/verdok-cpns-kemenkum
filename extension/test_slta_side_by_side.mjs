@@ -747,12 +747,82 @@ test("SLTA side-by-side has full normal-mode parity: Alasan Tidak Valid dropdown
   await wait(60);
   assert.equal(overlayTa.value, "e-Meterai tidak terbaca\nTTD belum ada");
 
-  // Simpan Draf & Submit Verifikasi proxy to real SSCASN buttons (and Submit exits overlay)
+  // Simpan Draf & Submit Verifikasi proxy to real SSCASN buttons and keep 2-PDF overlay open
   overlay.querySelector('[data-verdok-sbs-draft="1"]').click();
   assert.equal(realDraftBtn.clicks, 1);
   overlay.querySelector('[data-verdok-sbs-submit="1"]').click();
   assert.equal(realSubmitBtn.clicks, 1);
   await wait(80);
-  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  assert.ok(document.getElementById("verdok-sbs-overlay"), "2-PDF overlay must stay open after clicking Submit Verifikasi");
   assert.equal(tr.cb.checked, true);
+});
+
+test("SLTA side-by-side stays open when loading/closing Angular mat-select options (synthetic Escape) and caches options", async () => {
+  const { sandbox, document, body, windowObj, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  sandbox.KeyboardEvent = class {
+    constructor(type, opts = {}) {
+      this.type = type;
+      this.key = opts.key || "";
+      this.bubbles = Boolean(opts.bubbles);
+      this.isTrusted = false;
+    }
+  };
+  const { sl } = buildSltaDetailDom(body, { openViewers: true });
+  const slMat = new StubElement("mat-select", { id: "mat-select-sl", role: "combobox" });
+  const slMatVal = new StubElement("span", { className: "mat-select-value-text", innerText: "Pilih Alasan" });
+  slMat.appendChild(slMatVal);
+  sl.card.appendChild(slMat);
+
+  const cdkPane = new StubElement("div", { className: "cdk-overlay-pane", id: "mat-select-sl-panel" });
+  const opt1 = new StubElement("mat-option", { role: "option", textContent: "Meterai tidak terlihat" });
+  const opt2 = new StubElement("mat-option", { role: "option", textContent: "Format tidak sesuai" });
+  cdkPane.appendChild(opt1);
+  cdkPane.appendChild(opt2);
+  let matClicks = 0;
+  slMat.onClick = () => {
+    matClicks += 1;
+    if (!body.contains(cdkPane)) body.appendChild(cdkPane);
+  };
+  const origDocDispatch = document.dispatchEvent;
+  document.dispatchEvent = (ev) => {
+    origDocDispatch(ev);
+    if (ev?.bubbles && ev?.type === "keydown") {
+      windowObj.dispatchKeydown(ev.key, ev.target || null);
+    }
+  };
+  cdkPane.addEventListener("keydown", (ev) => {
+    if (ev?.key === "Escape") cdkPane.remove();
+  });
+
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+  const slOverlaySelect = overlay.querySelector('[data-verdok-sbs-select="surat_lamaran"]');
+
+  // Options preload automatically (silent prefetch) so 1st click already has ALL options!
+  await wait(160);
+  assert.ok(document.getElementById("verdok-sbs-overlay"), "2-PDF overlay must NOT close when mat-select options auto-preload");
+  assert.equal(body.classList.contains("verdok-sbs-prefetching-select"), false, "prefetch hiding class must be cleaned up");
+  assert.equal(matClicks, 1);
+  assert.equal(slOverlaySelect.children.length, 3); // placeholder + 2 options
+
+  // Focusing again uses cached options without re-opening real <mat-select>
+  slOverlaySelect.dispatchEvent({ type: "focus" });
+  await wait(60);
+  assert.equal(matClicks, 1, "cached options must skip re-opening <mat-select>");
+
+  // Real Escape while .cdk-overlay-pane is visible does NOT close 2-PDF overlay
+  body.appendChild(cdkPane);
+  windowObj.dispatchKeydown("Escape");
+  assert.ok(document.getElementById("verdok-sbs-overlay"), "Escape while CDK popup is open must NOT close 2-PDF overlay");
+  cdkPane.remove();
+
+  // Choosing option in overlay selects it on real <mat-select> and keeps 2-PDF overlay open
+  slOverlaySelect.value = "Meterai tidak terlihat";
+  slOverlaySelect.dispatchEvent({ type: "change" });
+  await wait(120);
+  assert.equal(opt1.clicks, 1);
+  assert.ok(document.getElementById("verdok-sbs-overlay"));
 });

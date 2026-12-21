@@ -7,11 +7,11 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/build_zip.sh [output_zip_path]
-# Default output: ~/verdok-cpns-kemenkum-standard.zip
+# Default output: ~/verdok-cpns-kemenkum.zip
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_FILE="${1:-$HOME/verdok-cpns-kemenkum-standard.zip}"
-PREFIX="verdok-cpns-kemenkum-standard/"
+OUT_FILE="${1:-$HOME/verdok-cpns-kemenkum.zip}"
+PREFIX="verdok-cpns-kemenkum/"
 
 if ! command -v git >/dev/null 2>&1; then
   echo "ERROR: 'git' tidak ditemukan." >&2

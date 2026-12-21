@@ -68,6 +68,14 @@ body {
   opacity: 0.65;
   cursor: wait;
 }
+.btn-topbar-update.has-update {
+  background: var(--accent);
+  border-color: #ffe08a;
+  color: #1b2430;
+}
+.btn-topbar-update.has-update:hover:not(:disabled) {
+  background: #f0ad26;
+}
 
 .update-banner {
   background: var(--info-bg);

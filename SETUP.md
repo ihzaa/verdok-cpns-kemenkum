@@ -27,6 +27,9 @@ verdok-cpns-kemenkum/
 ├── start.sh                # Installer & starter 1-perintah (macOS / Linux / WSL)
 ├── Start-Verdok-macOS.command  # Launcher double-click Finder untuk macOS
 ├── start.bat               # Installer & starter double-click untuk Windows
+├── update.sh               # Updater CLI (macOS / Linux / WSL / Git Bash)
+├── Update-Verdok-macOS.command # Updater double-click Finder untuk macOS
+├── update.bat              # Updater double-click untuk Windows
 ├── README.md
 └── SETUP.md                # Dokumen ini
 ```
@@ -77,9 +80,9 @@ Pastikan perangkat sudah memiliki komponen berikut:
 ### Langkah 1 — Clone Repository & Pastikan Model ONNX Lengkap
 
 ```bash
-git clone git@github.com:ihzaa/verdok-cpns-kemenkum.git
+git clone -b standard git@github.com:ihzaa/verdok-cpns-kemenkum.git
 # atau via HTTPS:
-# git clone https://github.com/ihzaa/verdok-cpns-kemenkum.git
+# git clone -b standard https://github.com/ihzaa/verdok-cpns-kemenkum.git
 
 cd verdok-cpns-kemenkum
 ```
@@ -156,18 +159,26 @@ Daftar file yang harus ada:
 
 ---
 
-## 4. Alur Update Kode (`git pull`)
+## 4. Alur Update Kode (1-Klik & Manual)
 
-Setiap kali ada pembaruan di repository:
+### Cara Paling Mudah (Rekomendasi)
+- **Dari Side Panel Extension:** saat OCR Server online, Side Panel otomatis mengecek update secara berkala (tiap 30 menit). Anda juga bisa klik **`↻ Update`** di pojok kanan atas → **`⬇ Update Sekarang`**. Jika kode extension berubah, klik **`🔄 Reload Extension`** lalu tekan **`F5`** pada tab SSCASN yang terbuka.
+- **Dari Launcher (direkomendasikan di Windows jika library Python berubah):**
+  - **Windows:** klik 2x `update.bat`
+  - **macOS:** klik 2x `Update-Verdok-macOS.command` di Finder (atau `./update.sh`)
+  - **Linux / WSL:** jalankan `./update.sh`
 
+*(Mendukung instalasi hasil `git clone -b standard` maupun hasil ekstrak ZIP tanpa menimpa `.venv/`, `logs/`, atau `data/auto_start_url.json`.)*
+
+### Cara Manual (`git pull`)
 1. Tarik update terbaru:
    ```bash
-   git pull
+   git pull origin standard
    ```
 2. **Update OCR Server** (jika ada perubahan di `ocr-server/`):
    ```bash
    cd ocr-server
-   uv sync        # wajib jika pyproject.toml / uv.lock berubah
+   uv sync --frozen   # wajib jika pyproject.toml / uv.lock berubah
    ./start.sh
    ```
 3. **Reload Chrome Extension** (jika ada perubahan di `extension/`):

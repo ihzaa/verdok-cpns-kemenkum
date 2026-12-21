@@ -12,7 +12,7 @@ Asisten Verifikator CPNS Kementerian Hukum RI T.A. 2026 berbasis **Chrome Extens
 
 ### 1. Clone Repository
 ```bash
-git clone https://github.com/ihzaa/verdok-cpns-kemenkum.git
+git clone -b standard https://github.com/ihzaa/verdok-cpns-kemenkum.git
 cd verdok-cpns-kemenkum
 ```
 *(Semua 5 model OCR offline sudah termasuk di repo, tidak perlu download model manual.)*
@@ -39,11 +39,12 @@ Script di atas otomatis memasang `uv` (jika belum ada), menyiapkan environment P
 > Untuk panduan lengkap (update kode, tuning RAM, troubleshooting, dan unit test), lihat [SETUP.md](SETUP.md).
 
 ### 4. Cara Update Versi Terbaru (1-Klik)
-- **Lewat Extension (saat OCR Server online):** klik tombol **`↻ Update`** di pojok kanan atas Side Panel → klik **`⬇ Update Sekarang`**. Jika file extension berubah, klik **`🔄 Reload Extension`**.
-- **Lewat File Launcher (tanpa buka Chrome):**
-  - **Windows:** klik 2x **`update.bat`**
-  - **macOS / Linux:** jalankan `./update.sh`
-- Mendukung **hasil `git clone`** (otomatis `git pull --ff-only` via HTTPS) maupun **hasil ekstrak ZIP** (otomatis download arsip terbaru dari GitHub tanpa menimpa `.venv/`, `logs/`, atau `data/auto_start_url.json`).
+- **Lewat Extension (saat OCR Server online):** Side Panel otomatis mengecek update setiap 30 menit. Anda juga bisa klik tombol **`↻ Update`** di pojok kanan atas → klik **`⬇ Update Sekarang`**. Jika file extension berubah, klik **`🔄 Reload Extension`** lalu tekan **`F5`** di tab SSCASN yang terbuka.
+- **Lewat File Launcher (paling aman di Windows jika dependency berubah / server sedang jalan):**
+  - **Windows:** klik 2x **`update.bat`** (otomatis menghentikan server sementara, menarik update, sinkronisasi `uv sync`, dan menyalakan ulang server jika tadi aktif)
+  - **macOS:** klik 2x **`Update-Verdok-macOS.command`** di Finder (atau jalankan `./update.sh`)
+  - **Linux / WSL:** jalankan `./update.sh`
+- Mendukung **hasil `git clone -b standard`** (otomatis `git pull --ff-only` via HTTPS) maupun **hasil ekstrak ZIP** (otomatis download arsip commit terbaru dari GitHub tanpa menimpa `.venv/`, `logs/`, atau `data/auto_start_url.json`, serta menghapus file lama yang sudah dihapus di versi baru).
 
 ---
 

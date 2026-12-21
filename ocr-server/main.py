@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from contextlib import asynccontextmanager
@@ -68,10 +69,14 @@ app.add_middleware(
 
 @app.get("/health")
 def health():
+    ver = updater.get_version_info()
     return {
         "status": "ok",
         "service": "verdok-ocr-server",
         "mode": "100% local offline",
+        "version_mode": ver["mode"],
+        "branch": ver["branch"],
+        "commit": ver["short_commit"],
         "pelamar_loaded": STORE.meta.get("loaded", False),
         "pelamar_total": STORE.meta.get("total", 0),
         **get_engine_status(),
@@ -105,22 +110,28 @@ def set_auto_start_url(req: AutoStartUrlRequest):
 # ---------- SELF-UPDATE (GIT PULL / GITHUB ZIP FALLBACK) ----------
 
 
+def _require_extension_or_local(request: Request) -> None:
+    origin = (request.headers.get("origin") or "").strip()
+    if origin and not origin.startswith("chrome-extension://"):
+        raise HTTPException(
+            status_code=403,
+            detail="Endpoint /update hanya diizinkan dari Chrome Extension atau launcher lokal.",
+        )
+
+
 @app.get("/update/status")
-async def update_status():
+async def update_status(request: Request, force: int = 0):
     """Check whether a newer version is available on GitHub (read-only)."""
-    return await asyncio.to_thread(updater.check_update)
+    _require_extension_or_local(request)
+    return await asyncio.to_thread(updater.check_update, force=bool(force))
 
 
 @app.post("/update/apply")
 async def update_apply(request: Request):
     """Pull/download latest update safely while preserving local user config & .venv."""
-    origin = (request.headers.get("origin") or "").strip()
-    if origin and not origin.startswith("chrome-extension://"):
-        raise HTTPException(
-            status_code=403,
-            detail="Endpoint /update/apply hanya diizinkan dari Chrome Extension atau launcher lokal.",
-        )
-    return await asyncio.to_thread(updater.apply_update)
+    _require_extension_or_local(request)
+    # On Windows, running `uv sync` inside the active server fails on locked .pyd/.dll/.exe files
+    return await asyncio.to_thread(updater.apply_update, defer_dep_sync=(os.name == "nt"))
 
 
 # ---------- EXCEL PELAMAR INDEX (ON-DEMAND ONLY) ----------

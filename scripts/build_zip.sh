@@ -49,9 +49,60 @@ fi
 
 mkdir -p "$(dirname "$OUT_FILE")"
 
+COMMIT_FULL="$(git -C "$REPO_DIR" rev-parse HEAD)"
 COMMIT_SHORT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
-echo "Membuat arsip bersih dari commit $COMMIT_SHORT..."
+BRANCH_NAME="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD)"
+if [[ "$BRANCH_NAME" == "HEAD" || -z "$BRANCH_NAME" ]]; then
+  BRANCH_NAME="standard"
+fi
+echo "Membuat arsip bersih dari commit $COMMIT_SHORT (branch: $BRANCH_NAME)..."
 git -C "$REPO_DIR" archive --format=zip --prefix="$PREFIX" -o "$OUT_FILE" HEAD
+
+# Tanam logs/update_state.json agar hasil ekstrak ZIP langsung tahu versi awalnya
+# dan tidak memaksa re-download ~19 MB saat cek update pertama kali.
+if command -v python3 >/dev/null 2>&1; then
+  PY_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+  PY_BIN="python"
+else
+  PY_BIN=""
+fi
+
+if [[ -n "$PY_BIN" ]]; then
+  "$PY_BIN" - "$REPO_DIR" "$OUT_FILE" "$PREFIX" "$COMMIT_FULL" "$COMMIT_SHORT" "$BRANCH_NAME" <<'PYEOF'
+import json
+import subprocess
+import sys
+import zipfile
+from datetime import datetime, timezone
+
+repo_dir, out_file, prefix, commit_full, commit_short, branch_name = sys.argv[1:7]
+res = subprocess.run(
+    ["git", "-C", repo_dir, "ls-tree", "-r", "--name-only", "HEAD"],
+    check=True,
+    capture_output=True,
+    text=True,
+)
+managed = sorted(
+    line.strip().replace("\\", "/")
+    for line in res.stdout.splitlines()
+    if line.strip() and line.strip() != "data/auto_start_url.json"
+)
+state = {
+    "installed_commit": commit_full,
+    "short_commit": commit_short,
+    "branch": branch_name,
+    "updated_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+    "source": "zip",
+    "managed_files": managed,
+}
+entry_name = f"{prefix}logs/update_state.json"
+with zipfile.ZipFile(out_file, "a", compression=zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr(entry_name, json.dumps(state, indent=2, ensure_ascii=False) + "\n")
+PYEOF
+else
+  echo "PERINGATAN: python3 tidak ditemukan; logs/update_state.json tidak ditanam ke ZIP."
+fi
 
 SIZE_HUMAN="$(du -h "$OUT_FILE" | cut -f1)"
 DISPLAY_OUT="$OUT_FILE"
@@ -67,5 +118,5 @@ echo ""
 echo "Selesai!"
 echo "  File   : $DISPLAY_OUT"
 echo "  Ukuran : $SIZE_HUMAN"
-echo "  Isi    : kode extension, ocr-server + 5 model ONNX offline, data rules, & launcher"
-echo "  Skip   : .venv/, .git/, __pycache__/, logs/, dan file PII (.gitignore)"
+echo "  Isi    : kode extension, ocr-server + 5 model ONNX offline, data rules, launcher, & update_state.json"
+echo "  Skip   : .venv/, .git/, __pycache__/, logs/ (selain update_state.json), dan file PII (.gitignore)"

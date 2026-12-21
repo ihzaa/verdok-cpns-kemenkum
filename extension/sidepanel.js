@@ -318,6 +318,8 @@ if (typeof globalThis !== "undefined") {
 let lastOcrOnline = false;
 let lastOcrCheckAt = 0;
 let onOcrServerOnlineHook = null;
+let autoCheckUpdateHook = null;
+let lastServerVersionInfo = { mode: "", branch: "", commit: "" };
 
 async function checkOcrHealth(force = false) {
   const badge = $("ocrBadge");
@@ -331,10 +333,22 @@ async function checkOcrHealth(force = false) {
       const info = await resp.json().catch(() => ({}));
       lastOcrOnline = true;
       lastOcrCheckAt = Date.now();
+      if (info && (info.commit || info.branch || info.version_mode)) {
+        lastServerVersionInfo = {
+          mode: String(info.version_mode || ""),
+          branch: String(info.branch || ""),
+          commit: String(info.commit || ""),
+        };
+      }
       badge.textContent = info.warmed ? "OCR: Online ⚡" : "OCR: Online (Lokal)";
       badge.className = "badge badge-online";
-      if (wasOffline && typeof onOcrServerOnlineHook === "function") {
-        void onOcrServerOnlineHook();
+      if (wasOffline) {
+        if (typeof onOcrServerOnlineHook === "function") {
+          void onOcrServerOnlineHook();
+        }
+        if (typeof autoCheckUpdateHook === "function") {
+          void autoCheckUpdateHook();
+        }
       }
       return true;
     }
@@ -8931,7 +8945,19 @@ function initUpdatePanel() {
 
   if (!btnCheck || !banner || !titleEl || !bodyEl) return;
 
+  const AUTO_CHECK_KEY = "lastAutoUpdateCheckAt";
+  const AUTO_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
   let busy = false;
+  let autoCheckRunning = false;
+
+  const setUpdateBadge = (available) => {
+    btnCheck.classList.toggle("has-update", Boolean(available));
+  };
+
+  const formatVersionSuffix = (data) => {
+    const commit = String(data?.local_commit || lastServerVersionInfo.commit || "").trim();
+    return commit ? ` [lokal: ${commit}]` : "";
+  };
 
   const setBanner = ({ tone = "info", title = "", body = "", commits = [], showApply = false, showReload = false } = {}) => {
     banner.classList.remove("hidden", "is-available", "is-ok", "is-error");
@@ -8968,6 +8994,50 @@ function initUpdatePanel() {
     if (btnApply) btnApply.disabled = nextBusy;
   };
 
+  const renderCheckResult = (data, { silentIfCurrent = false } = {}) => {
+    const modeLabel = String(data.mode || "").toUpperCase();
+    const branch = data.branch || "standard";
+    const verSuffix = formatVersionSuffix(data);
+
+    if (data.diverged) {
+      setUpdateBadge(false);
+      setBanner({
+        tone: "error",
+        title: `Perlu sinkron manual (${modeLabel} • ${branch})`,
+        body: `${data.message || "Riwayat Git lokal berbeda dari GitHub."}${verSuffix} Gunakan update manual/backup dulu.`,
+        commits: data.commits || [],
+        showApply: false,
+      });
+      return;
+    }
+
+    if (data.update_available) {
+      const hasDirty = Array.isArray(data.dirty_files) && data.dirty_files.length > 0;
+      const canApply = data.can_apply !== false && !hasDirty;
+      const extra = hasDirty
+        ? ` ⚠️ Ada perubahan lokal di: ${data.dirty_files.slice(0, 3).join(", ")}. Simpan/stash dulu sebelum update.`
+        : "";
+      setUpdateBadge(true);
+      setBanner({
+        tone: "available",
+        title: `Update tersedia (${modeLabel} • ${branch})`,
+        body: `${data.message || "Versi baru tersedia di GitHub."}${extra}${verSuffix}`,
+        commits: data.commits || [],
+        showApply: canApply,
+      });
+      return;
+    }
+
+    setUpdateBadge(false);
+    if (!silentIfCurrent) {
+      setBanner({
+        tone: "ok",
+        title: `Sudah terbaru (${modeLabel} • ${branch})`,
+        body: `${data.message || "Tidak ada pembaruan baru."}${verSuffix}`,
+      });
+    }
+  };
+
   const handleCheckUpdate = async () => {
     if (busy) return;
     setBusy(true, "⏳ Cek...");
@@ -8983,19 +9053,19 @@ function initUpdatePanel() {
         setBanner({
           tone: "error",
           title: "Local OCR Server Offline",
-          body: "Jalankan start.bat / ./start.sh agar tombol Update bisa bekerja, atau double-click update.bat / jalankan ./update.sh langsung.",
+          body: "Jalankan start.bat / Start-Verdok-macOS.command / ./start.sh agar tombol Update bisa bekerja, atau langsung jalankan update.bat / Update-Verdok-macOS.command / ./update.sh.",
         });
         return;
       }
 
-      const resp = await fetch(`${OCR_SERVER}/update/status`, {
-        signal: AbortSignal.timeout(20000),
+      const resp = await fetch(`${OCR_SERVER}/update/status?force=1`, {
+        signal: AbortSignal.timeout(30000),
       });
       if (resp.status === 404) {
         setBanner({
           tone: "error",
           title: "Server perlu di-restart",
-          body: "OCR server yang sedang jalan belum memiliki endpoint /update. Restart start.bat / ./start.sh atau jalankan update.bat / ./update.sh.",
+          body: "OCR server yang sedang jalan belum memiliki endpoint /update. Tutup lalu jalankan ulang start.bat / ./start.sh, atau jalankan update.bat / Update-Verdok-macOS.command / ./update.sh.",
         });
         return;
       }
@@ -9009,27 +9079,12 @@ function initUpdatePanel() {
         return;
       }
 
-      const modeLabel = String(data.mode || "").toUpperCase();
-      const branch = data.branch || "standard";
-      if (data.update_available) {
-        const hasDirty = Array.isArray(data.dirty_files) && data.dirty_files.length > 0;
-        const extra = hasDirty
-          ? ` ⚠️ Ada perubahan lokal di: ${data.dirty_files.slice(0, 3).join(", ")}.`
-          : "";
-        setBanner({
-          tone: "available",
-          title: `Update tersedia (${modeLabel} • ${branch})`,
-          body: `${data.message || "Versi baru tersedia di GitHub."}${extra}`,
-          commits: data.commits || [],
-          showApply: true,
-        });
-      } else {
-        setBanner({
-          tone: "ok",
-          title: `Sudah terbaru (${modeLabel} • ${branch})`,
-          body: data.message || "Tidak ada pembaruan baru.",
-        });
+      try {
+        chrome.storage?.local?.set?.({ [AUTO_CHECK_KEY]: Date.now() });
+      } catch {
+        // ignore storage errors
       }
+      renderCheckResult(data, { silentIfCurrent: false });
     } catch (err) {
       setBanner({
         tone: "error",
@@ -9040,6 +9095,40 @@ function initUpdatePanel() {
       setBusy(false, "↻ Update");
     }
   };
+
+  const runAutoCheckIfDue = async () => {
+    if (busy || autoCheckRunning) return;
+    autoCheckRunning = true;
+    try {
+      const saved = await chrome.storage?.local?.get?.([AUTO_CHECK_KEY]).catch(() => ({}));
+      const lastAt = Number(saved?.[AUTO_CHECK_KEY] || 0);
+      if (lastAt > 0 && Date.now() - lastAt < AUTO_CHECK_COOLDOWN_MS) return;
+
+      const resp = await fetch(`${OCR_SERVER}/update/status`, {
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => ({}));
+      if (!data?.ok) return;
+
+      try {
+        chrome.storage?.local?.set?.({ [AUTO_CHECK_KEY]: Date.now() });
+      } catch {
+        // ignore storage errors
+      }
+      if (data.update_available && !data.diverged) {
+        renderCheckResult(data, { silentIfCurrent: true });
+      } else {
+        setUpdateBadge(false);
+      }
+    } catch {
+      // Auto-check must fail silently
+    } finally {
+      autoCheckRunning = false;
+    }
+  };
+
+  autoCheckUpdateHook = runAutoCheckIfDue;
 
   const handleApplyUpdate = async () => {
     if (busy) return;
@@ -9067,20 +9156,27 @@ function initUpdatePanel() {
         return;
       }
 
+      if (data.after_commit) {
+        lastServerVersionInfo.commit = String(data.after_commit);
+      }
+      setUpdateBadge(false);
+
       const notes = [data.message || "Update selesai."];
       if (Array.isArray(data.preserved_files) && data.preserved_files.length > 0) {
         notes.push(`Pengaturan dipertahankan: ${data.preserved_files.join(", ")}.`);
       }
       if (data.deps_synced) {
         notes.push("Dependency Python disinkronkan (uv sync).");
+      } else if (data.deps_sync_deferred) {
+        notes.push("Library Python berubah: jalankan update.bat atau tutup lalu klik 2x start.bat agar library ikut diperbarui.");
       } else if (data.deps_error) {
         notes.push(`Peringatan dependency: ${data.deps_error}`);
       }
-      if (data.server_changed) {
-        notes.push("Restart OCR server (start.bat / ./start.sh) agar kode server terbaru aktif.");
+      if (data.server_changed && !data.deps_sync_deferred) {
+        notes.push("Restart OCR server (start.bat / Start-Verdok-macOS.command / ./start.sh) agar kode server terbaru aktif.");
       }
       if (data.extension_changed) {
-        notes.push("Klik 'Reload Extension' di bawah agar kode extension terbaru aktif.");
+        notes.push("Klik 'Reload Extension' di bawah, lalu tekan F5 pada tab SSCASN yang terbuka.");
       }
 
       setBanner({
@@ -9110,7 +9206,7 @@ function initUpdatePanel() {
       try {
         chrome.runtime?.reload?.();
       } catch {
-        showToast("Buka chrome://extensions lalu klik Reload.");
+        showToast("Buka chrome://extensions -> Reload -> F5 tab SSCASN.");
       }
     });
   }

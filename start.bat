@@ -55,7 +55,17 @@ if "!MISSING_MODELS!"=="1" (
     echo          Pastikan repository di-clone secara utuh ^(git pull / git status^).
 )
 
-REM 3. Sinkronkan Python & dependency secara terisolasi lewat uv
+REM 3. Hentikan server lama di port 8765 dulu agar .venv tidak terkunci saat uv sync
+if /I not "%~1"=="--install-only" (
+    for /f "tokens=5" %%P in ('netstat -ano 2^>nul ^| findstr /R /C:":8765 .*LISTENING"') do (
+        if not "%%P"=="0" (
+            echo       Menghentikan OCR server lama ^(PID %%P^)...
+            taskkill /F /PID %%P >nul 2>&1
+        )
+    )
+)
+
+REM 4. Sinkronkan Python & dependency secara terisolasi lewat uv
 echo [2/3] Menyiapkan environment Python ^& dependency ^(pertama kali butuh internet ~1-2 menit^)...
 pushd "!OCR_DIR!"
 if exist ".venv" (
@@ -86,6 +96,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
+if exist "!REPO_DIR!logs\.deps_sync_needed" del /f /q "!REPO_DIR!logs\.deps_sync_needed" >nul 2>&1
+
 echo       Environment siap.
 echo.
 echo ------------------------------------------------------------
@@ -101,13 +113,6 @@ if /I "%~1"=="--install-only" (
     popd
     echo Instalasi selesai. Klik 2x start.bat kapan saja untuk menyalakan OCR server.
     exit /b 0
-)
-
-REM 4. Hentikan server lama di port 8765 jika masih aktif
-for /f "tokens=5" %%P in ('netstat -ano ^| findstr /R /C:":8765 .*LISTENING"') do (
-    if not "%%P"=="0" (
-        taskkill /F /PID %%P >nul 2>&1
-    )
 )
 
 set "RELOAD_FLAG="

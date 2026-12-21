@@ -39,7 +39,10 @@ class StubEl {
     };
   }
   get innerHTML() { return this._innerHTML; }
-  set innerHTML(v) { this._innerHTML = String(v ?? ""); }
+  set innerHTML(v) {
+    this._innerHTML = String(v ?? "");
+    if (this._innerHTML === "") this.children = [];
+  }
   appendChild(ch) {
     this.children.push(ch);
     if (ch.tagName === "OPTION") this.options.push(ch);
@@ -134,7 +137,7 @@ test("update button shows available update, applies it, and enables reload", asy
     if (url.endsWith("/health")) {
       return { ok: true, status: 200, json: async () => ({ status: "ok", warmed: true }) };
     }
-    if (url.endsWith("/update/status")) {
+    if (url.includes("/update/status")) {
       return {
         ok: true,
         status: 200,
@@ -209,4 +212,114 @@ test("update button shows helpful message when OCR server is offline", async () 
   assert.equal(h.getEl("updateBanner").classList.contains("is-error"), true);
   assert.match(h.getEl("updateBannerTitle").textContent, /Offline/i);
   assert.match(h.getEl("updateBannerBody").textContent, /update\.bat/);
+  assert.match(h.getEl("updateBannerBody").textContent, /Update-Verdok-macOS\.command/);
+});
+
+test("update banner hides Apply button when repo is diverged or dirty and shows deferred deps hint", async () => {
+  let statusPayload = {
+    ok: true,
+    mode: "git",
+    branch: "standard",
+    local_commit: "1111111",
+    update_available: true,
+    can_apply: false,
+    diverged: true,
+    dirty_files: [],
+    message: "Riwayat Git lokal berbeda.",
+    commits: [],
+  };
+  let applyPayload = {
+    ok: true,
+    mode: "git",
+    updated: true,
+    after_commit: "2222222",
+    extension_changed: true,
+    server_changed: true,
+    deps_changed: true,
+    deps_synced: false,
+    deps_sync_deferred: true,
+    preserved_files: [],
+    commits: [],
+    message: "Update berhasil (1111111 -> 2222222, 2 file diperbarui).",
+  };
+
+  const h = buildHarness(async (url) => {
+    if (url === "rules_2026.json") {
+      return { ok: true, status: 200, json: async () => RULES };
+    }
+    if (url.endsWith("/health")) {
+      return { ok: true, status: 200, json: async () => ({ status: "ok", commit: "1111111", version_mode: "git" }) };
+    }
+    if (url.includes("/update/status")) {
+      return { ok: true, status: 200, json: async () => statusPayload };
+    }
+    if (url.endsWith("/update/apply")) {
+      return { ok: true, status: 200, json: async () => applyPayload };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  await h.getEl("btnCheckUpdate").trigger("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.getEl("btnApplyUpdate").classList.contains("hidden"), true);
+  assert.match(h.getEl("updateBannerTitle").textContent, /manual/i);
+
+  // Now allow apply with deferred dep sync (Windows)
+  statusPayload = {
+    ok: true,
+    mode: "git",
+    branch: "standard",
+    local_commit: "1111111",
+    update_available: true,
+    can_apply: true,
+    diverged: false,
+    dirty_files: [],
+    message: "Tersedia 1 commit baru.",
+    commits: ["2222222 feat: deps"],
+  };
+  await h.getEl("btnCheckUpdate").trigger("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.getEl("btnCheckUpdate").classList.contains("has-update"), true);
+  assert.equal(h.getEl("btnApplyUpdate").classList.contains("hidden"), false);
+
+  await h.getEl("btnApplyUpdate").trigger("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.getEl("btnCheckUpdate").classList.contains("has-update"), false);
+  assert.match(h.getEl("updateBannerBody").textContent, /update\.bat/);
+  assert.match(h.getEl("updateBannerBody").textContent, /F5/);
+});
+
+test("auto-check highlights update button silently when OCR comes online", async () => {
+  const h = buildHarness(async (url) => {
+    if (url === "rules_2026.json") {
+      return { ok: true, status: 200, json: async () => RULES };
+    }
+    if (url.endsWith("/health")) {
+      return { ok: true, status: 200, json: async () => ({ status: "ok", commit: "aaaaaaa", version_mode: "zip" }) };
+    }
+    if (url.includes("/update/status")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          mode: "zip",
+          branch: "standard",
+          local_commit: "aaaaaaa",
+          update_available: true,
+          can_apply: true,
+          diverged: false,
+          commits: ["bbbbbbb feat: terbaru"],
+          message: "Update tersedia di branch 'standard' (aaaaaaa -> bbbbbbb).",
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  });
+
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(h.getEl("btnCheckUpdate").classList.contains("has-update"), true);
+  assert.equal(h.getEl("updateBanner").classList.contains("hidden"), false);
+  assert.equal(h.getEl("updateBanner").classList.contains("is-available"), true);
 });

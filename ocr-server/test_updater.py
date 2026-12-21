@@ -222,6 +222,12 @@ class TestUpdater(unittest.TestCase):
             self.assertEqual(r.status_code, 200)
             self.assertTrue(r.json()["ok"])
 
+            r_ext_status = client.get("/update/status?force=1", headers={"Origin": "chrome-extension://abcdefghijklmnop"})
+            self.assertEqual(r_ext_status.status_code, 200)
+
+            r_evil_status = client.get("/update/status", headers={"Origin": "https://evil.example"})
+            self.assertEqual(r_evil_status.status_code, 403)
+
         with mock.patch.object(updater, "apply_update", return_value={"ok": True, "mode": "git", "updated": True, "message": "done"}):
             # No Origin (CLI/local tools) allowed
             r = client.post("/update/apply")
@@ -236,6 +242,189 @@ class TestUpdater(unittest.TestCase):
             # Random web Origin blocked
             r_web = client.post("/update/apply", headers={"Origin": "https://evil.example"})
             self.assertEqual(r_web.status_code, 403)
+
+        with mock.patch.object(
+            updater,
+            "get_version_info",
+            return_value={"mode": "git", "branch": "standard", "commit": "abcdef1234567", "short_commit": "abcdef1"},
+        ):
+            rh = client.get("/health")
+            self.assertEqual(rh.status_code, 200)
+            self.assertEqual(rh.json().get("commit"), "abcdef1")
+            self.assertEqual(rh.json().get("version_mode"), "git")
+
+    def test_git_staged_user_config_and_diverged_branch(self):
+        bare, work, clone = self._init_git_remote_and_clone()
+        os.environ["VERDOK_UPDATE_REPO_ROOT"] = str(clone)
+        os.environ["VERDOK_UPDATE_REPO_URL"] = str(bare)
+
+        # Stage custom data/auto_start_url.json locally
+        custom_cfg = '{"start_url":"https://verifikasi-sscasn.bkn.go.id/staged"}\n'
+        (clone / "data" / "auto_start_url.json").write_text(custom_cfg, encoding="utf-8")
+        _git(clone, "add", "data/auto_start_url.json")
+
+        # Remote advances
+        (work / "extension" / "app.js").write_text("v2\n", encoding="utf-8")
+        (work / "data" / "auto_start_url.json").write_text('{"start_url":"https://remote.bkn.go.id"}\n', encoding="utf-8")
+        _git(work, "add", ".")
+        _git(work, "commit", "-m", "v2")
+        _git(work, "push", "origin", "standard")
+
+        st = updater.check_update()
+        self.assertTrue(st["ok"])
+        self.assertTrue(st["update_available"])
+        self.assertTrue(st["can_apply"])
+        self.assertFalse(st["diverged"])
+
+        res = updater.apply_update()
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["updated"])
+        self.assertEqual((clone / "data" / "auto_start_url.json").read_text(encoding="utf-8"), custom_cfg)
+        self.assertIn("->", res["message"])
+        self.assertNotIn("→", res["message"])
+
+        # Now create a diverged history (1 local commit, 1 remote commit)
+        (clone / "extension" / "local.js").write_text("local\n", encoding="utf-8")
+        _git(clone, "add", "extension/local.js")
+        _git(clone, "commit", "-m", "local diverge")
+        (work / "extension" / "remote.js").write_text("remote\n", encoding="utf-8")
+        _git(work, "add", "extension/remote.js")
+        _git(work, "commit", "-m", "remote diverge")
+        _git(work, "push", "origin", "standard")
+
+        st_div = updater.check_update()
+        self.assertTrue(st_div["ok"])
+        self.assertTrue(st_div["diverged"])
+        self.assertFalse(st_div["can_apply"])
+
+    def test_git_defer_dep_sync_creates_flag_file(self):
+        bare, work, clone = self._init_git_remote_and_clone()
+        os.environ["VERDOK_UPDATE_REPO_ROOT"] = str(clone)
+        os.environ["VERDOK_UPDATE_REPO_URL"] = str(bare)
+
+        (work / "ocr-server" / "pyproject.toml").write_text("[project]\nname='test'\n", encoding="utf-8")
+        _git(work, "add", "ocr-server/pyproject.toml")
+        _git(work, "commit", "-m", "deps change")
+        _git(work, "push", "origin", "standard")
+
+        with mock.patch.object(updater, "_sync_python_deps") as mock_sync:
+            res = updater.apply_update(defer_dep_sync=True)
+
+        mock_sync.assert_not_called()
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["deps_changed"])
+        self.assertTrue(res["deps_sync_deferred"])
+        self.assertFalse(res["deps_synced"])
+        self.assertTrue(updater.get_deps_flag_file(clone).is_file())
+
+    def test_zip_deletes_stale_files_and_handles_zero_diff_baseline(self):
+        zip_dir = self.root / "zip_stale"
+        zip_dir.mkdir()
+        os.environ["VERDOK_UPDATE_REPO_ROOT"] = str(zip_dir)
+
+        c1 = {
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "short_sha": "aaaaaaa",
+            "message": "v1",
+            "date": "2026-12-21T00:00:00Z",
+        }
+        z1 = _make_zip(
+            {
+                "extension/keep.js": b"keep\n",
+                "extension/old.js": b"old\n",
+                "data/auto_start_url.json": b'{"start_url":"https://a.bkn.go.id"}\n',
+            }
+        )
+        with mock.patch.object(updater, "_fetch_github_branch_commit", return_value=c1), \
+             mock.patch.object(updater, "_http_get_bytes", return_value=z1):
+            r1 = updater.apply_update()
+            self.assertTrue(r1["ok"])
+            self.assertTrue(r1["updated"])
+            self.assertTrue((zip_dir / "extension" / "old.js").is_file())
+
+        # v2 removes extension/old.js
+        c2 = {
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "short_sha": "bbbbbbb",
+            "message": "v2 remove old",
+            "date": "2026-12-21T01:00:00Z",
+        }
+        z2 = _make_zip(
+            {
+                "extension/keep.js": b"keep\n",
+                "data/auto_start_url.json": b'{"start_url":"https://default.bkn.go.id"}\n',
+            }
+        )
+        # User modified data/auto_start_url.json locally; must stay preserved
+        (zip_dir / "data" / "auto_start_url.json").write_text('{"start_url":"https://mine.bkn.go.id"}\n', encoding="utf-8")
+        with mock.patch.object(updater, "_fetch_github_branch_commit", return_value=c2), \
+             mock.patch.object(updater, "_http_get_bytes", return_value=z2), \
+             mock.patch.object(updater, "_fetch_github_compare_commits", return_value=["bbbbbbb v2 remove old"]):
+            r2 = updater.apply_update()
+            self.assertTrue(r2["ok"])
+            self.assertTrue(r2["updated"])
+            self.assertIn("extension/old.js", r2["deleted_files"])
+            self.assertFalse((zip_dir / "extension" / "old.js").exists())
+            self.assertEqual(
+                (zip_dir / "data" / "auto_start_url.json").read_text(encoding="utf-8"),
+                '{"start_url":"https://mine.bkn.go.id"}\n',
+            )
+
+        # If state file is missing (e.g. old ZIP) but files match remote identically -> updated=False
+        updater.get_state_file(zip_dir).unlink()
+        with mock.patch.object(updater, "_fetch_github_branch_commit", return_value=c2), \
+             mock.patch.object(updater, "_http_get_bytes", return_value=z2):
+            r3 = updater.apply_update()
+            self.assertTrue(r3["ok"])
+            self.assertFalse(r3["updated"])
+            self.assertEqual(r3["changed_files_count"], 0)
+            self.assertEqual(updater.get_version_info(zip_dir)["short_commit"], "bbbbbbb")
+
+    def test_zip_check_uses_ttl_cache_and_etag_304(self):
+        import urllib.error
+
+        zip_dir = self.root / "zip_cache"
+        zip_dir.mkdir()
+        os.environ["VERDOK_UPDATE_REPO_ROOT"] = str(zip_dir)
+        updater._write_zip_state(
+            zip_dir,
+            {
+                "installed_commit": "1111111111111111111111111111111111111111",
+                "short_commit": "1111111",
+                "branch": "standard",
+            },
+        )
+        payload = json.dumps(
+            {
+                "sha": "1111111111111111111111111111111111111111",
+                "commit": {"message": "same", "committer": {"date": "2026-12-21T00:00:00Z"}},
+            }
+        ).encode("utf-8")
+
+        call_count = {"n": 0}
+
+        def fake_get(url, timeout, accept="*/*", max_bytes=0, extra_headers=None):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                return payload, {"etag": '"abc123"'}
+            assert (extra_headers or {}).get("If-None-Match") == '"abc123"'
+            raise urllib.error.HTTPError(url, 304, "Not Modified", None, None)
+
+        with mock.patch.object(updater, "_http_get_bytes_with_headers", side_effect=fake_get):
+            st1 = updater.check_update(force=False)
+            self.assertTrue(st1["ok"])
+            self.assertEqual(call_count["n"], 1)
+
+            # Non-forced within TTL uses cache -> still 1 call
+            st2 = updater.check_update(force=False)
+            self.assertTrue(st2["ok"])
+            self.assertEqual(call_count["n"], 1)
+
+            # Forced sends ETag and handles 304 without error
+            st3 = updater.check_update(force=True)
+            self.assertTrue(st3["ok"])
+            self.assertFalse(st3["update_available"])
+            self.assertEqual(call_count["n"], 2)
 
     def test_sync_python_deps_clears_conflicting_env_vars(self):
         captured: dict[str, object] = {}

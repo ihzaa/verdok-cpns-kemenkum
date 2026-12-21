@@ -9006,6 +9006,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoSelectTmsReason",
       "autoHighlightDocs",
       "autoPdfMagnifier",
+      "sltaSideBySidePdf",
       "skipClosedApplicant",
       "closedSkippedApplicants",
       "verdokPendingDetailClose",
@@ -9052,6 +9053,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkAutoPdfMagnifier")) {
         $("chkAutoPdfMagnifier").checked =
           typeof res?.autoPdfMagnifier === "boolean" ? res.autoPdfMagnifier : true;
+      }
+      if ($("chkSltaSideBySide")) {
+        $("chkSltaSideBySide").checked = Boolean(res?.sltaSideBySidePdf);
       }
       skipClosedApplicantEnabled =
         typeof res?.skipClosedApplicant === "boolean" ? res.skipClosedApplicant : true;
@@ -9186,6 +9190,20 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (tab?.id) {
           await chrome.tabs.sendMessage(tab.id, { type: "SET_AUTO_PDF_MAGNIFIER", enabled });
+        }
+      } catch {
+        // ignore if tab not on SSCASN
+      }
+    });
+  }
+  if ($("chkSltaSideBySide")) {
+    $("chkSltaSideBySide").addEventListener("change", async () => {
+      const enabled = $("chkSltaSideBySide").checked;
+      chrome.storage?.local?.set?.({ sltaSideBySidePdf: enabled });
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.id) {
+          await chrome.tabs.sendMessage(tab.id, { type: "SET_SLTA_SIDE_BY_SIDE", enabled });
         }
       } catch {
         // ignore if tab not on SSCASN

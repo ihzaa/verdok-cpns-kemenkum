@@ -3795,10 +3795,14 @@ def _render_pdf_pages(
             min_embedded_alnum = 110 if doc_type in ("transkrip", "akreditasi") else 180
             has_valid_embedded = alnum_count >= min_embedded_alnum and bool(_EMBEDDED_ID_KW_RE.search(embedded_text))
 
-            is_last_surat_page = doc_type in ("surat_lamaran", "auto") and i == (render_count - 1)
+            is_surat_signing_cand = (
+                (doc_type == "surat_lamaran" and i >= 1)
+                or (doc_type in ("surat_lamaran", "auto") and i == (render_count - 1))
+            )
             # Digital PDFs with complete embedded text normally only need 100 DPI,
-            # except the last page of Surat Lamaran which renders at base_dpi (150) for crisp QR/meterai/signature check.
-            if has_valid_embedded and not is_last_surat_page:
+            # except Surat Lamaran signing pages (page 2+ or last page) which render at base_dpi (150)
+            # for crisp QR/meterai/signature check even if there is an extra trailing page.
+            if has_valid_embedded and not is_surat_signing_cand:
                 dpi = 100
             elif has_valid_embedded:
                 dpi = base_dpi

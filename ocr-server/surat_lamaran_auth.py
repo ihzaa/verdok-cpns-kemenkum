@@ -20,7 +20,11 @@ import numpy as np
 from ocr_layout import group_items_into_rows_deskewed
 
 _TOP_ANCHOR_STRONG_RE = re.compile(
-    r"h[o0]r?m[a4]t\s*s[a4]y[a4]|yang\s+membuat\s+pernyataan|\bh[o0]r?m[a4]t\b",
+    r"h[o0]r?m[a4]t\s*,?\s*s[a4]y[a4]|h[o0]r[nm][a4]t\s*,?\s*s[a4]y[a4]|yang\s+membuat\s+(?:pernyataan|surat)",
+    re.IGNORECASE,
+)
+_BODY_HORMAT_EXCLUDE_RE = re.compile(
+    r"diberhentikan|dengan\s+hormat|tidak\s+dengan|secara\s+hormat|terhormat|menghormati",
     re.IGNORECASE,
 )
 _TOP_ANCHOR_FALLBACK_RE = re.compile(
@@ -32,13 +36,20 @@ _BODY_ANCHOR_RE = re.compile(
     re.IGNORECASE,
 )
 _PAREN_NAME_RE = re.compile(r"^\s*\(\s*[A-Za-z][A-Za-z\s.'`,-]{2,}\s*\)\s*$")
+_PAREN_NAME_LOOSE_RE = re.compile(
+    r"^\s*(?:\(\s*[A-Za-z][A-Za-z\s.'`,-]{2,}|[A-Za-z][A-Za-z\s.'`,-]{2,}\s*\))\s*$"
+)
 
 _METERAI_CONFIRM_RE = re.compile(
     r"meterai|materai|tempel|elektronik|sepuluh\s*ribu|10[\s.,]*000|rp\.?\s*10|e[\s\-]?meterai|peruri|\btgl\.?\s*20",
     re.IGNORECASE,
 )
+_METERAI_CROP_CONFIRM_RE = re.compile(
+    r"m[ae]t[ae]ra[il1]|t[e3]mp[e3][l1]|e[l1]ektr[o0]n[il1]k|s[e3]pu[l1]uh\s*r[il1]bu|10[\s.,]*[0o]{3}|rp\.?\s*10|e[\s\-]?m[ae]t[ae]ra[il1]|perur[il1]|\btgl\.?\s*20",
+    re.IGNORECASE,
+)
 _EMETERAI_HINT_RE = re.compile(
-    r"elektronik|e[\s\-]?meterai|peruri",
+    r"elektronik|e[l1]ektr[o0]n[il1]k|e[\s\-]?m[ae]t[ae]ra[il1]|perur[il1]",
     re.IGNORECASE,
 )
 _METERAI_SERIAL_RE = re.compile(
@@ -75,16 +86,28 @@ def inspect_pdf_signatures(data: bytes, doc: Any | None = None) -> dict[str, Any
         try:
             meta = doc.metadata or {}
             meta_str = " ".join(str(v or "") for v in meta.values())
-            meta_blob = meta_str.encode("utf-8", errors="ignore")
+            xmp = ""
+            try:
+                xmp = str(doc.get_xml_metadata() or "")
+            except Exception:
+                xmp = ""
+            meta_blob = f"{meta_str} {xmp}".encode("utf-8", errors="ignore")
         except Exception:
             meta_blob = b""
         try:
+            widget_hints: list[str] = []
             for page in doc:
                 for w in page.widgets() or ():
                     ft = getattr(w, "field_type", None)
                     # PyMuPDF PDF_WIDGET_TYPE_SIGNATURE == 6
                     if ft == 6 or str(getattr(w, "field_type_string", "")).lower() == "signature":
                         sig_field_count += 1
+                    for attr in ("field_name", "field_label", "field_value"):
+                        val = getattr(w, attr, None)
+                        if val:
+                            widget_hints.append(str(val))
+            if widget_hints:
+                meta_blob += b"\n" + " ".join(widget_hints).encode("utf-8", errors="ignore")
         except Exception:
             pass
 
@@ -151,6 +174,12 @@ def _name_tokens(applicant_name: str) -> list[str]:
     return [t for t in re.findall(r"[A-Za-z]{3,}", (applicant_name or "").upper())]
 
 
+def _is_top_anchor_strong(low_text: str) -> bool:
+    return bool(_TOP_ANCHOR_STRONG_RE.search(low_text)) and not bool(
+        _BODY_HORMAT_EXCLUDE_RE.search(low_text)
+    )
+
+
 def _find_anchors(
     rows: list[dict[str, Any]],
     h: int,
@@ -158,7 +187,7 @@ def _find_anchors(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     top_row = None
     for r in rows:
-        if _TOP_ANCHOR_STRONG_RE.search(r["low"]):
+        if _is_top_anchor_strong(r["low"]):
             top_row = r
     if top_row is None:
         for r in rows:
@@ -172,53 +201,110 @@ def _find_anchors(
             break
 
     name_toks = _name_tokens(applicant_name)
-    bot_candidates: list[dict[str, Any]] = []
+    # List of (priority, row) — lower priority number is strictly more reliable.
+    # Avoids mistaking an OCR-transcribed cursive signature ("Budi") inside the signing gap
+    # for the actual "(BUDI SANTOSO)" bottom anchor line.
+    bot_candidates: list[tuple[int, dict[str, Any]]] = []
     for r in rows:
         if r is top_row:
             continue
         txt = r["text"].strip()
-        if _PAREN_NAME_RE.match(txt):
-            bot_candidates.append(r)
+        if re.match(r"^\s*nama\b", r["low"]):
             continue
-        if name_toks:
-            up = txt.upper()
-            hits = sum(1 for t in name_toks if t in up)
-            if hits >= max(1, (len(name_toks) + 1) // 2) and len(txt) <= 65:
-                # Prefer rows near signature block (not top biodata "Nama : ...")
-                if not re.match(r"^\s*nama\b", r["low"]):
-                    bot_candidates.append(r)
+        if _PAREN_NAME_RE.match(txt):
+            bot_candidates.append((0, r))
+            continue
+        up = txt.upper()
+        hits = sum(1 for t in name_toks if t in up) if name_toks else 0
+        if _PAREN_NAME_LOOSE_RE.match(txt) and len(txt) <= 65 and (not name_toks or hits >= 1):
+            bot_candidates.append((1, r))
+            continue
+        if name_toks and len(txt) <= 65:
+            min_multi = max(2, (len(name_toks) + 1) // 2)
+            if len(name_toks) >= 2 and hits >= min_multi:
+                bot_candidates.append((2, r))
+            elif hits >= max(1, (len(name_toks) + 1) // 2):
+                bot_candidates.append((3, r))
 
     bot_row = None
     if top_row is not None and bot_candidates:
-        # Pick the candidate closest in vertical distance to top_row (preferring below if upright)
-        below = [c for c in bot_candidates if c["y_mid"] > top_row["y_mid"] + 0.025 * h]
+        # Consider candidates below (upright) or above (180°-rotated); prefer higher-trust anchor tier
+        # (full parenthesized name > loose paren > multi-token name > single-token cursive hit).
+        below = [(p, c) for p, c in bot_candidates if c["y_mid"] > top_row["y_mid"] + 0.025 * h]
         if below:
-            bot_row = min(below, key=lambda c: c["y_mid"] - top_row["y_mid"])
+            # Prefer a reliable anchor within plausible signing-block distance (<= 0.40 * h)
+            near_reliable = [x for x in below if x[0] <= 2 and (x[1]["y_mid"] - top_row["y_mid"]) <= 0.40 * h]
+            pool = near_reliable if near_reliable else below
+            bot_row = min(pool, key=lambda x: (x[0], x[1]["y_mid"] - top_row["y_mid"]))[1]
         else:
-            # May be 180° rotated: candidate sits above top_row
-            above = [c for c in bot_candidates if c["y_mid"] < top_row["y_mid"] - 0.025 * h]
+            above = [(p, c) for p, c in bot_candidates if c["y_mid"] < top_row["y_mid"] - 0.025 * h]
             if above:
-                bot_row = max(above, key=lambda c: c["y_mid"])
+                near_reliable = [x for x in above if x[0] <= 2 and (top_row["y_mid"] - x[1]["y_mid"]) <= 0.40 * h]
+                pool = near_reliable if near_reliable else above
+                bot_row = min(pool, key=lambda x: (x[0], top_row["y_mid"] - x[1]["y_mid"]))[1]
     elif bot_candidates:
-        bot_row = bot_candidates[-1]
+        bot_row = min(bot_candidates, key=lambda x: (x[0], -x[1]["y_mid"]))[1]
 
     return top_row, bot_row, body_row
 
 
-def _detect_qr_in_roi(roi_bgr: np.ndarray, qr_detector: Any, qr_lock: Any) -> list[tuple[str, tuple[int, int, int, int]]]:
-    """Detect QR codes inside the small signature ROI (fast: ~2-5ms) and return (payload, bbox)."""
+def _normalize_roi_white_balance(roi_bgr: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Neutralize warm/cool paper color casts (e.g. indoor LED phone photos) so paper sits near neutral white.
+
+    Leaves neutral white scans and B&W photocopies untouched (zero overhead, zero false-positive risk).
+    """
+    rh, rw = roi_bgr.shape[:2]
+    if rh < 16 or rw < 16:
+        return roi_bgr, False
+    sample = roi_bgr[::2, ::2].reshape(-1, 3)
+    lum = 0.114 * sample[:, 0] + 0.587 * sample[:, 1] + 0.299 * sample[:, 2]
+    lum_cut = float(np.percentile(lum, 70))
+    bright = sample[lum >= lum_cut]
+    if bright.shape[0] < 32:
+        return roi_bgr, False
+    bg = np.median(bright, axis=0).astype(np.float32)
+    bg_lum = float(0.114 * bg[0] + 0.587 * bg[1] + 0.299 * bg[2])
+    bg_spread = float(bg.max() - bg.min())
+    if bg_lum < 120.0 or bg_spread < 14.0:
+        return roi_bgr, False
+    target = float(max(bg[0], bg[1], bg[2]))
+    scales = np.clip(target / np.maximum(bg, 30.0), 0.65, 1.55)
+    wb = np.clip(roi_bgr.astype(np.float32) * scales[None, None, :], 0.0, 255.0).astype(np.uint8)
+    return wb, True
+
+
+def _detect_qr_in_roi(
+    roi_bgr: np.ndarray,
+    qr_detector: Any,
+    qr_lock: Any,
+    hint_bbox: list[int] | tuple[int, int, int, int] | None = None,
+) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """Detect QR codes inside the small signature ROI (fast: ~2-6ms) and return (payload, bbox)."""
     rh, rw = roi_bgr.shape[:2]
     if rh < 20 or rw < 20:
         return []
 
-    attempts: list[tuple[np.ndarray, float]] = [(roi_bgr, 1.0)]
+    attempts: list[tuple[np.ndarray, float, int, int]] = [(roi_bgr, 1.0, 0, 0)]
+    if hint_bbox is not None and len(hint_bbox) >= 4:
+        hx0, hy0, hx1, hy1 = (int(v) for v in hint_bbox)
+        pad = max(12, int(max(hx1 - hx0, hy1 - hy0) * 0.25))
+        cx0, cy0 = max(0, hx0 - pad), max(0, hy0 - pad)
+        cx1, cy1 = min(rw, hx1 + pad), min(rh, hy1 + pad)
+        if cx1 - cx0 >= 24 and cy1 - cy0 >= 24:
+            crop = roi_bgr[cy0:cy1, cx0:cx1]
+            c_max = max(crop.shape[0], crop.shape[1])
+            sc_c = 320.0 / float(c_max) if c_max < 320 else 1.5
+            up_c = cv2.resize(crop, (max(1, int(crop.shape[1] * sc_c)), max(1, int(crop.shape[0] * sc_c))), interpolation=cv2.INTER_CUBIC)
+            attempts.append((up_c, sc_c, cx0, cy0))
     if rw < 520:
-        attempts.append((cv2.resize(roi_bgr, (rw * 2, rh * 2), interpolation=cv2.INTER_CUBIC), 2.0))
+        attempts.append((cv2.resize(roi_bgr, (rw * 2, rh * 2), interpolation=cv2.INTER_CUBIC), 2.0, 0, 0))
+    elif rw < 1100 and rh < 520:
+        attempts.append((cv2.resize(roi_bgr, (int(rw * 1.5), int(rh * 1.5)), interpolation=cv2.INTER_CUBIC), 1.5, 0, 0))
 
     found: list[tuple[str, tuple[int, int, int, int]]] = []
     seen_texts: set[str] = set()
 
-    for img, scale in attempts:
+    for img, scale, ox, oy in attempts:
         with qr_lock:
             try:
                 ok, decoded, pts, _ = qr_detector.detectAndDecodeMulti(img)
@@ -229,13 +315,13 @@ def _detect_qr_in_roi(roi_bgr: np.ndarray, qr_detector: Any, qr_lock: Any) -> li
                         seen_texts.add(val)
                         if pts is not None and idx < len(pts):
                             p = pts[idx]
-                            x0 = int(max(0, min(p[:, 0]) / scale))
-                            y0 = int(max(0, min(p[:, 1]) / scale))
-                            x1 = int(min(rw, max(p[:, 0]) / scale))
-                            y1 = int(min(rh, max(p[:, 1]) / scale))
+                            x0 = int(max(0, ox + min(p[:, 0]) / scale))
+                            y0 = int(max(0, oy + min(p[:, 1]) / scale))
+                            x1 = int(min(rw, ox + max(p[:, 0]) / scale))
+                            y1 = int(min(rh, oy + max(p[:, 1]) / scale))
                             found.append((val, (x0, y0, x1, y1)))
                         else:
-                            found.append((val, (0, 0, rw, rh)))
+                            found.append((val, (ox, oy, min(rw, ox + rw), min(rh, oy + rh))))
             except Exception:
                 pass
             if not found:
@@ -245,13 +331,13 @@ def _detect_qr_in_roi(roi_bgr: np.ndarray, qr_detector: Any, qr_lock: Any) -> li
                         seen_texts.add(val)
                         if pts is not None and len(pts) > 0:
                             p = pts[0] if pts.ndim == 3 else pts
-                            x0 = int(max(0, min(p[:, 0]) / scale))
-                            y0 = int(max(0, min(p[:, 1]) / scale))
-                            x1 = int(min(rw, max(p[:, 0]) / scale))
-                            y1 = int(min(rh, max(p[:, 1]) / scale))
+                            x0 = int(max(0, ox + min(p[:, 0]) / scale))
+                            y0 = int(max(0, oy + min(p[:, 1]) / scale))
+                            x1 = int(min(rw, ox + max(p[:, 0]) / scale))
+                            y1 = int(min(rh, oy + max(p[:, 1]) / scale))
                             found.append((val, (x0, y0, x1, y1)))
                         else:
-                            found.append((val, (0, 0, rw, rh)))
+                            found.append((val, (ox, oy, min(rw, ox + rw), min(rh, oy + rh))))
                 except Exception:
                     pass
         if found:
@@ -268,12 +354,15 @@ def _expand_hologram_envelope(
 ) -> tuple[tuple[int, int, int, int], bool]:
     """Check for a vertical dark metallic hologram strip on the left of a Meterai Tempel candidate
     and expand the stamp envelope to fully cover it (preventing hologram-as-signature false positives).
+
+    Distinguishes a continuous metallic hologram strip from a dense black/white QR checkerboard
+    on the left half of a Peruri e-Meterai.
     """
     rh, rw = roi_gray.shape[:2]
     env_x0, env_y0, env_x1, env_y1 = cx, cy, min(rw, cx + bw), min(rh, cy + bh)
     has_hologram = False
 
-    # Inspect both the immediate left exterior (up to 35% of bw) and the left 25% interior of the box
+    # Inspect both the immediate left exterior (up to 35% of bw) and the left 28% interior of the box
     strip_x0 = max(0, cx - int(round(bw * 0.36)))
     strip_x1 = min(rw, cx + max(6, int(round(bw * 0.28))))
     if strip_x1 - strip_x0 >= 4 and bh >= 16:
@@ -282,10 +371,12 @@ def _expand_hologram_envelope(
         # Look for contiguous vertical dark band (hologram strip spans most of stamp height)
         dark_cols = np.where(col_dark >= 0.30)[0]
         if len(dark_cols) >= max(3, int(round(bw * 0.07))):
-            # Verify vertical span of dark pixels in those columns
             sub_dark = strip[:, dark_cols] < 120
             row_hit_frac = float(np.mean(np.any(sub_dark, axis=1)))
-            if row_hit_frac >= 0.55:
+            # Measure horizontal black<->white alternation: QR codes alternate rapidly (~0.20+),
+            # whereas a physical metallic hologram strip stays mostly continuous dark (< 0.14).
+            h_trans = float(np.mean(sub_dark[:, 1:] != sub_dark[:, :-1])) if sub_dark.shape[1] >= 2 else 0.0
+            if row_hit_frac >= 0.55 and h_trans < 0.16:
                 has_hologram = True
                 band_left = strip_x0 + int(dark_cols[0])
                 env_x0 = min(env_x0, max(0, band_left - 2))
@@ -293,26 +384,49 @@ def _expand_hologram_envelope(
     return (env_x0, env_y0, env_x1, env_y1), has_hologram
 
 
-def _detect_meterai_in_roi(
-    roi_bgr: np.ndarray,
+def _count_pink_border_sides(env_hsv: np.ndarray) -> int:
+    """Count how many of the 4 outer border edges of a square stamp carry a continuous pink/magenta frame line."""
+    eh, ew = env_hsv.shape[:2]
+    if eh < 24 or ew < 24:
+        return 0
+    e_hue, e_sat, e_val = env_hsv[:, :, 0], env_hsv[:, :, 1], env_hsv[:, :, 2]
+    pm = ((e_hue >= 128) | (e_hue <= 16)) & (e_sat >= 48) & (e_val >= 45)
+    bh = max(4, int(round(eh * 0.10)))
+    bw = max(4, int(round(ew * 0.10)))
+    # Projection coverage handles crisp thin 2-4px Peruri e-Meterai borders accurately
+    sides = (
+        float(np.mean(np.any(pm[:bh, :], axis=0))),
+        float(np.mean(np.any(pm[eh - bh :, :], axis=0))),
+        float(np.mean(np.any(pm[:, :bw], axis=1))),
+        float(np.mean(np.any(pm[:, ew - bw :], axis=1))),
+    )
+    return sum(1 for cov in sides if cov >= 0.65)
+
+
+def _find_meterai_candidates(
     roi_hsv: np.ndarray,
     roi_gray: np.ndarray,
     page_w: int,
     page_h: int,
-    roi_origin: tuple[int, int],
-    ocr_items: list[dict[str, Any]],
-    pdf_sig_info: dict[str, Any],
-    qr_hits: list[tuple[str, tuple[int, int, int, int]]],
-    crop_ocr_fn: Callable[[np.ndarray], str] | None = None,
-) -> dict[str, Any]:
-    """Verify Rp10.000 Meterai Tempel or Peruri e-Meterai inside the anchored signature ROI."""
-    rx0, ry0 = roi_origin
-    rh, rw = roi_bgr.shape[:2]
+    min_sat: int = 42,
+    morph_open_thin: bool = False,
+) -> list[dict[str, Any]]:
     hue, sat, val = roi_hsv[:, :, 0], roi_hsv[:, :, 1], roi_hsv[:, :, 2]
 
-    # Indonesian Rp10.000 meterai palette: coral/red/orange-gold (0..30) & pink/magenta/violet (130..179).
-    # Deliberately excludes blue/cyan (90..129) and green (35..89) office stamps.
-    pal_mask = (((hue <= 30) | (hue >= 130)) & (sat >= 42) & (val >= 40)).astype(np.uint8)
+    # Indonesian Rp10.000 meterai palette: coral/red/orange-gold (0..30) & pink/magenta/violet (128..179).
+    # Deliberately excludes blue/cyan (90..127) and green (35..89) office stamps.
+    # Also excludes dark warm-black/brownish pen strokes so an overlapping signature never fuses with the stamp.
+    dark_warm_ink = (val < 105) & (hue >= 6) & (hue <= 32) & (sat < 145)
+    pal_mask = (
+        ((hue <= 30) | (hue >= 128)) & (sat >= min_sat) & (val >= 40) & (~dark_warm_ink)
+    ).astype(np.uint8)
+    if morph_open_thin:
+        # Detach thin 1-3px overlapping pen strokes (e.g. brownish ink on white paper) from dense stamp body
+        pal_mask = cv2.morphologyEx(
+            pal_mask,
+            cv2.MORPH_OPEN,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)),
+        )
 
     k = max(3, min(11, int(round(page_w * 0.008)) | 1))
     clustered = cv2.dilate(pal_mask, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
@@ -340,8 +454,18 @@ def _detect_meterai_in_roi(
             continue
 
         raw_pal_px = int(pxs.size)
-        if raw_pal_px < max(50, int(bw * bh * 0.12)):
-            continue
+        box_area = max(1, bw * bh)
+        is_sparse_framed_candidate = False
+        if raw_pal_px < max(50, int(box_area * 0.12)):
+            # Allow framed white-interior Peruri e-Meterai (thin pink border + large black QR + Garuda/text)
+            if 0.70 <= aspect <= 1.40 and raw_pal_px >= max(50, int(box_area * 0.055)):
+                sub_hsv = roi_hsv[cy : cy + bh, cx : cx + bw]
+                if _count_pink_border_sides(sub_hsv) >= 3:
+                    is_sparse_framed_candidate = True
+                else:
+                    continue
+            else:
+                continue
 
         env, has_hologram = _expand_hologram_envelope(roi_gray, cx, cy, bw, bh)
         ex0, ey0, ex1, ey1 = int(env[0]), int(env[1]), int(env[2]), int(env[3])
@@ -366,15 +490,28 @@ def _detect_meterai_in_roi(
         dark_frac = float(np.mean(env_gray < 145))
 
         e_hue, e_sat, e_val = env_hsv[:, :, 0], env_hsv[:, :, 1], env_hsv[:, :, 2]
-        pink_mask = ((e_hue >= 132) | (e_hue <= 16)) & (e_sat >= 65) & (e_val >= 45)
+        pink_mask = ((e_hue >= 128) | (e_hue <= 16)) & (e_sat >= 60) & (e_val >= 45)
         pink_frac = float(np.mean(pink_mask))
-        pal_frac = float(np.mean(((e_hue <= 30) | (e_hue >= 130)) & (e_sat >= 42) & (e_val >= 40)))
+        pal_frac = float(np.mean(((e_hue <= 30) | (e_hue >= 128)) & (e_sat >= min_sat) & (e_val >= 40) & (~((e_val < 105) & (e_hue >= 6) & (e_hue <= 32) & (e_sat < 145)))))
+        pink_border_sides = _count_pink_border_sides(env_hsv) if 0.70 <= env_aspect <= 1.40 else 0
 
-        # Reject flat colored boxes / solid rectangles lacking internal stamp security detail
-        if edge_ratio < 0.085 or gray_std < 21.0:
+        # Reject flat colored boxes / solid rectangles lacking internal stamp security detail.
+        # For faded Meterai Tempel (min_sat < 42) with strong contrast/hologram, allow down to 0.055
+        # strictly for OCR-corroborated verification (never visual-only auto-pass below 0.085).
+        faded_pass = min_sat < 42
+        min_edge = 0.055 if (faded_pass and has_hologram and gray_std >= 30.0) else 0.085
+        if edge_ratio < min_edge or gray_std < 21.0:
+            continue
+        if is_sparse_framed_candidate and (edge_ratio < 0.115 or gray_std < 32.0 or dark_frac < 0.08):
             continue
 
-        score = edge_ratio * 2.0 + pal_frac + (0.6 if has_hologram else 0.0) + (0.4 if pink_frac >= 0.20 else 0.0)
+        score = (
+            edge_ratio * 2.0
+            + pal_frac
+            + (0.6 if has_hologram else 0.0)
+            + (0.4 if pink_frac >= 0.20 else 0.0)
+            + (0.35 if pink_border_sides >= 3 else 0.0)
+        )
         candidates.append({
             "env": env,
             "has_hologram": has_hologram,
@@ -383,11 +520,39 @@ def _detect_meterai_in_roi(
             "dark_frac": dark_frac,
             "pink_frac": pink_frac,
             "pal_frac": pal_frac,
+            "pink_border_sides": pink_border_sides,
             "env_aspect": env_aspect,
+            "faded_pass": faded_pass,
             "score": score,
         })
 
     candidates.sort(key=lambda c: c["score"], reverse=True)
+    return candidates
+
+
+def _detect_meterai_in_roi(
+    roi_bgr: np.ndarray,
+    roi_hsv: np.ndarray,
+    roi_gray: np.ndarray,
+    page_w: int,
+    page_h: int,
+    roi_origin: tuple[int, int],
+    ocr_items: list[dict[str, Any]],
+    pdf_sig_info: dict[str, Any],
+    qr_hits: list[tuple[str, tuple[int, int, int, int]]],
+    crop_ocr_fn: Callable[[np.ndarray], str] | None = None,
+) -> dict[str, Any]:
+    """Verify Rp10.000 Meterai Tempel or Peruri e-Meterai inside the anchored signature ROI."""
+    rx0, ry0 = roi_origin
+    rh, rw = roi_bgr.shape[:2]
+
+    candidates = _find_meterai_candidates(roi_hsv, roi_gray, page_w, page_h, min_sat=42)
+    if not candidates:
+        # Detach thin overlapping colored/brown pen strokes touching a dense stamp body
+        candidates = _find_meterai_candidates(roi_hsv, roi_gray, page_w, page_h, min_sat=42, morph_open_thin=True)
+    if not candidates:
+        # Strict fallback for faded/pale Meterai Tempel scans (requires hologram OR OCR/QR corroboration!)
+        candidates = _find_meterai_candidates(roi_hsv, roi_gray, page_w, page_h, min_sat=26)
     best = candidates[0] if candidates else None
 
     # Gather OCR text overlapping the ROI / meterai candidate
@@ -423,15 +588,26 @@ def _detect_meterai_in_roi(
                     meterai_qr_bbox = qb
                     break
 
+    is_framed_emeterai_visual = bool(
+        best is not None
+        and not best["faded_pass"]
+        and not best["has_hologram"]
+        and 0.70 <= best["env_aspect"] <= 1.40
+        and best["pink_border_sides"] >= 3
+        and best["edge_ratio"] >= 0.115
+        and best["gray_std"] >= 32.0
+        and best["dark_frac"] >= 0.08
+    )
     is_pink_emeterai_visual = bool(
         best is not None
+        and not best["faded_pass"]
         and not best["has_hologram"]
         and 0.72 <= best["env_aspect"] <= 1.35
         and best["pink_frac"] >= 0.22
         and best["edge_ratio"] >= 0.15
         and best["gray_std"] >= 28.0
         and best["dark_frac"] >= 0.04
-    )
+    ) or is_framed_emeterai_visual
 
     # Fast crop OCR on the small meterai candidate box ONLY when needed to corroborate visual candidate
     crop_ocr_text = ""
@@ -454,7 +630,7 @@ def _detect_meterai_in_roi(
                     crop_ocr_text = crop_ocr_fn(crop) or ""
                 except Exception:
                     crop_ocr_text = ""
-                if _METERAI_CONFIRM_RE.search(crop_ocr_text) or _METERAI_SERIAL_RE.search(crop_ocr_text):
+                if _METERAI_CROP_CONFIRM_RE.search(crop_ocr_text) or _METERAI_SERIAL_RE.search(crop_ocr_text):
                     ocr_confirmed = True
                 if _EMETERAI_HINT_RE.search(crop_ocr_text):
                     emeterai_ocr = True
@@ -481,6 +657,10 @@ def _detect_meterai_in_roi(
         evidence.append(f"visual_stamp(edge={best['edge_ratio']:.2f},pink={best['pink_frac']:.2f})")
         if best["has_hologram"]:
             evidence.append("hologram_strip")
+        if best["faded_pass"]:
+            evidence.append("faded_palette")
+        if is_framed_emeterai_visual:
+            evidence.append(f"pink_frame({best['pink_border_sides']})")
 
     # Classify e-Meterai vs Meterai Tempel with strict precision thresholds
     if best is not None:
@@ -502,7 +682,7 @@ def _detect_meterai_in_roi(
 
         # Path 2: Physical Meterai Tempel Rp10.000
         if (
-            (ocr_confirmed and best["edge_ratio"] >= 0.085 and best["gray_std"] >= 22.0)
+            (ocr_confirmed and best["edge_ratio"] >= (0.055 if best["faded_pass"] else 0.085) and best["gray_std"] >= 22.0)
             or (best["has_hologram"] and best["edge_ratio"] >= 0.14 and best["dark_frac"] >= 0.08)
         ):
             return {
@@ -604,8 +784,11 @@ def _detect_signature_in_roi(
 
         iy_mid = (iy0 + iy1) / 2.0
         is_anchor_band = (top_cut_y >= 0 and iy_mid <= top_cut_y) or (bot_cut_y <= rh and iy_mid >= bot_cut_y)
-        is_template = bool(_TEMPLATE_PRINT_RE.search(it["low"])) or bool(_PAREN_NAME_RE.match(it["text"]))
-        is_name_tok = any(tok in it["low"] for tok in name_toks)
+        is_template = bool(_TEMPLATE_PRINT_RE.search(it["low"])) or bool(_PAREN_NAME_RE.match(it["text"])) or bool(_PAREN_NAME_LOOSE_RE.match(it["text"]))
+        # Only exclude applicant name tokens near anchor lines — NEVER mask an OCR-read cursive
+        # signature sitting inside the open white gap between "Hormat saya" and "(NAMA PELAMAR)".
+        near_bot_row = bot_row is not None and iy1 >= (bot_row["y0"] - ry0 - int(0.025 * page_h))
+        is_name_tok = any(tok in it["low"] for tok in name_toks) and (is_anchor_band or near_bot_row)
         if is_anchor_band or is_template or is_name_tok:
             exclude[iy0:iy1, ix0:ix1] = 1
 
@@ -779,6 +962,7 @@ def _detect_signature_in_roi(
     # Many Indonesian signatures start over the physical meterai so ~40-70% of the signature is occluded by
     # the meterai mask; only the protruding loops or sweeping tail outside the stamp boundary remain visible.
     right_cross = False
+    left_cross = False
     adjoins_meterai = False
     if meterai_bbox is not None:
         mx0, my0, mx1, my1 = meterai_bbox
@@ -786,6 +970,12 @@ def _detect_signature_in_roi(
         right_cross = (
             sx1 > mx1 + max(8, int(round(0.008 * page_w)))
             and sx0 <= mx1 + int(round(0.025 * page_w))
+            and sy1 >= my0 - int(round(0.15 * mh))
+            and sy0 <= my1 + int(round(0.15 * mh))
+        )
+        left_cross = (
+            sx0 < mx0 - max(8, int(round(0.008 * page_w)))
+            and sx1 >= mx0 - int(round(0.025 * page_w))
             and sy1 >= my0 - int(round(0.15 * mh))
             and sy0 <= my1 + int(round(0.15 * mh))
         )
@@ -797,7 +987,7 @@ def _detect_signature_in_roi(
                 or (sy1 >= my0 - int(round(0.020 * page_h)) and sy0 < my0 - max(6, int(round(0.006 * page_h))))
             )
         )
-        adjoins_meterai = right_cross or vert_cross
+        adjoins_meterai = right_cross or left_cross or vert_cross
 
     if adjoins_meterai:
         min_ink_px = max(30, int(page_area * 0.000075))
@@ -814,7 +1004,7 @@ def _detect_signature_in_roi(
             and has_real_stroke
         )
         wide_sweeping_ok = (
-            right_cross
+            (right_cross or left_cross)
             and ink_px >= max(30, int(page_area * 0.000050))
             and w_frac >= 0.045
             and h_frac >= 0.0080
@@ -908,12 +1098,28 @@ def verify_surat_lamaran_auth(
             "auth_ms": round((time.perf_counter() - t0) * 1000, 1),
         }
 
+    def _page_has_strong_top_anchor(page_obj: dict[str, Any]) -> bool:
+        for ln in str(page_obj.get("embedded_text", "") or "").splitlines():
+            if _is_top_anchor_strong(ln.lower()):
+                return True
+        p_entries = page_obj.get("ocr_entries") or ()
+        if p_entries:
+            p_rows = _group_items_into_rows(_entries_to_items(p_entries))
+            if any(_is_top_anchor_strong(r["low"]) for r in p_rows):
+                return True
+        return False
+
     # Pick the signing page (typically the last page containing "Hormat saya" / "Yang membuat pernyataan")
     target_page = pages_info[-1]
     for p in reversed(pages_info):
-        entries_txt = " ".join(str(e[1]) for e in (p.get("ocr_entries") or []) if len(e) >= 2)
-        page_txt = f"{p.get('embedded_text', '')} {entries_txt}".lower()
-        if _TOP_ANCHOR_STRONG_RE.search(page_txt) or _TOP_ANCHOR_FALLBACK_RE.search(page_txt):
+        entries_txt = " ".join(str(e[1]) for e in (p.get("ocr_entries") or []) if len(e) >= 2).lower()
+        emb_txt = str(p.get("embedded_text", "") or "").lower()
+        # Check strong closing anchors per row/line so body text like "diberhentikan dengan hormat"
+        # on the same page never cancels out a real "Hormat saya," closing anchor!
+        if (
+            _page_has_strong_top_anchor(p)
+            or _TOP_ANCHOR_FALLBACK_RE.search(f"{emb_txt} {entries_txt}")
+        ):
             target_page = p
             break
 
@@ -924,10 +1130,29 @@ def verify_surat_lamaran_auth(
     top_row, bot_row, body_row = _find_anchors(rows, h, applicant_name)
 
     # Detect & normalize 180°-rotated scans (Tier-2 cls decodes text upright without rotating bgr!)
+    name_toks_rot = _name_tokens(applicant_name)
+    bot_matches_name = bool(
+        bot_row is not None
+        and name_toks_rot
+        and sum(1 for t in name_toks_rot if t in bot_row["text"].upper()) >= max(1, (len(name_toks_rot) + 1) // 2)
+    )
     is_rotated_180 = False
     if top_row is not None and bot_row is not None and bot_row["y_mid"] < top_row["y_mid"] - 0.02 * h:
         is_rotated_180 = True
-    elif top_row is not None and body_row is not None and body_row["y_mid"] > top_row["y_mid"] + 0.02 * h:
+    elif (
+        top_row is not None
+        and _is_top_anchor_strong(top_row["low"])
+        and body_row is not None
+        and body_row["y_mid"] > top_row["y_mid"] + 0.02 * h
+    ):
+        is_rotated_180 = True
+    elif (
+        top_row is None
+        and bot_matches_name
+        and body_row is not None
+        and body_row["y_mid"] > bot_row["y_mid"] + 0.04 * h
+        and bot_row["y_mid"] < 0.45 * h
+    ):
         is_rotated_180 = True
 
     if is_rotated_180:
@@ -961,9 +1186,20 @@ def verify_surat_lamaran_auth(
         roi_anchored = True
         ry0 = max(0, int(top_row["y1"]) + 1)
         ry1 = min(h, int(bot_row["y0"]) - 1)
-        cx = (top_row["x_mid"] + bot_row["x_mid"]) / 2.0
-        rx0 = max(0, int(cx - 0.34 * w))
-        rx1 = min(w, int(cx + 0.34 * w))
+        top_w = top_row["x1"] - top_row["x0"]
+        if top_w > 0.45 * w:
+            cx = bot_row["x_mid"]
+            rx0 = max(0, int(cx - 0.34 * w))
+            rx1 = min(w, int(cx + 0.34 * w))
+        elif abs(top_row["x_mid"] - bot_row["x_mid"]) > 0.20 * w:
+            # Divergent alignment (e.g. left-aligned "Hormat saya," and right-aligned "(NAMA)")
+            cx = bot_row["x_mid"]
+            rx0 = max(0, int(min(cx - 0.34 * w, top_row["x0"] - 0.04 * w)))
+            rx1 = min(w, int(max(cx + 0.34 * w, bot_row["x1"] + 0.14 * w)))
+        else:
+            cx = (top_row["x_mid"] + bot_row["x_mid"]) / 2.0
+            rx0 = max(0, int(cx - 0.34 * w))
+            rx1 = min(w, int(cx + 0.34 * w))
     elif top_row is not None:
         roi_anchored = True
         ry0 = max(0, int(top_row["y1"]) + 1)
@@ -989,7 +1225,8 @@ def verify_surat_lamaran_auth(
         rx0, rx1 = max(0, int(0.25 * w)), min(w, int(0.98 * w))
 
     roi_bgr = bgr[ry0:ry1, rx0:rx1]
-    roi_hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+    roi_wb_bgr, _ = _normalize_roi_white_balance(roi_bgr)
+    roi_hsv = cv2.cvtColor(roi_wb_bgr, cv2.COLOR_BGR2HSV)
     roi_gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
 
     # Fast-path: check visual meterai + wet signature first (~4-8ms total).
@@ -997,7 +1234,7 @@ def verify_surat_lamaran_auth(
     # (e.g. monochrome/unusual e-Meterai QR or TTE QR without wet ink) -> saves 25-65ms on Meterai Tempel!
     qr_hits: list[tuple[str, tuple[int, int, int, int]]] = []
     meterai = _detect_meterai_in_roi(
-        roi_bgr=roi_bgr,
+        roi_bgr=roi_wb_bgr,
         roi_hsv=roi_hsv,
         roi_gray=roi_gray,
         page_w=w,
@@ -1029,11 +1266,11 @@ def verify_surat_lamaran_auth(
         and qr_lock is not None
         and (meterai.get("confidence") != "high" or signature.get("confidence") != "high")
     ):
-        qr_hits = _detect_qr_in_roi(roi_bgr, qr_detector, qr_lock)
+        qr_hits = _detect_qr_in_roi(roi_bgr, qr_detector, qr_lock, hint_bbox=meterai.get("bbox"))
         if qr_hits:
             if meterai.get("confidence") != "high":
                 meterai = _detect_meterai_in_roi(
-                    roi_bgr=roi_bgr,
+                    roi_bgr=roi_wb_bgr,
                     roi_hsv=roi_hsv,
                     roi_gray=roi_gray,
                     page_w=w,

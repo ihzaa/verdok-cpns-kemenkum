@@ -906,6 +906,224 @@ class TestSuratLamaranAuth(unittest.TestCase):
         self.assertEqual(auth_erased["meterai"]["confidence"], "high")
         self.assertFalse(auth_erased["signature"]["detected"], f"Erased unsigned Kirana MUST reject signature: {auth_erased}")
 
+    # --- REGRESSION TESTS FOR REAL-WORLD METERAI & TTD DETECTION BUGS ---
+
+    def _base_sig_page_entries(self, nama: str = "BUDI SANTOSO") -> list:
+        return [
+            ([[110, 240], [650, 240], [650, 265], [110, 265]], "2. Tidak pernah diberhentikan dengan hormat", 0.99),
+            ([[110, 500], [650, 500], [650, 525], [110, 525]], "6. Warga Negara Indonesia yang bertakwa", 0.99),
+            ([[760, 760], [910, 760], [910, 785], [760, 785]], "Hormat saya,", 0.99),
+            ([[680, 1060], [980, 1060], [980, 1085], [680, 1085]], f"({nama})", 0.99),
+        ]
+
+    def test_warm_indoor_phone_photo_meterai_and_black_ink_pass(self):
+        # Warm yellow-tinted paper (BGR 195,226,242) + warm-lit black pen must NOT break meterai OR trigger TMS 2i.
+        p = np.full((1754, 1240, 3), (195, 226, 242), dtype=np.uint8)
+        _draw_meterai_tempel(p, 650, 845)
+        _draw_signature(p, 820, 857, color=(38, 48, 56), thickness=3)
+        entries = self._base_sig_page_entries()
+        auth = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth["meterai"]["confidence"], "high", auth)
+        self.assertEqual(auth["meterai"]["kind"], "meterai_tempel")
+        self.assertEqual(auth["signature"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["ink_color"], "black", auth)
+
+    def test_warm_photo_with_blue_pen_still_flagged_non_black(self):
+        # Adversarial: WB normalization must NOT hide a real blue ballpoint pen signature!
+        p = np.full((1754, 1240, 3), (195, 226, 242), dtype=np.uint8)
+        _draw_meterai_tempel(p, 650, 845)
+        _draw_signature(p, 820, 857, color=(215, 75, 20), thickness=3)
+        entries = self._base_sig_page_entries()
+        auth = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth["meterai"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["ink_color"], "non_black", auth)
+
+    def test_flattened_framed_emeterai_without_pdf_metadata_passes_and_unsigned_rejects(self):
+        def _draw_framed(img: np.ndarray) -> None:
+            x, y, sz = 650, 845, 165
+            pink = (165, 48, 225)
+            cv2.rectangle(img, (x, y), (x + sz, y + sz), (255, 255, 255), -1)
+            cv2.rectangle(img, (x, y), (x + sz, y + sz), pink, 4)
+            qx, qy, qc = x + 10, y + 18, 4
+            for r in range(18):
+                for c in range(18):
+                    if (r + c) % 2 == 0 or (r * 3 + c * 5) % 4 == 0:
+                        cv2.rectangle(img, (qx + c * qc, qy + r * qc), (qx + (c + 1) * qc - 1, qy + (r + 1) * qc - 1), (15, 15, 15), -1)
+            cv2.circle(img, (x + sz - 38, y + 45), 14, pink, -1)
+            cv2.putText(img, "10000", (x + sz - 72, y + 88), cv2.FONT_HERSHEY_SIMPLEX, 0.48, pink, 2)
+            cv2.putText(img, "METERAI", (x + sz - 76, y + 116), cv2.FONT_HERSHEY_SIMPLEX, 0.38, pink, 1)
+            cv2.putText(img, "ELEKTRONIK", (x + sz - 82, y + 134), cv2.FONT_HERSHEY_SIMPLEX, 0.32, (30, 30, 30), 1)
+
+        entries = self._base_sig_page_entries()
+
+        # Signed -> both e-Meterai & black signature pass high-confidence (no PDF metadata needed!)
+        p_ok = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        _draw_framed(p_ok)
+        _draw_signature(p_ok, 825, 857, color=(20, 20, 20), thickness=3)
+        auth_ok = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_ok, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth_ok["meterai"]["confidence"], "high", auth_ok)
+        self.assertEqual(auth_ok["meterai"]["kind"], "e_meterai", auth_ok)
+        self.assertEqual(auth_ok["signature"]["confidence"], "high", auth_ok)
+        self.assertEqual(auth_ok["signature"]["ink_color"], "black", auth_ok)
+
+        # Unsigned -> e-Meterai detected, QR checkerboard MUST NOT count as signature!
+        p_no = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        _draw_framed(p_no)
+        auth_no = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_no, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth_no["meterai"]["confidence"], "high", auth_no)
+        self.assertFalse(auth_no["signature"]["detected"], auth_no)
+
+    def test_signature_crossing_left_edge_of_meterai_passes(self):
+        p = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        _draw_meterai_tempel(p, 790, 845)
+        pts = np.array([[760, 910], [775, 880], [790, 920], [805, 875], [820, 915]], dtype=np.int32)
+        cv2.polylines(p, [pts], False, (20, 20, 20), 2, cv2.LINE_AA)
+        entries = self._base_sig_page_entries()
+        auth = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth["meterai"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["ink_color"], "black", auth)
+
+    def test_cursive_signature_read_as_applicant_name_not_masked(self):
+        p = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        _draw_meterai_tempel(p, 650, 845)
+        _draw_signature(p, 820, 857, color=(20, 20, 20), thickness=3)
+        entries = self._base_sig_page_entries("BUDI SANTOSO")
+        # RapidOCR transcribes the handwritten signature in the open gap as "Budi"
+        entries.append(([[815, 860], [985, 860], [985, 955], [815, 955]], "Budi", 0.72))
+        auth = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth["meterai"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["ink_color"], "black", auth)
+
+    def test_body_dengan_hormat_does_not_trigger_false_rotation_180(self):
+        p = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        _draw_meterai_tempel(p, 650, 845)
+        _draw_signature(p, 820, 857, color=(20, 20, 20), thickness=3)
+        # Simulate OCR dropping "Hormat saya," and "(BUDI SANTOSO)" while point #2 still contains "dengan hormat"
+        entries = [
+            ([[110, 240], [650, 240], [650, 265], [110, 265]], "2. Tidak pernah diberhentikan dengan hormat", 0.99),
+            ([[110, 500], [650, 500], [650, 525], [110, 525]], "6. Warga Negara Indonesia yang bertakwa", 0.99),
+        ]
+        auth = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertFalse(auth["is_rotated_180"], auth)
+        self.assertEqual(auth["meterai"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["confidence"], "high", auth)
+
+    def test_left_aligned_hormat_saya_with_right_aligned_meterai_passes(self):
+        p = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        _draw_meterai_tempel(p, 750, 845)
+        _draw_signature(p, 920, 857, color=(20, 20, 20), thickness=3)
+        entries = [
+            ([[110, 760], [280, 760], [280, 785], [110, 785]], "Hormat saya,", 0.99),
+            ([[680, 1060], [980, 1060], [980, 1085], [680, 1085]], "(BUDI SANTOSO)", 0.99),
+        ]
+        auth = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth["meterai"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["confidence"], "high", auth)
+
+    def test_faded_meterai_tempel_passes_via_crop_ocr_and_bw_stays_rejected(self):
+        entries = self._base_sig_page_entries()
+
+        # Pale/faded real Meterai Tempel (saturation ~30) with readable text + hologram
+        p_fade = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        x, y, w, h = 650, 845, 185, 148
+        cv2.rectangle(p_fade, (x, y), (x + w, y + h), (218, 210, 238), -1)
+        cv2.rectangle(p_fade, (x, y), (x + w, y + h), (195, 182, 222), 3)
+        cv2.rectangle(p_fade, (x + 2, y + 2), (x + int(w * 0.21), y + h - 2), (60, 60, 60), -1)
+        for dy in range(10, h - 10, 10):
+            cv2.line(p_fade, (x + 40, y + dy), (x + w - 6, y + dy), (195, 185, 220), 1)
+        cv2.putText(p_fade, "10000", (x + 46, y + 42), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (70, 70, 70), 2)
+        cv2.putText(p_fade, "METERAI", (x + 46, y + 86), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (70, 70, 70), 2)
+        cv2.putText(p_fade, "TEMPEL", (x + 50, y + 112), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (70, 70, 70), 2)
+        _draw_signature(p_fade, 820, 857, color=(25, 25, 25), thickness=3)
+        auth_fade = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_fade, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth_fade["meterai"]["confidence"], "high", auth_fade)
+        self.assertEqual(auth_fade["signature"]["confidence"], "high", auth_fade)
+
+        # Warm-tinted B&W photocopy (grayscale meterai photographed under warm light) MUST stay rejected!
+        p_bw = np.full((1754, 1240, 3), 240, dtype=np.uint8)
+        _draw_meterai_tempel(p_bw, 650, 845, grayscale=True)
+        _draw_signature(p_bw, 820, 857, color=(25, 25, 25), thickness=3)
+        # Apply uniform warm tungsten tint across the entire grayscale photocopy
+        p_bw = np.clip(p_bw.astype(np.float32) * np.array([0.80, 0.93, 1.0]), 0, 255).astype(np.uint8)
+        auth_bw = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_bw, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertFalse(auth_bw["meterai"]["detected"], auth_bw)
+
+    def test_silver_reflective_hologram_meterai_passes_via_crop_ocr(self):
+        p = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        x, y, w, h = 650, 845, 185, 148
+        cv2.rectangle(p, (x, y), (x + w, y + h), (190, 175, 225), -1)
+        cv2.rectangle(p, (x, y), (x + w, y + h), (130, 85, 215), 3)
+        cv2.rectangle(p, (x + 2, y + 2), (x + int(w * 0.21), y + h - 2), (175, 175, 175), -1)
+        for dy in range(10, h - 10, 10):
+            cv2.line(p, (x + 40, y + dy), (x + w - 6, y + dy), (130, 85, 215), 1)
+        cv2.putText(p, "10000", (x + 46, y + 42), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (30, 30, 30), 2)
+        cv2.putText(p, "METERAI", (x + 46, y + 86), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (35, 35, 35), 2)
+        cv2.putText(p, "TEMPEL", (x + 50, y + 112), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (35, 35, 35), 2)
+        _draw_signature(p, 820, 857, color=(20, 20, 20), thickness=3)
+        entries = self._base_sig_page_entries()
+        auth = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            " ".join(e[1] for e in entries), {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth["meterai"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["confidence"], "high", auth)
+
+    def test_page_selection_keeps_page2_when_it_has_both_dengan_hormat_and_hormat_saya(self):
+        # Regression: per-row anchor check ensures body phrase "diberhentikan dengan hormat" on page 2
+        # NEVER cancels out page 2's real "Hormat saya," closing anchor in favor of page 1.
+        p1 = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        p2 = np.full((1754, 1240, 3), 250, dtype=np.uint8)
+        _draw_meterai_tempel(p2, 650, 845)
+        _draw_signature(p2, 820, 857, color=(20, 20, 20), thickness=3)
+        p2_entries = [
+            ([[110, 240], [650, 240], [650, 265], [110, 265]], "2. Tidak pernah diberhentikan dengan hormat", 0.99),
+            ([[760, 760], [830, 760], [830, 785], [760, 785]], "Hormat", 0.99),
+            ([[840, 760], [910, 760], [910, 785], [840, 785]], "saya,", 0.99),
+            ([[680, 1060], [980, 1060], [980, 1085], [680, 1085]], "(BUDI SANTOSO)", 0.99),
+        ]
+        auth = verify_surat_lamaran_auth(
+            [
+                {"index": 0, "bgr": p1, "embedded_text": "Hormat saya, di Jakarta", "needs_ocr": False, "ocr_entries": [], "quality": None},
+                {"index": 1, "bgr": p2, "embedded_text": "2. Tidak pernah diberhentikan dengan hormat.\nHormat saya,\n(BUDI SANTOSO)", "needs_ocr": False, "ocr_entries": p2_entries, "quality": None},
+            ],
+            "Hormat saya", {}, applicant_name="BUDI SANTOSO",
+        )
+        self.assertEqual(auth["signing_page_index"], 1, auth)
+        self.assertEqual(auth["meterai"]["confidence"], "high", auth)
+        self.assertEqual(auth["signature"]["confidence"], "high", auth)
+
 
 if __name__ == "__main__":
     unittest.main()

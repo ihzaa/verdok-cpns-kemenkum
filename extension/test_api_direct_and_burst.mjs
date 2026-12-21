@@ -133,12 +133,11 @@ test("manifest.json registers api_hook.js in MAIN world at document_start and si
   assert.equal(mainScript.run_at, "document_start");
 
   assert.match(sidepanelHtml, /id="chkAutoApiDirect"/);
-  assert.match(sidepanelHtml, /id="chkAutoRapidBurst"/);
-  assert.match(sidepanelHtml, /id="inAutoPickOrder"/);
   assert.match(sidepanelHtml, /id="inAutoGenderFilter"/);
   assert.match(sidepanelHtml, /value="auto"[^>]*selected/);
   assert.doesNotMatch(sidepanelHtml, /id="chkAutoApiDirect"[^>]*\bchecked\b/);
-  assert.doesNotMatch(sidepanelHtml, /id="chkAutoRapidBurst"[^>]*\bchecked\b/);
+  assert.doesNotMatch(sidepanelHtml, /id="chkAutoRapidBurst"/);
+  assert.doesNotMatch(sidepanelHtml, /id="inAutoPickOrder"/);
 });
 
 test("api_hook.js blocks auto-lock when filter request is NOT Formasi UMUM (byJenisFormasiId !== '1')", async () => {

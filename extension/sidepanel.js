@@ -8547,7 +8547,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoNotifSound",
       "autoSltaMultiTab",
       "autoSltaStandbyCount",
-      "autoRapidBurst",
       "autoApiDirect",
       "autoPickOrder",
       "autoGenderFilter",
@@ -8618,7 +8617,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         typeof res?.autoNotifSound === "boolean" ? res.autoNotifSound : true;
       autoSltaMultiTabEnabled = Boolean(res?.autoSltaMultiTab);
       autoSltaStandbyTarget = clampStandbyTabCount(res?.autoSltaStandbyCount);
-      autoRapidBurstEnabled = Boolean(res?.autoRapidBurst);
+      autoRapidBurstEnabled = false;
       autoApiDirectEnabled = Boolean(res?.autoApiDirect);
       autoPickOrderExplicit = typeof res?.autoPickOrder === "string" && Boolean(res.autoPickOrder.trim());
       autoPickOrder = autoPickOrderExplicit
@@ -8642,9 +8641,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
       if ($("chkAutoSltaMultiTab")) $("chkAutoSltaMultiTab").checked = autoSltaMultiTabEnabled;
       if ($("inAutoSltaStandbyCount")) $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
-      if ($("chkAutoRapidBurst")) $("chkAutoRapidBurst").checked = autoRapidBurstEnabled;
       if ($("chkAutoApiDirect")) $("chkAutoApiDirect").checked = autoApiDirectEnabled;
-      if ($("inAutoPickOrder")) $("inAutoPickOrder").value = autoPickOrder;
       if ($("inAutoGenderFilter")) $("inAutoGenderFilter").value = autoGenderFilter;
       if (typeof res?.autoStartUrl === "string") {
         autoStartUrl = res.autoStartUrl;
@@ -8757,18 +8754,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       updateAutoSltaUi();
     });
   }
-  if ($("chkAutoRapidBurst")) {
-    $("chkAutoRapidBurst").addEventListener("change", () => {
-      autoRapidBurstEnabled = Boolean($("chkAutoRapidBurst").checked);
-      chrome.storage?.local?.set?.({ autoRapidBurst: autoRapidBurstEnabled });
-    });
-  }
   if ($("chkAutoApiDirect")) {
     $("chkAutoApiDirect").addEventListener("change", () => {
       autoApiDirectEnabled = Boolean($("chkAutoApiDirect").checked);
       if (autoApiDirectEnabled && !autoPickOrderExplicit && autoPickOrder === "top") {
         autoPickOrder = "random";
-        if ($("inAutoPickOrder")) $("inAutoPickOrder").value = autoPickOrder;
       }
       chrome.storage?.local?.set?.({ autoApiDirect: autoApiDirectEnabled });
       if (
@@ -8780,14 +8770,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       ) {
         void triggerStandbySlotFill();
       }
-    });
-  }
-  if ($("inAutoPickOrder")) {
-    $("inAutoPickOrder").addEventListener("change", () => {
-      autoPickOrderExplicit = true;
-      autoPickOrder = normalizeAutoPickOrder($("inAutoPickOrder").value);
-      $("inAutoPickOrder").value = autoPickOrder;
-      chrome.storage?.local?.set?.({ autoPickOrder });
     });
   }
   if ($("inAutoGenderFilter")) {

@@ -9495,6 +9495,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   // Auto-Relogin SSO MyASN Panel (Opt-in)
   initSsoReloginPanel();
 
+  // Self-update button (topbar)
+  initUpdatePanel();
+
   // TMS templates
   initTmsChips();
   $("tmsSearch").addEventListener("input", renderTmsTemplates);
@@ -9504,6 +9507,207 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   checkOcrHealth();
   refreshExcelStatus();
   setInterval(checkOcrHealth, 10000);
+}
+
+function initUpdatePanel() {
+  const btnCheck = $("btnCheckUpdate");
+  const banner = $("updateBanner");
+  const titleEl = $("updateBannerTitle");
+  const bodyEl = $("updateBannerBody");
+  const commitsEl = $("updateBannerCommits");
+  const actionsEl = $("updateBannerActions");
+  const btnApply = $("btnApplyUpdate");
+  const btnReload = $("btnReloadExtension");
+  const btnClose = $("btnCloseUpdateBanner");
+
+  if (!btnCheck || !banner || !titleEl || !bodyEl) return;
+
+  let busy = false;
+
+  const setBanner = ({ tone = "info", title = "", body = "", commits = [], showApply = false, showReload = false } = {}) => {
+    banner.classList.remove("hidden", "is-available", "is-ok", "is-error");
+    if (tone === "available") banner.classList.add("is-available");
+    else if (tone === "ok") banner.classList.add("is-ok");
+    else if (tone === "error") banner.classList.add("is-error");
+
+    titleEl.textContent = title;
+    bodyEl.textContent = body;
+
+    if (commitsEl) {
+      commitsEl.innerHTML = "";
+      if (Array.isArray(commits) && commits.length > 0) {
+        commits.slice(0, 8).forEach((line) => {
+          const li = document.createElement("li");
+          li.textContent = String(line || "");
+          commitsEl.appendChild(li);
+        });
+        commitsEl.classList.remove("hidden");
+      } else {
+        commitsEl.classList.add("hidden");
+      }
+    }
+
+    if (btnApply) btnApply.classList.toggle("hidden", !showApply);
+    if (btnReload) btnReload.classList.toggle("hidden", !showReload);
+    if (actionsEl) actionsEl.classList.toggle("hidden", !showApply && !showReload);
+  };
+
+  const setBusy = (nextBusy, btnLabel = "↻ Update") => {
+    busy = nextBusy;
+    btnCheck.disabled = nextBusy;
+    btnCheck.textContent = btnLabel;
+    if (btnApply) btnApply.disabled = nextBusy;
+  };
+
+  const handleCheckUpdate = async () => {
+    if (busy) return;
+    setBusy(true, "⏳ Cek...");
+    setBanner({
+      tone: "info",
+      title: "Memeriksa update...",
+      body: "Menghubungi GitHub lewat Local OCR Server...",
+    });
+
+    try {
+      const online = await checkOcrHealth(true);
+      if (!online) {
+        setBanner({
+          tone: "error",
+          title: "Local OCR Server Offline",
+          body: "Jalankan start.bat / ./start.sh agar tombol Update bisa bekerja, atau double-click update.bat / jalankan ./update.sh langsung.",
+        });
+        return;
+      }
+
+      const resp = await fetch(`${OCR_SERVER}/update/status`, {
+        signal: AbortSignal.timeout(20000),
+      });
+      if (resp.status === 404) {
+        setBanner({
+          tone: "error",
+          title: "Server perlu di-restart",
+          body: "OCR server yang sedang jalan belum memiliki endpoint /update. Restart start.bat / ./start.sh atau jalankan update.bat / ./update.sh.",
+        });
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        setBanner({
+          tone: "error",
+          title: "Gagal memeriksa update",
+          body: data.error || data.detail || `HTTP ${resp.status}`,
+        });
+        return;
+      }
+
+      const modeLabel = String(data.mode || "").toUpperCase();
+      const branch = data.branch || "main";
+      if (data.update_available) {
+        const hasDirty = Array.isArray(data.dirty_files) && data.dirty_files.length > 0;
+        const extra = hasDirty
+          ? ` ⚠️ Ada perubahan lokal di: ${data.dirty_files.slice(0, 3).join(", ")}.`
+          : "";
+        setBanner({
+          tone: "available",
+          title: `Update tersedia (${modeLabel} • ${branch})`,
+          body: `${data.message || "Versi baru tersedia di GitHub."}${extra}`,
+          commits: data.commits || [],
+          showApply: true,
+        });
+      } else {
+        setBanner({
+          tone: "ok",
+          title: `Sudah terbaru (${modeLabel} • ${branch})`,
+          body: data.message || "Tidak ada pembaruan baru.",
+        });
+      }
+    } catch (err) {
+      setBanner({
+        tone: "error",
+        title: "Gagal memeriksa update",
+        body: err?.message || "Tidak dapat menghubungi server lokal / GitHub.",
+      });
+    } finally {
+      setBusy(false, "↻ Update");
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    if (busy) return;
+    setBusy(true, "⏳ Update...");
+    if (btnApply) btnApply.textContent = "⏳ Menarik update...";
+    setBanner({
+      tone: "info",
+      title: "Menerapkan update...",
+      body: "Sedang mengunduh file terbaru dari GitHub. Jangan tutup jendela ini.",
+      showApply: true,
+    });
+
+    try {
+      const resp = await fetch(`${OCR_SERVER}/update/apply`, {
+        method: "POST",
+        signal: AbortSignal.timeout(360000),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        setBanner({
+          tone: "error",
+          title: "Update gagal",
+          body: data.error || data.detail || `HTTP ${resp.status}`,
+        });
+        return;
+      }
+
+      const notes = [data.message || "Update selesai."];
+      if (Array.isArray(data.preserved_files) && data.preserved_files.length > 0) {
+        notes.push(`Pengaturan dipertahankan: ${data.preserved_files.join(", ")}.`);
+      }
+      if (data.deps_synced) {
+        notes.push("Dependency Python disinkronkan (uv sync).");
+      } else if (data.deps_error) {
+        notes.push(`Peringatan dependency: ${data.deps_error}`);
+      }
+      if (data.server_changed) {
+        notes.push("Restart OCR server (start.bat / ./start.sh) agar kode server terbaru aktif.");
+      }
+      if (data.extension_changed) {
+        notes.push("Klik 'Reload Extension' di bawah agar kode extension terbaru aktif.");
+      }
+
+      setBanner({
+        tone: "ok",
+        title: data.updated ? "Update berhasil! 🎉" : "Sudah versi terbaru",
+        body: notes.join(" "),
+        commits: data.commits || [],
+        showReload: Boolean(data.updated && data.extension_changed),
+      });
+      showToast(data.updated ? "Update selesai!" : "Sudah versi terbaru!");
+    } catch (err) {
+      setBanner({
+        tone: "error",
+        title: "Update gagal",
+        body: err?.message || "Koneksi terputus saat menarik update.",
+      });
+    } finally {
+      if (btnApply) btnApply.textContent = "⬇ Update Sekarang";
+      setBusy(false, "↻ Update");
+    }
+  };
+
+  btnCheck.addEventListener("click", () => void handleCheckUpdate());
+  if (btnApply) btnApply.addEventListener("click", () => void handleApplyUpdate());
+  if (btnReload) {
+    btnReload.addEventListener("click", () => {
+      try {
+        chrome.runtime?.reload?.();
+      } catch {
+        showToast("Buka chrome://extensions lalu klik Reload.");
+      }
+    });
+  }
+  if (btnClose) {
+    btnClose.addEventListener("click", () => banner.classList.add("hidden"));
+  }
 }
 
 function initSsoReloginPanel() {

@@ -14,13 +14,14 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import audit_log
 import auto_config
+import updater
 from akred_lookup import lookup_banpt_lam
 from ptn_registry import classify_pt_status
 from inspector import (
@@ -99,6 +100,27 @@ def set_auto_start_url(req: AutoStartUrlRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, **cfg}
+
+
+# ---------- SELF-UPDATE (GIT PULL / GITHUB ZIP FALLBACK) ----------
+
+
+@app.get("/update/status")
+async def update_status():
+    """Check whether a newer version is available on GitHub (read-only)."""
+    return await asyncio.to_thread(updater.check_update)
+
+
+@app.post("/update/apply")
+async def update_apply(request: Request):
+    """Pull/download latest update safely while preserving local user config & .venv."""
+    origin = (request.headers.get("origin") or "").strip()
+    if origin and not origin.startswith("chrome-extension://"):
+        raise HTTPException(
+            status_code=403,
+            detail="Endpoint /update/apply hanya diizinkan dari Chrome Extension atau launcher lokal.",
+        )
+    return await asyncio.to_thread(updater.apply_update)
 
 
 # ---------- EXCEL PELAMAR INDEX (ON-DEMAND ONLY) ----------

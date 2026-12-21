@@ -1,0 +1,212 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rulesEngineCode = fs.readFileSync(path.join(__dirname, "rules_engine.js"), "utf8");
+const sidepanelCode = fs.readFileSync(path.join(__dirname, "sidepanel.js"), "utf8");
+const sidepanelHtml = fs.readFileSync(path.join(__dirname, "sidepanel.html"), "utf8");
+const RULES = JSON.parse(fs.readFileSync(path.join(__dirname, "rules_2026.json"), "utf8"));
+
+class StubEl {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.children = [];
+    this.textContent = attrs.textContent || "";
+    this.innerText = attrs.innerText || "";
+    this._innerHTML = "";
+    this.style = {};
+    this.value = attrs.value || "";
+    this.checked = Boolean(attrs.checked);
+    this.disabled = false;
+    this.options = [];
+    this.listeners = {};
+    this.classList = {
+      _set: new Set((attrs.className || "").split(/\s+/).filter(Boolean)),
+      contains(c) { return this._set.has(c); },
+      add(...cs) { for (const c of cs) this._set.add(c); },
+      remove(...cs) { for (const c of cs) this._set.delete(c); },
+      toggle(c, force) {
+        const next = typeof force === "boolean" ? force : !this._set.has(c);
+        if (next) this._set.add(c);
+        else this._set.delete(c);
+        return next;
+      },
+    };
+  }
+  get innerHTML() { return this._innerHTML; }
+  set innerHTML(v) { this._innerHTML = String(v ?? ""); }
+  appendChild(ch) {
+    this.children.push(ch);
+    if (ch.tagName === "OPTION") this.options.push(ch);
+    return ch;
+  }
+  addEventListener(evt, fn) {
+    this.listeners[evt] = this.listeners[evt] || [];
+    this.listeners[evt].push(fn);
+  }
+  async trigger(evt, payload = {}) {
+    for (const fn of this.listeners[evt] || []) {
+      await fn({ target: this, preventDefault() {}, ...payload });
+    }
+  }
+}
+
+function buildHarness(fetchHandler) {
+  const elements = new Map();
+  const getEl = (id) => {
+    if (!elements.has(id)) {
+      const el = new StubEl("div", { id });
+      if (id === "updateBanner" || id === "btnApplyUpdate" || id === "btnReloadExtension" || id === "updateBannerCommits" || id === "updateBannerActions") {
+        el.classList.add("hidden");
+      }
+      elements.set(id, el);
+    }
+    return elements.get(id);
+  };
+  let reloaded = false;
+
+  const sandbox = {
+    URL,
+    Date,
+    FormData: class {},
+    File: class {},
+    Uint8Array,
+    ArrayBuffer,
+    window: { RULES_2026: RULES },
+    navigator: { clipboard: { writeText: async () => {} } },
+    document: {
+      getElementById: (id) => getEl(id),
+      createElement: (tag) => new StubEl(tag),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+    AbortSignal: { timeout: () => undefined },
+    chrome: {
+      runtime: {
+        getURL: (p) => p,
+        reload: () => { reloaded = true; },
+        sendMessage: async () => ({ ok: true }),
+        onMessage: { addListener: () => {} },
+      },
+      tabs: { query: async () => [], sendMessage: async () => ({}), update: async () => ({}) },
+      storage: {
+        local: {
+          get: async () => ({}),
+          set: async () => {},
+        },
+      },
+    },
+    fetch: fetchHandler,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(rulesEngineCode, sandbox);
+  vm.runInContext(sidepanelCode, sandbox);
+
+  return { getEl, wasReloaded: () => reloaded };
+}
+
+test("sidepanel.html contains update button and banner controls", () => {
+  assert.match(sidepanelHtml, /id="btnCheckUpdate"/);
+  assert.match(sidepanelHtml, /id="updateBanner"/);
+  assert.match(sidepanelHtml, /id="btnApplyUpdate"/);
+  assert.match(sidepanelHtml, /id="btnReloadExtension"/);
+  assert.match(sidepanelHtml, /id="btnCloseUpdateBanner"/);
+});
+
+test("update button shows available update, applies it, and enables reload", async () => {
+  const calls = [];
+  const h = buildHarness(async (url, opts) => {
+    calls.push({ url, method: opts?.method || "GET" });
+    if (url === "rules_2026.json") {
+      return { ok: true, status: 200, json: async () => RULES };
+    }
+    if (url.endsWith("/health")) {
+      return { ok: true, status: 200, json: async () => ({ status: "ok", warmed: true }) };
+    }
+    if (url.endsWith("/update/status")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          mode: "git",
+          branch: "main",
+          update_available: true,
+          message: "Tersedia 2 commit baru di branch 'main'.",
+          commits: ["aaa1111 feat: baru", "bbb2222 fix: bug"],
+        }),
+      };
+    }
+    if (url.endsWith("/update/apply")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          mode: "git",
+          updated: true,
+          extension_changed: true,
+          server_changed: true,
+          deps_synced: true,
+          preserved_files: ["data/auto_start_url.json"],
+          commits: ["aaa1111 feat: baru"],
+          message: "Update berhasil (0000000 → aaa1111, 2 file diperbarui).",
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  });
+
+  // Wait for async init()
+  await new Promise((r) => setTimeout(r, 20));
+
+  const flush = () => new Promise((r) => setTimeout(r, 15));
+
+  await h.getEl("btnCheckUpdate").trigger("click");
+  await flush();
+  assert.equal(h.getEl("updateBanner").classList.contains("hidden"), false);
+  assert.equal(h.getEl("updateBanner").classList.contains("is-available"), true);
+  assert.equal(h.getEl("btnApplyUpdate").classList.contains("hidden"), false);
+  assert.equal(h.getEl("updateBannerCommits").children.length, 2);
+
+  await h.getEl("btnApplyUpdate").trigger("click");
+  await flush();
+  assert.equal(h.getEl("updateBanner").classList.contains("is-ok"), true);
+  assert.equal(h.getEl("btnReloadExtension").classList.contains("hidden"), false);
+  assert.match(h.getEl("updateBannerBody").textContent, /data\/auto_start_url\.json/);
+  assert.match(h.getEl("updateBannerBody").textContent, /uv sync/);
+
+  await h.getEl("btnReloadExtension").trigger("click");
+  assert.equal(h.wasReloaded(), true);
+
+  await h.getEl("btnCloseUpdateBanner").trigger("click");
+  assert.equal(h.getEl("updateBanner").classList.contains("hidden"), true);
+  assert.ok(calls.some((c) => c.url.endsWith("/update/apply") && c.method === "POST"));
+});
+
+test("update button shows helpful message when OCR server is offline", async () => {
+  const h = buildHarness(async (url) => {
+    if (url === "rules_2026.json") {
+      return { ok: true, status: 200, json: async () => RULES };
+    }
+    throw new Error("ECONNREFUSED");
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  await h.getEl("btnCheckUpdate").trigger("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.getEl("updateBanner").classList.contains("is-error"), true);
+  assert.match(h.getEl("updateBannerTitle").textContent, /Offline/i);
+  assert.match(h.getEl("updateBannerBody").textContent, /update\.bat/);
+});

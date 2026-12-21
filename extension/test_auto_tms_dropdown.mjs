@@ -293,7 +293,7 @@ test("evaluateTranskripAutoTmsReason does NOT select on non-3i WARN-only, legali
 
 // --- 2. Rules Engine: Surat Lamaran Auto-TMS Reason ---
 
-test("evaluateSuratLamaranAutoTmsReason maps clear TMS findings (e.g. 2d, 2e, 2k, 2b) and ignores WARN/corrupt", () => {
+test("evaluateSuratLamaranAutoTmsReason maps TMS findings (2d, 2e, 2k, 2b) and promoted WARNs (2e, 2h, 2i, 2j), while ignoring non-promoted WARN/corrupt", () => {
   const bw = engine.evaluateSuratLamaranAutoTmsReason({
     lamaranData: {
       ok: true,
@@ -315,18 +315,98 @@ test("evaluateSuratLamaranAutoTmsReason maps clear TMS findings (e.g. 2d, 2e, 2k
   assert.equal(poin.select, true);
   assert.equal(poin.optionText, "Poin pada surat pernyataan ada yang dihapus / ditambah");
 
-  const warnOnly = engine.evaluateSuratLamaranAutoTmsReason({
+  // Missing TTD (WARN 2h) -> tidak sesuai format
+  const missingTtd = engine.evaluateSuratLamaranAutoTmsReason({
+    lamaranData: {
+      ok: true,
+      corrupt: false,
+      findings: [{ severity: "WARN", title: "Tanda Tangan Pelamar Tidak Terdeteksi / Kurang Jelas", tms_id: "2h" }],
+    },
+  });
+  assert.equal(missingTtd.select, true);
+  assert.equal(missingTtd.tmsId, "2h");
+  assert.equal(missingTtd.optionText, "Surat pernyataan tidak sesuai format yang disyaratkan");
+
+  // Missing meterai (WARN 2j) -> tidak sesuai format
+  const missingMeterai = engine.evaluateSuratLamaranAutoTmsReason({
+    lamaranData: {
+      ok: true,
+      corrupt: false,
+      findings: [{ severity: "WARN", title: "Meterai / e-Meterai Belum Terkonfirmasi Akurat", tms_id: "2j" }],
+    },
+  });
+  assert.equal(missingMeterai.select, true);
+  assert.equal(missingMeterai.tmsId, "2j");
+  assert.equal(missingMeterai.optionText, "Surat pernyataan tidak sesuai format yang disyaratkan");
+
+  // Non-black ink TTD (WARN 2i) -> tidak sesuai format
+  const nonBlackInk = engine.evaluateSuratLamaranAutoTmsReason({
+    lamaranData: {
+      ok: true,
+      corrupt: false,
+      findings: [{ severity: "WARN", title: "Indikasi Tanda Tangan Bukan Tinta Hitam", tms_id: "2i" }],
+    },
+  });
+  assert.equal(nonBlackInk.select, true);
+  assert.equal(nonBlackInk.tmsId, "2i");
+  assert.equal(nonBlackInk.optionText, "Surat pernyataan tidak sesuai format yang disyaratkan");
+
+  // Truncated / missing points (WARN 2e) -> Poin dihapus/ditambah, prioritized over 2h/2i/2j WARN
+  const truncatedAndNoAuth = engine.evaluateSuratLamaranAutoTmsReason({
     lamaranData: {
       ok: true,
       corrupt: false,
       findings: [
         { severity: "WARN", title: "Meterai / e-Meterai Belum Terkonfirmasi Akurat", tms_id: "2j" },
         { severity: "WARN", title: "Indikasi Tanda Tangan Bukan Tinta Hitam", tms_id: "2i" },
+        { severity: "WARN", title: "Tanda Tangan Pelamar Tidak Terdeteksi / Kurang Jelas", tms_id: "2h" },
         { severity: "WARN", title: "Hanya 4/11 Butir Pernyataan Terbaca", tms_id: "2e" },
       ],
     },
   });
-  assert.equal(warnOnly.select, false);
+  assert.equal(truncatedAndNoAuth.select, true);
+  assert.equal(truncatedAndNoAuth.tmsId, "2e");
+  assert.equal(truncatedAndNoAuth.optionText, "Poin pada surat pernyataan ada yang dihapus / ditambah");
+
+  const onePage = engine.evaluateSuratLamaranAutoTmsReason({
+    lamaranData: {
+      ok: true,
+      corrupt: false,
+      findings: [{ severity: "WARN", title: "Jumlah Halaman Hanya 1", tms_id: "2e" }],
+    },
+  });
+  assert.equal(onePage.select, true);
+  assert.equal(onePage.tmsId, "2e");
+  assert.equal(onePage.optionText, "Poin pada surat pernyataan ada yang dihapus / ditambah");
+
+  // Real TMS always outranks promoted WARNs
+  const realTmsWins = engine.evaluateSuratLamaranAutoTmsReason({
+    lamaranData: {
+      ok: true,
+      corrupt: false,
+      findings: [
+        { severity: "WARN", title: "Hanya 4/11 Butir Pernyataan Terbaca", tms_id: "2e" },
+        { severity: "TMS", title: "Meterai duplikat", tms_id: "2k" },
+      ],
+    },
+  });
+  assert.equal(realTmsWins.select, true);
+  assert.equal(realTmsWins.tmsId, "2k");
+  assert.equal(realTmsWins.optionText, "Penggunaan meterai berulang");
+
+  // Non-promoted WARNs (2b blur, 2f field cross-check, 2g unreadable tujuan) must NOT auto-select
+  const otherWarnOnly = engine.evaluateSuratLamaranAutoTmsReason({
+    lamaranData: {
+      ok: true,
+      corrupt: false,
+      findings: [
+        { severity: "WARN", title: "Potensi Dokumen Buram", tms_id: "2b" },
+        { severity: "WARN", title: "Beda Penempatan: Surat Lamaran vs SSCASN", tms_id: "2f" },
+        { severity: "WARN", title: "Tujuan Surat Tidak Terbaca", tms_id: "2g" },
+      ],
+    },
+  });
+  assert.equal(otherWarnOnly.select, false);
 
   const corrupt = engine.evaluateSuratLamaranAutoTmsReason({
     lamaranData: {
@@ -760,6 +840,22 @@ test("SELECT_DOC_TMS_REASON matches both 'Transkrip Nilai tidak terlampir/terung
     optionText: "Transkrip Nilai tidak terlampir/terunggah",
   });
   assert.equal(rNoMatch?.ok, false);
+});
+
+test("SELECT_DOC_TMS_REASON treats 'Pilih Alasan' (without dashes) as placeholder and auto-selects", async () => {
+  const h = makeMatSelectHarness({ initialSelectedText: "Pilih Alasan" });
+  const resp = await h.dispatch({
+    type: "SELECT_DOC_TMS_REASON",
+    docKind: "transkrip",
+    buttonText: "Transkrip atau Daftar Nilai Asli serta ...",
+    optionText: "Transkrip Nilai tidak memenuhi persyaratan",
+  });
+  const st = h.getState();
+  assert.equal(resp?.ok, true);
+  assert.equal(resp?.alreadySelected, false);
+  assert.equal(st.selectedText, "Transkrip Nilai tidak memenuhi persyaratan");
+  assert.equal(st.triggerClicks, 1);
+  assert.equal(st.textareaTouched, false);
 });
 
 // --- 4. Sidepanel wiring verification ---

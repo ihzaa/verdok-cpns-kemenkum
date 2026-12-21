@@ -819,6 +819,7 @@ test("SLTA side-by-side stays open when loading/closing Angular mat-select optio
   assert.equal(body.classList.contains("verdok-sbs-prefetching-select"), false, "prefetch hiding class must be cleaned up");
   assert.equal(matClicks, 1);
   assert.equal(slOverlaySelect.children.length, 3); // placeholder + 2 options
+  assert.equal(slOverlaySelect.value, "", "placeholder 'Pilih Alasan' must match synthetic value '' and never render blank");
 
   // Focusing again uses cached options without re-opening real <mat-select>
   slOverlaySelect.dispatchEvent({ type: "focus" });
@@ -837,6 +838,33 @@ test("SLTA side-by-side stays open when loading/closing Angular mat-select optio
   await wait(120);
   assert.equal(opt1.clicks, 1);
   assert.ok(document.getElementById("verdok-sbs-overlay"));
+
+  // Also verify 'Pilih Alasan' (no dashes) maps cleanly to '-- Pilih Alasan --' option without duplicating or going blank
+  const { sandbox: s2, document: d2, body: b2, sendMessage: sm2 } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  s2.KeyboardEvent = sandbox.KeyboardEvent;
+  const { tr: tr2 } = buildSltaDetailDom(b2, { openViewers: true });
+  tr2.cb.checked = false;
+  const trMat = new StubElement("mat-select", { id: "mat-select-tr", role: "combobox" });
+  const trMatVal = new StubElement("span", { className: "mat-select-value-text", innerText: "Pilih Alasan" });
+  trMat.appendChild(trMatVal);
+  tr2.card.appendChild(trMat);
+  const trPane = new StubElement("div", { className: "cdk-overlay-pane", id: "mat-select-tr-panel" });
+  trPane.appendChild(new StubElement("mat-option", { role: "option", textContent: "-- Pilih Alasan --" }));
+  trPane.appendChild(new StubElement("mat-option", { role: "option", textContent: "Dokumen tidak asli atau fotocopian" }));
+  trPane.appendChild(new StubElement("mat-option", { role: "option", textContent: "Transkrip Nilai tidak memenuhi persyaratan" }));
+  trMat.onClick = () => {
+    if (!b2.contains(trPane)) b2.appendChild(trPane);
+  };
+  trPane.addEventListener("keydown", (ev) => {
+    if (ev?.key === "Escape") trPane.remove();
+  });
+  await sm2({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  await wait(160);
+  const trOverlaySel = d2.getElementById("verdok-sbs-overlay").querySelector('[data-verdok-sbs-select="transkrip"]');
+  assert.equal(trOverlaySel.children.length, 3, "must NOT add duplicate 'Pilih Alasan' above '-- Pilih Alasan --'");
+  assert.equal(trOverlaySel.value, "-- Pilih Alasan --", "must select '-- Pilih Alasan --' instead of blank value");
 });
 
 test("SLTA side-by-side keeps Age/TMS alert banner and live action/SSCASN toasts visible", async () => {

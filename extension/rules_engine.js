@@ -1643,6 +1643,11 @@
   };
 
   const SURAT_LAMARAN_TMS_PRIORITY = ["2e", "2k", "2b", "2a", "2d", "2f", "2g", "2h", "2i", "2j"];
+  // Auto-select Alasan Tidak Valid on clear Surat Lamaran WARN findings emitted by OCR server
+  // (halaman terpotong / poin kurang-lebih [2e], TTD tidak terdeteksi [2h], TTD non-hitam [2i], meterai hilang [2j]).
+  // Real severity="TMS" findings still take priority over promoted WARNs; textarea remains 100% manual.
+  const SURAT_LAMARAN_PROMOTED_WARN_IDS = new Set(["2e", "2h", "2i", "2j"]);
+  const SURAT_LAMARAN_WARN_PRIORITY = ["2e", "2h", "2i", "2j"];
 
   function pickHighestPriorityTms(candidates, optionMap, priorityOrder) {
     const valid = candidates.filter((c) => {
@@ -1743,7 +1748,18 @@
       return { select: false, optionText: "", tmsId: "", reason: "" };
     }
     const findings = Array.isArray(lamaranData.findings) ? lamaranData.findings : [];
-    return pickHighestPriorityTms(findings, SURAT_LAMARAN_TMS_OPTION_MAP, SURAT_LAMARAN_TMS_PRIORITY);
+    const realTms = pickHighestPriorityTms(findings, SURAT_LAMARAN_TMS_OPTION_MAP, SURAT_LAMARAN_TMS_PRIORITY);
+    if (realTms.select) {
+      return realTms;
+    }
+    const promoted = findings
+      .filter((f) => {
+        if (!f || String(f.severity || "").toUpperCase() !== "WARN") return false;
+        const id = String(f.tms_id || "").trim().toLowerCase();
+        return SURAT_LAMARAN_PROMOTED_WARN_IDS.has(id);
+      })
+      .map((f) => ({ ...f, severity: "TMS" }));
+    return pickHighestPriorityTms(promoted, SURAT_LAMARAN_TMS_OPTION_MAP, SURAT_LAMARAN_WARN_PRIORITY);
   }
 
   function evaluateS1BiodataInstantTms({ usiaChecks = [], prodiCheck = null, ipkCheck = null } = {}) {

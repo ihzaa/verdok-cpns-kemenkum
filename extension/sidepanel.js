@@ -8562,9 +8562,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoNotifSound",
       "autoSltaMultiTab",
       "autoSltaStandbyCount",
-      "autoApiDirect",
       "autoPickOrder",
-      "autoGenderFilter",
       "verdokCapturedSltaFilter",
       "autoStartUrl",
       DAILY_COUNTER_STORAGE_KEY,
@@ -8636,12 +8634,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaMultiTabEnabled = Boolean(res?.autoSltaMultiTab);
       autoSltaStandbyTarget = clampStandbyTabCount(res?.autoSltaStandbyCount);
       autoRapidBurstEnabled = false;
-      autoApiDirectEnabled = Boolean(res?.autoApiDirect);
+      autoApiDirectEnabled = false;
       autoPickOrderExplicit = typeof res?.autoPickOrder === "string" && Boolean(res.autoPickOrder.trim());
       autoPickOrder = autoPickOrderExplicit
         ? normalizeAutoPickOrder(res?.autoPickOrder)
-        : (autoApiDirectEnabled ? "random" : "top");
-      autoGenderFilter = normalizeAutoGenderFilter(res?.autoGenderFilter);
+        : "top";
+      autoGenderFilter = "auto";
       if (
         res?.verdokCapturedSltaFilter?.filterVersion === SLTA_FILTER_CACHE_VERSION &&
         res?.verdokCapturedSltaFilter?.filterReq?.url &&
@@ -8659,8 +8657,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
       if ($("chkAutoSltaMultiTab")) $("chkAutoSltaMultiTab").checked = autoSltaMultiTabEnabled;
       if ($("inAutoSltaStandbyCount")) $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
-      if ($("chkAutoApiDirect")) $("chkAutoApiDirect").checked = autoApiDirectEnabled;
-      if ($("inAutoGenderFilter")) $("inAutoGenderFilter").value = autoGenderFilter;
       if (typeof res?.autoStartUrl === "string") {
         autoStartUrl = res.autoStartUrl;
         if ($("inAutoStartUrl") && !autoStartUrlInputDirty) {
@@ -8784,31 +8780,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaMultiTabEnabled = Boolean($("chkAutoSltaMultiTab").checked);
       chrome.storage?.local?.set?.({ autoSltaMultiTab: autoSltaMultiTabEnabled });
       updateAutoSltaUi();
-    });
-  }
-  if ($("chkAutoApiDirect")) {
-    $("chkAutoApiDirect").addEventListener("change", () => {
-      autoApiDirectEnabled = Boolean($("chkAutoApiDirect").checked);
-      if (autoApiDirectEnabled && !autoPickOrderExplicit && autoPickOrder === "top") {
-        autoPickOrder = "random";
-      }
-      chrome.storage?.local?.set?.({ autoApiDirect: autoApiDirectEnabled });
-      if (
-        autoApiDirectEnabled &&
-        autoSltaEnabled &&
-        isMultiTabSltaActive() &&
-        activeRoamTabId === null &&
-        tabPool.size < autoSltaStandbyTarget
-      ) {
-        void triggerStandbySlotFill();
-      }
-    });
-  }
-  if ($("inAutoGenderFilter")) {
-    $("inAutoGenderFilter").addEventListener("change", () => {
-      autoGenderFilter = normalizeAutoGenderFilter($("inAutoGenderFilter").value);
-      $("inAutoGenderFilter").value = autoGenderFilter;
-      chrome.storage?.local?.set?.({ autoGenderFilter });
     });
   }
   if ($("inAutoSltaStandbyCount")) {

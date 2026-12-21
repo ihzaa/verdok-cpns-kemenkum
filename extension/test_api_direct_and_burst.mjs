@@ -126,16 +126,14 @@ function createApiHookHarness({
   return { win, FakeXHR, postedMessages, fetchCalls, sendContentMsg, simulateFilterResponse };
 }
 
-test("manifest.json registers api_hook.js in MAIN world at document_start and sidepanel.html exposes opt-in controls", () => {
+test("manifest.json registers api_hook.js in MAIN world at document_start and sidepanel.html omits removed auto-claim controls", () => {
   const mainScript = manifest.content_scripts.find((c) => Array.isArray(c.js) && c.js.includes("api_hook.js"));
   assert.ok(mainScript, "api_hook.js must be declared in manifest.json content_scripts");
   assert.equal(mainScript.world, "MAIN");
   assert.equal(mainScript.run_at, "document_start");
 
-  assert.match(sidepanelHtml, /id="chkAutoApiDirect"/);
-  assert.match(sidepanelHtml, /id="inAutoGenderFilter"/);
-  assert.match(sidepanelHtml, /value="auto"[^>]*selected/);
-  assert.doesNotMatch(sidepanelHtml, /id="chkAutoApiDirect"[^>]*\bchecked\b/);
+  assert.doesNotMatch(sidepanelHtml, /id="chkAutoApiDirect"/);
+  assert.doesNotMatch(sidepanelHtml, /id="inAutoGenderFilter"/);
   assert.doesNotMatch(sidepanelHtml, /id="chkAutoRapidBurst"/);
   assert.doesNotMatch(sidepanelHtml, /id="inAutoPickOrder"/);
 });

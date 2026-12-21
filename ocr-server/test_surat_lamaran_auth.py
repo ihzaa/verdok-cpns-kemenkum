@@ -1124,6 +1124,190 @@ class TestSuratLamaranAuth(unittest.TestCase):
         self.assertEqual(auth["meterai"]["confidence"], "high", auth)
         self.assertEqual(auth["signature"]["confidence"], "high", auth)
 
+    # --- REGRESSION TESTS FOR EMPTY PRINTED METERAI PLACEHOLDER BOX (FALSE "OK TTD HITAM") ---
+
+    def _draw_meterai_placeholder_box(
+        self,
+        img: np.ndarray,
+        x: int = 720,
+        y: int = 855,
+        w: int = 115,
+        h: int = 110,
+        label: str = "meterai",
+        thickness: int = 2,
+        dashed: bool = False,
+    ) -> None:
+        color = (20, 20, 20)
+        if not dashed:
+            cv2.rectangle(img, (x, y), (x + w, y + h), color, thickness)
+        else:
+            step = 12
+            dash = 6
+            for dx in range(0, w, step):
+                cv2.line(img, (x + dx, y), (x + min(w, dx + dash), y), color, thickness)
+                cv2.line(img, (x + dx, y + h), (x + min(w, dx + dash), y + h), color, thickness)
+            for dy in range(0, h, step):
+                cv2.line(img, (x, y + dy), (x, y + min(h, dy + dash)), color, thickness)
+                cv2.line(img, (x + w, y + dy), (x + w, y + min(h, dy + dash)), color, thickness)
+        if label:
+            cv2.putText(img, label, (x + 18, y + h // 2 + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.58, color, 2, cv2.LINE_AA)
+
+    def test_empty_printed_meterai_box_emits_2h_unsigned_warn(self):
+        # Exact reproduction of screenshot: B&W scan, empty square "meterai" placeholder box, NO signature.
+        p = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        self._draw_meterai_placeholder_box(p, 720, 855, 115, 110, label="meterai", thickness=2)
+        entries = [
+            ([[760, 790], [910, 790], [910, 815], [760, 815]], "Hormat saya,", 0.99),
+            ([[735, 895], [818, 895], [818, 922], [735, 922]], "meterai", 0.98),
+            ([[630, 1020], [980, 1020], [980, 1045], [630, 1045]], "(FELICIA GRACE TRI HULU)", 0.99),
+        ]
+        pages = [{"index": 1, "bgr": p, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}]
+        auth = verify_surat_lamaran_auth(pages, "Hormat saya,\n(FELICIA GRACE TRI HULU)", {}, applicant_name="FELICIA GRACE TRI HULU")
+        self.assertFalse(auth["meterai"]["detected"], auth)
+        self.assertFalse(auth["signature"]["detected"], f"Empty printed meterai box MUST NOT pass as TTD: {auth}")
+
+        # Verify end-to-end findings include BOTH 2j (meterai) AND 2h (belum TTD), and NOT OK TTD Hitam
+        findings = inspect_document_rules(
+            doc_type="surat_lamaran",
+            full_text=(
+                "Kepada Yth. Menteri Hukum Republik Indonesia di Jakarta. "
+                "Dengan hormat, saya melamar CPNS Kementerian Hukum RI. "
+                "Surat Pernyataan: 1. WNI. 2. Tidak pernah dipidana. 3. Sehat. "
+                "4. Bersedia ditempatkan. 5. Tidak pindah. 6. Tidak terlibat. 7. Benar. "
+                "8. Tidak ASN. 9. Tidak pindah 5 tahun. 10. Memenuhi syarat. 11. Sesuai. "
+                "Hormat saya, (FELICIA GRACE TRI HULU)"
+            ),
+            page_count=2,
+            quality_summary={
+                "any_color": False,
+                "max_color_ratio": 0.0,
+                "all_blurry": False,
+                "min_blur_score": 500.0,
+                "any_low_res": False,
+                "min_dim": 1240,
+                "any_qr": False,
+                "any_meterai_patch": False,
+            },
+            surat_lamaran_auth=auth,
+        )
+        self.assertTrue(any(f["tms_id"] == "2j" and f["severity"] == "WARN" for f in findings), findings)
+        self.assertTrue(any(f["tms_id"] == "2h" and f["severity"] == "WARN" for f in findings), findings)
+        self.assertFalse(any("Tanda Tangan Basah" in f["title"] for f in findings), findings)
+
+        # Verify highlighter emits CEK TTD (2h) and CEK Meterai (2j), never OK TTD Hitam
+        from doc_highlighter import build_document_highlights
+        highlights, _, _ = build_document_highlights(
+            doc_type="surat_lamaran",
+            pages_info=pages,
+            page_texts=None,
+            findings=findings,
+            identity=None,
+            cross_check={"fields": {}},
+            checks=None,
+            surat_lamaran_auth=auth,
+        )
+        hl_labels = [h["label"] for h in highlights]
+        self.assertIn("CEK TTD (2h)", hl_labels, hl_labels)
+        self.assertIn("CEK Meterai (2j)", hl_labels, hl_labels)
+        self.assertNotIn("OK TTD Hitam", hl_labels, hl_labels)
+
+    def test_empty_printed_meterai_box_variants_rejected(self):
+        base_entries = [
+            ([[760, 790], [910, 790], [910, 815], [760, 815]], "Hormat saya,", 0.99),
+            ([[630, 1020], [980, 1020], [980, 1045], [630, 1045]], "(FELICIA GRACE TRI HULU)", 0.99),
+        ]
+
+        # Variant A: Empty solid box with NO OCR text detected inside
+        p_blank = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        self._draw_meterai_placeholder_box(p_blank, 720, 855, 115, 110, label="", thickness=2)
+        auth_blank = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_blank, "embedded_text": "", "needs_ocr": False, "ocr_entries": base_entries, "quality": None}],
+            "Hormat saya", {}, applicant_name="FELICIA GRACE TRI HULU",
+        )
+        self.assertFalse(auth_blank["signature"]["detected"], auth_blank)
+
+        # Variant B: Slightly skewed (2.5 deg) empty solid box with "meterai" OCR label
+        p_skew = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        self._draw_meterai_placeholder_box(p_skew, 720, 855, 115, 110, label="meterai", thickness=2)
+        M = cv2.getRotationMatrix2D((777, 910), 2.5, 1.0)
+        p_skew = cv2.warpAffine(p_skew, M, (1240, 1754), borderValue=(255, 255, 255))
+        skew_entries = base_entries + [([[735, 895], [818, 895], [818, 922], [735, 922]], "meterai", 0.95)]
+        auth_skew = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_skew, "embedded_text": "", "needs_ocr": False, "ocr_entries": skew_entries, "quality": None}],
+            "Hormat saya", {}, applicant_name="FELICIA GRACE TRI HULU",
+        )
+        self.assertFalse(auth_skew["signature"]["detected"], auth_skew)
+
+        # Variant C: Empty dashed placeholder box with "meterai" OCR label
+        p_dash = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        self._draw_meterai_placeholder_box(p_dash, 720, 855, 115, 110, label="meterai", thickness=2, dashed=True)
+        auth_dash = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_dash, "embedded_text": "", "needs_ocr": False, "ocr_entries": skew_entries, "quality": None}],
+            "Hormat saya", {}, applicant_name="FELICIA GRACE TRI HULU",
+        )
+        self.assertFalse(auth_dash["signature"]["detected"], auth_dash)
+
+        # Variant D: Empty solid box with OCR typo ("meteral") inside
+        p_typo = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        self._draw_meterai_placeholder_box(p_typo, 720, 855, 115, 110, label="meterai", thickness=2)
+        typo_entries = base_entries + [([[735, 895], [818, 895], [818, 922], [735, 922]], "meteral", 0.72)]
+        auth_typo = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_typo, "embedded_text": "", "needs_ocr": False, "ocr_entries": typo_entries, "quality": None}],
+            "Hormat saya", {}, applicant_name="FELICIA GRACE TRI HULU",
+        )
+        self.assertFalse(auth_typo["signature"]["detected"], auth_typo)
+
+    def test_real_signature_with_empty_meterai_box_preserved(self):
+        entries = [
+            ([[760, 790], [910, 790], [910, 815], [760, 815]], "Hormat saya,", 0.99),
+            ([[665, 895], [748, 895], [748, 922], [665, 922]], "meterai", 0.98),
+            ([[630, 1020], [980, 1020], [980, 1045], [630, 1045]], "(FELICIA GRACE TRI HULU)", 0.99),
+        ]
+
+        # Case 1: Black signature next to empty printed "meterai" box -> signature passes & box is NOT included
+        p_side = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        self._draw_meterai_placeholder_box(p_side, 650, 855, 115, 110, label="meterai", thickness=2)
+        _draw_signature(p_side, 800, 857, color=(20, 20, 20), thickness=3)
+        auth_side = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_side, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            "Hormat saya", {}, applicant_name="FELICIA GRACE TRI HULU",
+        )
+        self.assertEqual(auth_side["signature"]["confidence"], "high", auth_side)
+        self.assertEqual(auth_side["signature"]["ink_color"], "black", auth_side)
+        # Signature bbox must start to the right of the empty box (~x=650/1240 = 0.524)
+        self.assertGreater(auth_side["signature_bbox_norm"][0], 0.60, auth_side)
+
+        # Case 2: Black signature crossing directly OVER empty printed "meterai" box -> still passes!
+        p_cross = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        self._draw_meterai_placeholder_box(p_cross, 700, 855, 115, 110, label="meterai", thickness=2)
+        _draw_signature(p_cross, 710, 857, color=(20, 20, 20), thickness=3)
+        auth_cross = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_cross, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            "Hormat saya", {}, applicant_name="FELICIA GRACE TRI HULU",
+        )
+        self.assertEqual(auth_cross["signature"]["confidence"], "high", auth_cross)
+        self.assertEqual(auth_cross["signature"]["ink_color"], "black", auth_cross)
+
+        # Case 3: Blue pen signature next to empty black "meterai" box -> MUST still trigger non_black (TMS 2i)!
+        p_blue = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        self._draw_meterai_placeholder_box(p_blue, 650, 855, 115, 110, label="meterai", thickness=2)
+        _draw_signature(p_blue, 800, 857, color=(215, 75, 20), thickness=3)
+        auth_blue = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_blue, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries, "quality": None}],
+            "Hormat saya", {}, applicant_name="FELICIA GRACE TRI HULU",
+        )
+        self.assertEqual(auth_blue["signature"]["ink_color"], "non_black", auth_blue)
+
+        # Case 4: Rounded cursive oval initial signature -> MUST NOT be mistaken for rectangular placeholder box!
+        p_oval = np.full((1754, 1240, 3), 255, dtype=np.uint8)
+        cv2.ellipse(p_oval, (780, 910), (75, 50), -6, 0, 360, (20, 20, 20), 3, cv2.LINE_AA)
+        auth_oval = verify_surat_lamaran_auth(
+            [{"index": 1, "bgr": p_oval, "embedded_text": "", "needs_ocr": False, "ocr_entries": entries[:1] + entries[2:], "quality": None}],
+            "Hormat saya", {}, applicant_name="FELICIA GRACE TRI HULU",
+        )
+        self.assertEqual(auth_oval["signature"]["confidence"], "high", auth_oval)
+        self.assertEqual(auth_oval["signature"]["ink_color"], "black", auth_oval)
+
 
 if __name__ == "__main__":
     unittest.main()

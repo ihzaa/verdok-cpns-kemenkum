@@ -64,6 +64,10 @@ _TEMPLATE_PRINT_RE = re.compile(
     r"meterai|materai|tempel|elektronik|sepuluh|ribu|10000|bapak|ibu|jakarta|november|desember|2026",
     re.IGNORECASE,
 )
+_PLACEHOLDER_LABEL_RE = re.compile(
+    r"m[aeo0]t[ae]ra[il1]|t[e3]mp[e3][l1]|e[\s\-]?m[aeo0]t[ae]ra[il1]|\bttd\b|tanda\s*tangan",
+    re.IGNORECASE,
+)
 
 _PDF_SIG_FIELD_RE = re.compile(rb"/FT\s*/Sig\b|/ByteRange\s*\[")
 _PDF_PERURI_RE = re.compile(
@@ -735,6 +739,281 @@ def _detect_meterai_in_roi(
     }
 
 
+def _is_straight_side_edge(edge_mask: np.ndarray, horizontal: bool, max_slope: float = 0.11, max_resid_px: float = 2.2) -> bool:
+    """Return True if dark pixels in a thin side strip lie closely along a straight H/V line."""
+    # For horizontal edges, aggregate vertical centroid per column; for vertical edges, per row.
+    if horizontal:
+        cols = np.where(np.any(edge_mask, axis=0))[0]
+        if cols.size < 8:
+            return False
+        y_idx = np.arange(edge_mask.shape[0], dtype=np.float32)[:, None]
+        counts = np.maximum(edge_mask[:, cols].sum(axis=0), 1).astype(np.float32)
+        coords = (edge_mask[:, cols] * y_idx).sum(axis=0) / counts
+        pos = cols.astype(np.float32)
+    else:
+        rows = np.where(np.any(edge_mask, axis=1))[0]
+        if rows.size < 8:
+            return False
+        x_idx = np.arange(edge_mask.shape[1], dtype=np.float32)[None, :]
+        counts = np.maximum(edge_mask[rows, :].sum(axis=1), 1).astype(np.float32)
+        coords = (edge_mask[rows, :] * x_idx).sum(axis=1) / counts
+        pos = rows.astype(np.float32)
+
+    dp = pos - float(pos.mean())
+    dc = coords - float(coords.mean())
+    denom = float(np.dot(dp, dp))
+    if denom <= 1e-3:
+        return False
+    slope = float(np.dot(dp, dc)) / denom
+    resid = dc - slope * dp
+    return abs(slope) <= max_slope and float(np.std(resid)) <= max_resid_px
+
+
+def _strip_placeholder_frames(
+    raw_ink: np.ndarray,
+    page_w: int,
+    page_h: int,
+    placeholder_ocr_boxes: list[tuple[int, int, int, int]],
+) -> np.ndarray:
+    """Erase printed rectangular placeholder boxes (e.g. empty 'meterai' box) from wet-ink mask
+    without discarding real signature strokes crossing over or sitting beside the box.
+
+    Handles three real-world cases:
+    1. Solid upright rectangular frame (even with a real signature crossing over/outside it) ->
+       erases only the 4 thin straight H/V border segments & corner dots.
+    2. Hollow rectangular connected component (including 1-5 deg skewed scans, with or without OCR) ->
+       drops the empty frame component while preserving curved cursive loops.
+    3. Dashed/dotted rectangular frame surrounding a printed 'meterai'/'materai'/'ttd' OCR label ->
+       drops perimeter dashes when interior is empty.
+    """
+    if int(raw_ink.sum()) < 24:
+        return raw_ink
+
+    rh, rw = raw_ink.shape[:2]
+    clean = raw_ink.copy()
+
+    min_fw = max(24, int(round(page_w * 0.030)))
+    max_fw = int(round(page_w * 0.35))
+    min_fh = max(18, int(round(page_h * 0.020)))
+    max_fh = int(round(page_h * 0.25))
+    max_line_t = max(6, int(round(min(page_w, page_h) * 0.006)))
+
+    # --- Pass 1: Erase exact thin straight H/V borders forming a closed rectangle ---
+    h_len = max(18, min(42, int(round(page_w * 0.025))))
+    v_len = max(14, min(34, int(round(page_h * 0.016))))
+    h_open = cv2.morphologyEx(clean, cv2.MORPH_OPEN, np.ones((1, h_len), np.uint8))
+    v_open = cv2.morphologyEx(clean, cv2.MORPH_OPEN, np.ones((v_len, 1), np.uint8))
+
+    h_segs: list[tuple[int, int, int, int, float]] = []
+    if np.any(h_open):
+        nh, _, hstats, _ = cv2.connectedComponentsWithStats(h_open, connectivity=8)
+        for i in range(1, nh):
+            x, y, w, h, _ = (int(v) for v in hstats[i])
+            if w >= min_fw * 0.8 and h <= max_line_t:
+                h_segs.append((x, y, x + w, y + h, y + h / 2.0))
+
+    v_segs: list[tuple[int, int, int, int, float]] = []
+    if np.any(v_open):
+        nv, _, vstats, _ = cv2.connectedComponentsWithStats(v_open, connectivity=8)
+        for i in range(1, nv):
+            x, y, w, h, _ = (int(v) for v in vstats[i])
+            if h >= min_fh * 0.8 and w <= max_line_t:
+                v_segs.append((x, y, x + w, y + h, x + w / 2.0))
+
+    if len(h_segs) >= 2 and len(v_segs) >= 2:
+        tol = max(8, int(round(min(page_w, page_h) * 0.012)))
+        matched_h: set[int] = set()
+        matched_v: set[int] = set()
+        corner_boxes: list[tuple[int, int, int, int]] = []
+        for hi in range(len(h_segs)):
+            hx0_a, hy0_a, hx1_a, hy1_a, hcy_a = h_segs[hi]
+            for hj in range(hi + 1, len(h_segs)):
+                hx0_b, hy0_b, hx1_b, hy1_b, hcy_b = h_segs[hj]
+                top_h, bot_h = (h_segs[hi], h_segs[hj]) if hcy_a < hcy_b else (h_segs[hj], h_segs[hi])
+                rect_h = bot_h[4] - top_h[4]
+                if not (min_fh <= rect_h <= max_fh):
+                    continue
+                ox0 = max(top_h[0], bot_h[0])
+                ox1 = min(top_h[2], bot_h[2])
+                span_w = max(top_h[2], bot_h[2]) - min(top_h[0], bot_h[0])
+                if span_w < min_fw or (ox1 - ox0) < 0.70 * span_w:
+                    continue
+                rx0_exp = (top_h[0] + bot_h[0]) / 2.0
+                rx1_exp = (top_h[2] + bot_h[2]) / 2.0
+                left_cands = [
+                    vi for vi, vs in enumerate(v_segs)
+                    if abs(vs[4] - rx0_exp) <= tol
+                    and vs[1] <= top_h[4] + tol
+                    and vs[3] >= bot_h[4] - tol
+                ]
+                right_cands = [
+                    vi for vi, vs in enumerate(v_segs)
+                    if abs(vs[4] - rx1_exp) <= tol
+                    and vs[1] <= top_h[4] + tol
+                    and vs[3] >= bot_h[4] - tol
+                ]
+                if not left_cands or not right_cands:
+                    continue
+                li = min(left_cands, key=lambda idx: abs(v_segs[idx][4] - rx0_exp))
+                ri = min(right_cands, key=lambda idx: abs(v_segs[idx][4] - rx1_exp))
+                if li == ri:
+                    continue
+                lv, rv = v_segs[li], v_segs[ri]
+                rect_w = rv[4] - lv[4]
+                if not (min_fw <= rect_w <= max_fw):
+                    continue
+                aspect = rect_w / float(max(1.0, rect_h))
+                if not (0.40 <= aspect <= 2.8):
+                    continue
+                # Verify horizontal edges actually reach both vertical edges
+                if (
+                    top_h[0] > lv[4] + tol or top_h[2] < rv[4] - tol
+                    or bot_h[0] > lv[4] + tol or bot_h[2] < rv[4] - tol
+                ):
+                    continue
+                matched_h.add(hi)
+                matched_h.add(hj)
+                matched_v.add(li)
+                matched_v.add(ri)
+                # Record small corner cleanup patches for 1-3px residual corner pixels
+                c_pad = max(3, min(6, max_line_t))
+                for cx_f in (lv[4], rv[4]):
+                    for cy_f in (top_h[4], bot_h[4]):
+                        corner_boxes.append((
+                            max(0, int(round(cx_f)) - c_pad),
+                            max(0, int(round(cy_f)) - c_pad),
+                            min(rw, int(round(cx_f)) + c_pad + 1),
+                            min(rh, int(round(cy_f)) + c_pad + 1),
+                        ))
+
+        if matched_h or matched_v:
+            # Erase exact line pixels (1px vertical/horizontal margin for anti-aliased fringes)
+            for idx in matched_h:
+                x0, y0, x1, y1, _ = h_segs[idx]
+                clean[max(0, y0 - 1) : min(rh, y1 + 1), max(0, x0 - 1) : min(rw, x1 + 1)] &= ~(
+                    cv2.dilate(
+                        h_open[max(0, y0 - 1) : min(rh, y1 + 1), max(0, x0 - 1) : min(rw, x1 + 1)],
+                        np.ones((3, 1), np.uint8),
+                    )
+                )
+            for idx in matched_v:
+                x0, y0, x1, y1, _ = v_segs[idx]
+                clean[max(0, y0 - 1) : min(rh, y1 + 1), max(0, x0 - 1) : min(rw, x1 + 1)] &= ~(
+                    cv2.dilate(
+                        v_open[max(0, y0 - 1) : min(rh, y1 + 1), max(0, x0 - 1) : min(rw, x1 + 1)],
+                        np.ones((1, 3), np.uint8),
+                    )
+                )
+            for cx0, cy0, cx1, cy1 in corner_boxes:
+                clean[cy0:cy1, cx0:cx1] = 0
+
+    # --- Pass 2: Drop empty hollow rectangular components (e.g. slightly skewed scans) ---
+    if int(clean.sum()) >= 24:
+        nc, clabels, cstats, _ = cv2.connectedComponentsWithStats(clean, connectivity=8)
+        for i in range(1, nc):
+            cx, cy, cw, ch, area = (int(v) for v in cstats[i])
+            if not (min_fw <= cw <= max_fw and min_fh <= ch <= max_fh):
+                continue
+            aspect = cw / float(max(1, ch))
+            if not (0.40 <= aspect <= 2.8):
+                continue
+            comp = clabels[cy : cy + ch, cx : cx + cw] == i
+            bt = max(3, min(10, int(round(min(cw, ch) * 0.09))))
+            if ch <= 2 * bt or cw <= 2 * bt:
+                continue
+            interior_px = int(comp[bt : ch - bt, bt : cw - bt].sum())
+            border_frac = (int(comp.sum()) - interior_px) / float(max(1, int(comp.sum())))
+            if border_frac < 0.88:
+                continue
+            top_strip = comp[:bt, :]
+            bot_strip = comp[ch - bt :, :]
+            left_strip = comp[:, :bt]
+            right_strip = comp[:, cw - bt :]
+            top_cov = float(np.mean(np.any(top_strip, axis=0)))
+            bot_cov = float(np.mean(np.any(bot_strip, axis=0)))
+            left_cov = float(np.mean(np.any(left_strip, axis=1)))
+            right_cov = float(np.mean(np.any(right_strip, axis=1)))
+            if min(top_cov, bot_cov, left_cov, right_cov) < 0.78:
+                continue
+            corners_hit = sum((
+                bool(np.any(comp[:bt, :bt])),
+                bool(np.any(comp[:bt, cw - bt :])),
+                bool(np.any(comp[ch - bt :, :bt])),
+                bool(np.any(comp[ch - bt :, cw - bt :])),
+            ))
+            if corners_hit < 3:
+                continue
+            max_res = max(1.8, min(cw, ch) * 0.024)
+            if (
+                _is_straight_side_edge(top_strip, True, max_resid_px=max_res)
+                and _is_straight_side_edge(bot_strip, True, max_resid_px=max_res)
+                and _is_straight_side_edge(left_strip, False, max_resid_px=max_res)
+                and _is_straight_side_edge(right_strip, False, max_resid_px=max_res)
+            ):
+                clean[clabels == i] = 0
+
+    # --- Pass 3: Drop dashed/dotted rectangular frame surrounding a placeholder OCR label ---
+    if placeholder_ocr_boxes and int(clean.sum()) >= 16:
+        nc, clabels, cstats, _ = cv2.connectedComponentsWithStats(clean, connectivity=8)
+        pad_x = int(round(page_w * 0.12))
+        pad_y = int(round(page_h * 0.08))
+        small_area = max(40, int(page_w * page_h * 0.000045))
+        for px0, py0, px1, py1 in placeholder_ocr_boxes:
+            wx0, wy0 = max(0, px0 - pad_x), max(0, py0 - pad_y)
+            wx1, wy1 = min(rw, px1 + pad_x), min(rh, py1 + pad_y)
+            dash_ids: list[int] = []
+            bx0, by0, bx1, by1 = rw, rh, 0, 0
+            for i in range(1, nc):
+                cx, cy, cw, ch, area = (int(v) for v in cstats[i])
+                ccx, ccy = cx + cw / 2.0, cy + ch / 2.0
+                if not (wx0 <= ccx <= wx1 and wy0 <= ccy <= wy1):
+                    continue
+                is_thin_or_small = (
+                    area <= small_area
+                    or cw <= max_line_t
+                    or ch <= max_line_t
+                    or (cw / float(max(1, ch))) >= 3.0
+                    or (ch / float(max(1, cw))) >= 3.0
+                )
+                if not is_thin_or_small:
+                    continue
+                dash_ids.append(i)
+                bx0, by0 = min(bx0, cx), min(by0, cy)
+                bx1, by1 = max(bx1, cx + cw), max(by1, cy + ch)
+            if len(dash_ids) < 4:
+                continue
+            bw, bh = bx1 - bx0, by1 - by0
+            if not (min_fw <= bw <= max_fw and min_fh <= bh <= max_fh):
+                continue
+            if not (0.40 <= bw / float(max(1, bh)) <= 2.8):
+                continue
+            if not (bx0 <= px0 - 3 and bx1 >= px1 + 3 and by0 <= py0 - 3 and by1 >= py1 + 3):
+                continue
+            bt = max(4, min(9, int(round(min(bw, bh) * 0.09))))
+            if bh <= 2 * bt or bw <= 2 * bt:
+                continue
+            dash_mask = np.zeros((bh, bw), dtype=bool)
+            for i in dash_ids:
+                cx, cy, cw, ch, _ = (int(v) for v in cstats[i])
+                sub = clabels[cy : cy + ch, cx : cx + cw] == i
+                dash_mask[cy - by0 : cy - by0 + ch, cx - bx0 : cx - bx0 + cw] |= sub
+            interior = int(dash_mask[bt : bh - bt, bt : bw - bt].sum())
+            total = int(dash_mask.sum())
+            if total == 0 or (total - interior) / float(total) < 0.90:
+                continue
+            covs = (
+                float(np.mean(np.any(dash_mask[:bt, :], axis=0))),
+                float(np.mean(np.any(dash_mask[bh - bt :, :], axis=0))),
+                float(np.mean(np.any(dash_mask[:, :bt], axis=1))),
+                float(np.mean(np.any(dash_mask[:, bw - bt :], axis=1))),
+            )
+            if sum(1 for c in covs if c >= 0.25) >= 3 and min(covs) >= 0.12:
+                for i in dash_ids:
+                    clean[clabels == i] = 0
+
+    return clean
+
+
 def _detect_signature_in_roi(
     roi_hsv: np.ndarray,
     roi_gray: np.ndarray,
@@ -771,6 +1050,7 @@ def _detect_signature_in_roi(
     bot_cut_y = (bot_row["y0"] - ry0 - 4) if bot_row is not None else rh + 1
 
     roi_tte_text_found = False
+    placeholder_ocr_boxes: list[tuple[int, int, int, int]] = []
     for it in ocr_items:
         ix0 = int(max(0, it["x0"] - rx0 - 3))
         iy0 = int(max(0, it["y0"] - ry0 - 3))
@@ -784,13 +1064,21 @@ def _detect_signature_in_roi(
 
         iy_mid = (iy0 + iy1) / 2.0
         is_anchor_band = (top_cut_y >= 0 and iy_mid <= top_cut_y) or (bot_cut_y <= rh and iy_mid >= bot_cut_y)
-        is_template = bool(_TEMPLATE_PRINT_RE.search(it["low"])) or bool(_PAREN_NAME_RE.match(it["text"])) or bool(_PAREN_NAME_LOOSE_RE.match(it["text"]))
+        is_placeholder_lbl = bool(_PLACEHOLDER_LABEL_RE.search(it["low"]))
+        is_template = (
+            bool(_TEMPLATE_PRINT_RE.search(it["low"]))
+            or is_placeholder_lbl
+            or bool(_PAREN_NAME_RE.match(it["text"]))
+            or bool(_PAREN_NAME_LOOSE_RE.match(it["text"]))
+        )
         # Only exclude applicant name tokens near anchor lines — NEVER mask an OCR-read cursive
         # signature sitting inside the open white gap between "Hormat saya" and "(NAMA PELAMAR)".
         near_bot_row = bot_row is not None and iy1 >= (bot_row["y0"] - ry0 - int(0.025 * page_h))
         is_name_tok = any(tok in it["low"] for tok in name_toks) and (is_anchor_band or near_bot_row)
         if is_anchor_band or is_template or is_name_tok:
             exclude[iy0:iy1, ix0:ix1] = 1
+        if is_placeholder_lbl and not is_anchor_band:
+            placeholder_ocr_boxes.append((ix0, iy0, ix1, iy1))
 
     # Also mask strips strictly above top anchor / below bottom anchor
     if top_cut_y > 0:
@@ -857,6 +1145,9 @@ def _detect_signature_in_roi(
     bg_val = float(np.percentile(roi_gray[unmasked], 88))
     ink_thresh = min(214.0, bg_val - 28.0)
     raw_ink = ((roi_gray < ink_thresh) & unmasked).astype(np.uint8)
+    # Remove empty/printed rectangular placeholder boxes (e.g. blank "meterai" box) while keeping
+    # real signature strokes that cross over or sit beside the box.
+    raw_ink = _strip_placeholder_frames(raw_ink, page_w, page_h, placeholder_ocr_boxes)
 
     # Filter connected components: remove tiny specks, page borders, and standalone flat horizontal underlines
     num, labels, stats, _ = cv2.connectedComponentsWithStats(raw_ink, connectivity=8)

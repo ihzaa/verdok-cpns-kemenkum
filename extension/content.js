@@ -72,6 +72,7 @@
   const sbsMatSelectOptionsCache = new Map();
   const sbsAutoLoadedOptionKeys = new Set();
   const sbsLoadingOptionsKinds = new Set();
+  const sbsRecentToastAt = new Map();
   let sbsSuppressEscapeUntil = 0;
   let sbsKeyListenerAttached = false;
   let sbsChangeListenerAttached = false;
@@ -471,7 +472,7 @@
     });
   }
 
-  const STYLE_VERSION = "2026-12-21-slta-sbs-v7";
+  const STYLE_VERSION = "2026-12-21-slta-sbs-v8";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -1563,8 +1564,83 @@
       }
       body.verdok-sbs-open .cdk-overlay-container,
       body.verdok-sbs-open .modal,
-      body.verdok-sbs-open .swal2-container {
+      body.verdok-sbs-open .swal2-container,
+      body.verdok-sbs-open #toast-container,
+      body.verdok-sbs-open .toast-container,
+      body.verdok-sbs-open .ngx-toastr,
+      body.verdok-sbs-open .p-toast,
+      body.verdok-sbs-open .MuiSnackbar-root,
+      body.verdok-sbs-open .mat-snack-bar-container,
+      body.verdok-sbs-open .mat-mdc-snack-bar-container {
         z-index: 2147483644 !important;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-alert-strip {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 6px 12px;
+        background: linear-gradient(135deg, #991b1b, #b91c1c);
+        color: #ffffff;
+        border-bottom: 2px solid #fecaca;
+        font-size: 11.5px;
+        line-height: 1.35;
+        flex-shrink: 0;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-alert-strip.is-hidden {
+        display: none;
+      }
+      #${SLTA_SBS_OVERLAY_ID}.has-inspector-dock .verdok-sbs-alert-strip {
+        padding-right: 332px;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-alert-strip .verdok-ag-title {
+        font-size: 12px;
+        font-weight: 800;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-alert-strip .verdok-ag-sub {
+        font-size: 11px;
+        opacity: 0.96;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-toast-stack {
+        position: fixed;
+        top: 48px;
+        right: 12px;
+        z-index: 2147483645;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 6px;
+        max-width: min(380px, calc(100vw - 24px));
+        pointer-events: none;
+      }
+      #${SLTA_SBS_OVERLAY_ID}.has-inspector-dock .verdok-sbs-toast-stack {
+        right: 336px;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-toast {
+        padding: 7px 12px;
+        border-radius: 8px;
+        font-size: 11.5px;
+        font-weight: 700;
+        line-height: 1.35;
+        color: #f8fafc;
+        background: #1e293b;
+        border: 1px solid #475569;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.4);
+        pointer-events: auto;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-toast.is-success {
+        background: #14532d;
+        border-color: #4ade80;
+        color: #dcfce7;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-toast.is-warn {
+        background: #78350f;
+        border-color: #fbbf24;
+        color: #fef3c7;
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-toast.is-error {
+        background: #7f1d1d;
+        border-color: #f87171;
+        color: #fee2e2;
       }
       body.verdok-sbs-prefetching-select .cdk-overlay-container {
         opacity: 0 !important;
@@ -2363,6 +2439,13 @@
       fastClaimClickGuardUntil = 0;
       if (sltaSideBySideEnabled && !isSupervisorPageUrl() && (hasAddedElement || hasViewerMutation)) {
         scheduleSltaSbsSync();
+        if (hasAddedElement && isSltaSbsOverlayVisible()) {
+          for (const m of mutations) {
+            for (const n of Array.from(m.addedNodes || [])) {
+              mirrorExternalToastToSbs(n);
+            }
+          }
+        }
       }
     }
   });
@@ -3854,6 +3937,7 @@
   function removeAgeGuardBanner() {
     const old = document.getElementById?.(AGE_GUARD_BANNER_ID);
     if (old) old.remove();
+    syncSltaSbsAlertBanner();
   }
 
   function refreshAgeGuardBanner() {
@@ -3883,6 +3967,7 @@
       banner.innerHTML =
         `<div class="verdok-ag-title">⛔ TAHAN! ${escapeGuardHtml(guard.headline)}</div>` +
         `<div class="verdok-ag-sub">Jenjang ${escapeGuardHtml(guard.jenjang)} (maks ${guard.maxYears} thn, lahir min ${escapeGuardHtml(guard.minDob)}) • ${dobSummary} • <b>Jangan centang Valid pada Transkrip/Daftar Nilai — pilih Tidak Valid + alasan TMS ${escapeGuardHtml(guard.tmsId)}!</b></div>`;
+      syncSltaSbsAlertBanner();
       return;
     }
 
@@ -3896,6 +3981,7 @@
     banner.innerHTML =
       `<div class="verdok-ag-title">⛔ TAHAN! ${escapeGuardHtml(guard.headline)}</div>` +
       `<div class="verdok-ag-sub">${summaryItems} • <b>Jangan centang Valid pada ${escapeGuardHtml(affectedLabels || "kartu TMS")} — pilih Tidak Valid + alasan TMS!</b></div>`;
+    syncSltaSbsAlertBanner();
   }
 
   function scheduleAgeGuardRefresh() {
@@ -8367,6 +8453,112 @@
   // =========================================================================
   // SLTA Side-by-Side 2-PDF Overlay (LEFT: Transkrip, RIGHT: Surat Lamaran)
   // =========================================================================
+  function syncSltaSbsAlertBanner() {
+    const overlay = typeof document.getElementById === "function"
+      ? document.getElementById(SLTA_SBS_OVERLAY_ID)
+      : null;
+    if (!overlay) return;
+    const strip = overlay.querySelector?.('[data-verdok-sbs-alert="1"]');
+    if (!strip) return;
+    const realBanner = typeof document.getElementById === "function"
+      ? document.getElementById(AGE_GUARD_BANNER_ID)
+      : null;
+    if (!realBanner) {
+      strip.classList?.add?.("is-hidden");
+      if (typeof strip.innerHTML === "string") strip.innerHTML = "";
+      return;
+    }
+    const html = realBanner.innerHTML || "";
+    const text = (realBanner.textContent || realBanner.innerText || "").trim();
+    if (!html && !text) {
+      strip.classList?.add?.("is-hidden");
+      return;
+    }
+    strip.classList?.remove?.("is-hidden");
+    if (html) strip.innerHTML = html;
+    else strip.textContent = text;
+  }
+
+  function showSbsToast(message, variant = "info", durationMs = 3200) {
+    const msg = String(message || "").replace(/\s+/g, " ").trim().slice(0, 220);
+    if (!msg) return false;
+    const overlay = typeof document.getElementById === "function"
+      ? document.getElementById(SLTA_SBS_OVERLAY_ID)
+      : null;
+    if (!overlay) return false;
+    const stack = overlay.querySelector?.('[data-verdok-sbs-toast-stack="1"]');
+    if (!stack || typeof document.createElement !== "function") return false;
+
+    const now = Date.now();
+    const lastAt = sbsRecentToastAt.get(msg) || 0;
+    if (now - lastAt < 1800) return false;
+    sbsRecentToastAt.set(msg, now);
+    if (sbsRecentToastAt.size > 40) {
+      for (const [k, ts] of Array.from(sbsRecentToastAt.entries())) {
+        if (now - ts > 10000) sbsRecentToastAt.delete(k);
+      }
+    }
+
+    const toast = document.createElement("div");
+    const safeVariant =
+      variant === "success" || variant === "warn" || variant === "error" ? variant : "info";
+    toast.className = `verdok-sbs-toast is-${safeVariant}`;
+    toast.setAttribute("role", "status");
+    toast.setAttribute("data-verdok-sbs-toast", "1");
+    toast.textContent = msg;
+    stack.appendChild(toast);
+
+    // Keep at most 3 stacked toasts
+    while (stack.children && stack.children.length > 3) {
+      removeDomNodeSafe(stack.children[0]);
+    }
+    setTimeout(() => {
+      removeDomNodeSafe(toast);
+    }, Math.max(800, Number(durationMs) || 3200));
+    return true;
+  }
+
+  function mirrorExternalToastToSbs(node) {
+    if (!node || node.nodeType !== 1) return;
+    if (isInsideSltaSbsOverlay(node)) return;
+    if (node.id === AGE_GUARD_BANNER_ID || node.id === AGE_GUARD_MODAL_ID || node.id === FLOATING_INSPECTOR_ID) {
+      return;
+    }
+    const cls = String(node.className || "");
+    if (cls.includes("verdok-")) return;
+    const matchesToast = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const role = String(el.getAttribute?.("role") || "").toLowerCase();
+      if (role === "alert" || role === "status") return true;
+      const c = String(el.className || "");
+      return /toast|snack|alert|swal2-popup/i.test(c);
+    };
+    const targets = [];
+    if (matchesToast(node)) targets.push(node);
+    if (typeof node.querySelectorAll === "function") {
+      try {
+        for (const el of Array.from(node.querySelectorAll(LIST_TOAST_SELECTORS))) {
+          if (!isInsideSltaSbsOverlay(el) && !String(el.className || "").includes("verdok-")) {
+            targets.push(el);
+          }
+        }
+      } catch {
+        // ignore selector issues on stub DOM
+      }
+    }
+    for (const el of targets.slice(0, 2)) {
+      if (el.offsetParent === null) continue;
+      const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!text || text.length < 3 || text.length > 260) continue;
+      const c = `${el.className || ""}`;
+      let variant = "info";
+      if (/danger|error|gagal|invalid|ditolak/i.test(`${c} ${text}`)) variant = "error";
+      else if (/warning|warn|perhatian|tahan|wajib/i.test(`${c} ${text}`)) variant = "warn";
+      else if (/success|berhasil|tersimpan|sukses/i.test(`${c} ${text}`)) variant = "success";
+      showSbsToast(text, variant, 3600);
+    }
+  }
+
   function isSltaSbsOverlayVisible() {
     return Boolean(
       typeof document.getElementById === "function" && document.getElementById(SLTA_SBS_OVERLAY_ID)
@@ -8421,6 +8613,7 @@
     sbsMatSelectOptionsCache.clear();
     sbsAutoLoadedOptionKeys.clear();
     sbsLoadingOptionsKinds.clear();
+    sbsRecentToastAt.clear();
     sbsPaneOverrideHash.transkrip = "";
     sbsPaneOverrideHash.surat_lamaran = "";
   }
@@ -8633,8 +8826,10 @@
     const viewer = kind === "transkrip" ? info.transkripViewer : info.lamaranViewer;
     const scope = findRealCardScopeForSbsKind(kind, btn, viewer);
     const toggle = getRealCardToggleEl(scope);
+    const docLabel = kind === "transkrip" ? "Transkrip" : "Surat Lamaran";
     if (!toggle || toggle.disabled) {
       scheduleSltaSbsSync(20);
+      showSbsToast(`⚠ Toggle ${docLabel} tidak tersedia atau sedang disabled`, "warn");
       return { ok: false, reason: "Toggle kartu tidak tersedia atau sedang disabled." };
     }
     const prevValid = toggle.valid;
@@ -8651,10 +8846,20 @@
     }
     scheduleSltaSbsSync(20);
     const finalState = isCardToggleCurrentlyValid(scope);
+    const changed = finalState.ok && finalState.valid !== prevValid;
+    if (ageGuardOpen) {
+      showSbsToast(`⛔ ${docLabel} ditahan oleh Guard — periksa peringatan!`, "error");
+    } else if (changed && finalState.valid) {
+      showSbsToast(`✓ ${docLabel} diset Valid`, "success");
+    } else if (changed && !finalState.valid) {
+      showSbsToast(`✗ ${docLabel} diset Tidak Valid`, "warn");
+    } else if (!changed) {
+      showSbsToast(`⚠ Status ${docLabel} tidak berubah`, "warn");
+    }
     return {
       ok: finalState.ok,
       valid: finalState.valid,
-      changed: finalState.ok && finalState.valid !== prevValid,
+      changed,
       blockedByGuard: ageGuardOpen,
     };
   }
@@ -8831,8 +9036,10 @@
     const viewer = kind === "transkrip" ? info.transkripViewer : info.lamaranViewer;
     const scope = findRealCardScopeForSbsKind(kind, btn, viewer);
     const sel = findRealTmsSelectForSbsCard(scope);
+    const docLabel = kind === "transkrip" ? "Transkrip" : "Surat Lamaran";
     if (!sel) {
       scheduleSltaSbsSync(20);
+      showSbsToast(`⚠ Dropdown alasan ${docLabel} tidak ditemukan`, "error");
       return { ok: false, reason: "Dropdown Alasan Tidak Valid tidak ditemukan." };
     }
     if (sel.isNative) {
@@ -8840,6 +9047,8 @@
       sel.el.dispatchEvent?.(new Event("input", { bubbles: true }));
       sel.el.dispatchEvent?.(new Event("change", { bubbles: true }));
       scheduleSltaSbsSync(30);
+      const optObj = Array.isArray(sel.options) ? sel.options.find((o) => o.value === selectedValue) : null;
+      showSbsToast(`✓ Alasan ${docLabel}: ${optObj?.text || selectedValue}`, "info");
       return { ok: true, selected: selectedValue };
     }
     const targetText = normalizeOptionText(selectedValue);
@@ -8847,6 +9056,7 @@
     sel.el.click?.();
     const found = await waitForCondition(() => findOpenedMatSelectPanel(sel.el), 1200, 40);
     if (!found?.options?.length) {
+      showSbsToast(`⚠ Opsi dropdown ${docLabel} tidak terbuka`, "error");
       return { ok: false, reason: "Opsi dropdown SSCASN tidak terbuka." };
     }
     const matchOpt =
@@ -8855,12 +9065,15 @@
     if (!matchOpt) {
       sbsSuppressEscapeUntil = Date.now() + 250;
       closeOpenSelectOverlay(found.panel);
+      showSbsToast(`⚠ Opsi "${targetText}" tidak ditemukan`, "error");
       return { ok: false, reason: `Opsi "${targetText}" tidak ditemukan.` };
     }
     matchOpt.click?.();
     await sleep(60);
     scheduleSltaSbsSync(40);
-    return { ok: true, selected: normalizeOptionText(matchOpt.textContent || matchOpt.innerText || "") };
+    const picked = normalizeOptionText(matchOpt.textContent || matchOpt.innerText || "");
+    showSbsToast(`✓ Alasan ${docLabel}: ${picked}`, "info");
+    return { ok: true, selected: picked };
   }
 
   function clickRealHighlightAction(viewerEl, action) {
@@ -9194,7 +9407,12 @@
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
       const realBtn = findRealFooterActionBtn("draft");
-      if (realBtn && !realBtn.disabled) realBtn.click?.();
+      if (!realBtn || realBtn.disabled) {
+        showSbsToast("⚠ Tombol Simpan Draf SSCASN tidak tersedia / disabled", "warn");
+        return;
+      }
+      showSbsToast("💾 Mengirim Simpan Draf...", "info");
+      realBtn.click?.();
     });
     const submitBtn = document.createElement("button");
     submitBtn.setAttribute("type", "button");
@@ -9205,7 +9423,11 @@
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
       const realBtn = findRealFooterActionBtn("submit");
-      if (!realBtn || realBtn.disabled) return;
+      if (!realBtn || realBtn.disabled) {
+        showSbsToast("⚠ Tombol Submit Verifikasi SSCASN tidak tersedia / disabled", "warn");
+        return;
+      }
+      showSbsToast("📤 Memproses Submit Verifikasi...", "info");
       realBtn.click?.();
       // Keep 2-PDF mode open so cancelling the confirmation dialog leaves the user right here;
       // confirmation dialogs (.cdk-overlay-container / .modal / .swal2-container) render on top.
@@ -9218,9 +9440,20 @@
     footer.appendChild(taWrap);
     footer.appendChild(actionRow);
 
+    const alertStrip = document.createElement("div");
+    alertStrip.className = "verdok-sbs-alert-strip is-hidden";
+    alertStrip.setAttribute("role", "alert");
+    alertStrip.setAttribute("data-verdok-sbs-alert", "1");
+
+    const toastStack = document.createElement("div");
+    toastStack.className = "verdok-sbs-toast-stack";
+    toastStack.setAttribute("data-verdok-sbs-toast-stack", "1");
+
     overlay.appendChild(topbar);
+    overlay.appendChild(alertStrip);
     overlay.appendChild(grid);
     overlay.appendChild(footer);
+    overlay.appendChild(toastStack);
     document.body.appendChild(overlay);
     document.body?.classList?.add?.("verdok-sbs-open");
 
@@ -9536,6 +9769,7 @@
     if (submitBtn) submitBtn.disabled = !realSubmit || Boolean(realSubmit.disabled);
 
     syncFloatingInspectorDockState();
+    syncSltaSbsAlertBanner();
     scheduleAutoOpenSltaSbsDocs(info);
     return { ok: true, active: true, key: info.key };
   }

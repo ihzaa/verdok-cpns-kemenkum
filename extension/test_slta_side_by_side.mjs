@@ -65,6 +65,13 @@ class StubElement {
     return child;
   }
 
+  prepend(child) {
+    if (child.parentElement) child.parentElement.removeChild(child);
+    child.parentElement = this;
+    this.children.unshift(child);
+    return child;
+  }
+
   insertBefore(child, refNode) {
     if (!refNode) return this.appendChild(child);
     if (child.parentElement) child.parentElement.removeChild(child);
@@ -217,9 +224,14 @@ function makeSandbox({ url = "https://verifikasi-sscasn.bkn.go.id/portal/verific
   };
 
   class FakeMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      FakeMutationObserver.instances.push(this);
+    }
     observe() {}
     disconnect() {}
   }
+  FakeMutationObserver.instances = [];
 
   const windowObj = {
     location: { href: url },
@@ -825,4 +837,82 @@ test("SLTA side-by-side stays open when loading/closing Angular mat-select optio
   await wait(120);
   assert.equal(opt1.clicks, 1);
   assert.ok(document.getElementById("verdok-sbs-overlay"));
+});
+
+test("SLTA side-by-side keeps Age/TMS alert banner and live action/SSCASN toasts visible", async () => {
+  const { sandbox, document, body, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  const { sl } = buildSltaDetailDom(body, { openViewers: true });
+  const realDraftBtn = new StubElement("button", { innerText: "SIMPAN DRAF" });
+  body.appendChild(realDraftBtn);
+
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+
+  const alertStrip = overlay.querySelector('[data-verdok-sbs-alert="1"]');
+  const toastStack = overlay.querySelector('[data-verdok-sbs-toast-stack="1"]');
+  assert.ok(alertStrip && toastStack);
+  assert.equal(alertStrip.classList.contains("is-hidden"), true);
+
+  // Trigger real Age/TMS Guard banner via SET_PAGE_TMS_GUARD_CONTEXT -> mirrors into alert strip
+  await sendMessage({
+    type: "SET_PAGE_TMS_GUARD_CONTEXT",
+    applicantKey: "3201010101010001",
+    jenjang: "SLTA",
+    source: "surat_lamaran",
+    tmsItems: [
+      {
+        key: "lamaran|2g",
+        tmsId: "2g",
+        title: "Format tidak sesuai",
+        cardKind: "surat_lamaran",
+        targetKind: "surat_lamaran",
+      },
+    ],
+  });
+  await wait(60);
+  assert.equal(alertStrip.classList.contains("is-hidden"), false, "alert strip must appear when guard banner is active");
+  assert.match(alertStrip.innerHTML || alertStrip.textContent, /TAHAN!/);
+
+  // Action feedback toast appears when toggling switch and clicking Simpan Draf
+  overlay.querySelector('[data-verdok-sbs-switch="surat_lamaran"]').click();
+  await wait(120);
+  assert.ok(
+    toastStack.children.some((t) => /Surat Lamaran diset Valid/i.test(t.textContent)),
+    "toggle switch must emit toast feedback"
+  );
+  overlay.querySelector('[data-verdok-sbs-draft="1"]').click();
+  assert.ok(
+    toastStack.children.some((t) => /Simpan Draf/i.test(t.textContent)),
+    "Simpan Draf must emit toast feedback"
+  );
+
+  // External SSCASN alert/toast inserted into page DOM gets mirrored into overlay toast stack
+  const extToast = new StubElement("div", {
+    className: "toast-success",
+    role: "alert",
+    innerText: "Berhasil menyimpan draf verifikasi",
+  });
+  body.appendChild(extToast);
+  for (const obs of sandbox.MutationObserver.instances) {
+    obs.cb([{ type: "childList", target: body, addedNodes: [extToast] }]);
+  }
+  assert.ok(
+    toastStack.children.some((t) => /Berhasil menyimpan draf verifikasi/i.test(t.textContent)),
+    "external SSCASN toast must mirror into 2-PDF toast stack"
+  );
+
+  // Clearing guard context hides alert strip again
+  await sendMessage({
+    type: "SET_PAGE_TMS_GUARD_CONTEXT",
+    applicantKey: "3201010101010001",
+    jenjang: "SLTA",
+    source: "surat_lamaran",
+    tmsItems: [],
+  });
+  await wait(60);
+  assert.equal(alertStrip.classList.contains("is-hidden"), true);
+  assert.equal(sl.cb.checked, true);
 });

@@ -1340,99 +1340,6 @@ function runVerification(opts = {}) {
   }
 }
 
-async function refreshExcelStatus() {
-  try {
-    const resp = await fetch(`${OCR_SERVER}/pelamar/status`, { signal: AbortSignal.timeout(2500) });
-    if (!resp.ok) return;
-    const m = await resp.json();
-    if (m.loaded) {
-      $("excelCountBadge").textContent = `${m.umum} Umum • ${m.khusus} Khusus`;
-      $("excelMetaText").textContent = `Sumber: ${m.source_file} (${m.updated_at})`;
-    } else {
-      $("excelCountBadge").textContent = "Belum dimuat";
-    }
-  } catch {
-    // offline
-  }
-}
-
-async function notifyDashboardRefresh() {
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id) return;
-    await chrome.tabs.sendMessage(tab.id, {
-      type: "REFRESH_DASHBOARD_BADGES",
-      hideKhusus: $("chkHideKhusus").checked,
-    });
-  } catch {
-    // tab may not be on SSCASN
-  }
-}
-
-async function triggerSyncStb() {
-  const btn = $("btnSyncStb");
-  btn.disabled = true;
-  $("excelMetaText").textContent = "Login SSO via kredensial STB & menarik Excel terbaru (10–30 dtk)...";
-  try {
-    const resp = await fetch(`${OCR_SERVER}/pelamar/sync-stb`, { method: "POST" });
-    const data = await resp.json().catch(() => ({}));
-    if (resp.ok && data.ok) {
-      showToast(`Berhasil muat ${data.meta.total} pelamar terbaru!`);
-      await refreshExcelStatus();
-      await notifyDashboardRefresh();
-    } else {
-      const msg = data.error || data.detail || `HTTP ${resp.status}`;
-      $("excelMetaText").textContent = `Gagal tarik STB: ${msg}`;
-    }
-  } catch (err) {
-    $("excelMetaText").textContent = `Local server belum jalan (${err.message}). Jalankan ./start.sh`;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function triggerLoadLocal() {
-  const btn = $("btnLoadLocal");
-  btn.disabled = true;
-  $("excelMetaText").textContent = "Membaca file export-data_pelamar*.xlsx terbaru di Downloads...";
-  try {
-    const resp = await fetch(`${OCR_SERVER}/pelamar/load-latest-local`, { method: "POST" });
-    const data = await resp.json().catch(() => ({}));
-    if (resp.ok && data.ok) {
-      showToast(`Berhasil muat ${data.meta.total} pelamar!`);
-      await refreshExcelStatus();
-      await notifyDashboardRefresh();
-    } else {
-      const msg = data.error || data.detail || `HTTP ${resp.status}`;
-      $("excelMetaText").textContent = `Gagal: ${msg}`;
-    }
-  } catch (err) {
-    $("excelMetaText").textContent = `Local server belum jalan (${err.message}). Jalankan ./start.sh`;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function triggerUploadExcel(file) {
-  $("excelMetaText").textContent = `Memproses "${file.name}"...`;
-  const fd = new FormData();
-  fd.append("file", file);
-  try {
-    const resp = await fetch(`${OCR_SERVER}/pelamar/upload-excel`, { method: "POST", body: fd });
-    const data = await resp.json().catch(() => ({}));
-    if (resp.ok && data.ok) {
-      showToast(`Berhasil muat ${data.meta.total} pelamar!`);
-      await refreshExcelStatus();
-      await notifyDashboardRefresh();
-    } else {
-      const msg = data.error || data.detail || `HTTP ${resp.status}`;
-      $("excelMetaText").textContent = `Gagal: ${msg}`;
-    }
-  } catch (err) {
-    $("excelMetaText").textContent = `Local server belum jalan (${err.message}). Jalankan ./start.sh`;
-  }
-}
-
 function mapJenisFormasi(raw) {
   const up = (raw || "").toUpperCase();
   if (up.includes("LULUSAN TERBAIK") || up.includes("CUM LAUDE")) return "Cum Laude";
@@ -6162,7 +6069,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const wrapS1 = $("wrapS1TargetJabatan");
     const btnSltaPill = $("btnModeSlta");
     const btnS1Pill = $("btnModeS1");
-    const filterBtn = $("btnFilterSlta");
     const quickBtn = $("btnQuickSlta");
     const lblTr = $("lblAutoValidTranskrip");
 
@@ -6180,11 +6086,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       titleEl.innerHTML = isS1
         ? "🤖 Auto S-1 Umum <small>(Buka & Scan Otomatis • Submit/F5 Manual)</small>"
         : "🤖 Auto SLTA <small>(Buka & Scan Otomatis • Submit/F5 Manual)</small>";
-    }
-    if (filterBtn) {
-      filterBtn.textContent = isS1
-        ? `⚡ 1-Klik Filter: ${getActiveS1TargetLabel()} + Umum`
-        : "⚡ 1-Klik Filter: Belum Verifikasi + Pengadministrasi Perkantoran + Umum";
     }
     if (quickBtn) {
       quickBtn.textContent = isS1
@@ -8503,13 +8404,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (fi.files?.[0]) sendFileToOcr(fi.files[0]);
   });
 
-  // Excel Pelamar (by-request) controls
-  $("btnSyncStb").addEventListener("click", triggerSyncStb);
-  $("btnLoadLocal").addEventListener("click", triggerLoadLocal);
-  $("btnUploadExcel").addEventListener("click", () => $("excelFileInput").click());
-  $("excelFileInput").addEventListener("change", () => {
-    if ($("excelFileInput").files?.[0]) triggerUploadExcel($("excelFileInput").files[0]);
-  });
   chrome.runtime?.onMessage?.addListener?.((msg, sender) => {
     const senderTabId = sender?.tab?.id ?? null;
     const senderWindowId = sender?.tab?.windowId ?? null;
@@ -8633,7 +8527,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   chrome.storage?.local?.get(
     [
-      "hideKhusus",
       "autoValidTranskrip",
       "autoValidSuratLamaran",
       "autoSelectTmsReason",
@@ -8663,7 +8556,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       DAILY_COUNTER_STORAGE_KEY,
     ],
     (res) => {
-      $("chkHideKhusus").checked = Boolean(res?.hideKhusus);
       if ($("chkAutoValidTranskrip")) {
         $("chkAutoValidTranskrip").checked =
           typeof res?.autoValidTranskrip === "boolean" ? res.autoValidTranskrip : true;
@@ -8769,11 +8661,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
     }
   );
-  $("chkHideKhusus").addEventListener("change", () => {
-    const val = $("chkHideKhusus").checked;
-    chrome.storage?.local?.set({ hideKhusus: val });
-    notifyDashboardRefresh();
-  });
   if ($("chkAutoValidTranskrip")) {
     $("chkAutoValidTranskrip").addEventListener("change", () => {
       chrome.storage?.local?.set({ autoValidTranskrip: $("chkAutoValidTranskrip").checked });
@@ -9015,40 +8902,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     });
   }
 
-  $("btnFilterSlta").addEventListener("click", async () => {
-    const btn = $("btnFilterSlta");
-    const st = $("filterStatus");
-    const isS1 = autoMode === "s1";
-    const filterMsg = isS1
-      ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan }
-      : { type: "APPLY_SLTA_UMUM_FILTER" };
-    btn.disabled = true;
-    st.textContent = isS1
-      ? `Menerapkan filter ${getActiveS1TargetLabel()} & Formasi: UMUM...`
-      : "Menerapkan filter Status: BELUM_VERIFIKASI, Jabatan: PENGADMINISTRASI PERKANTORAN & Formasi: UMUM...";
-    try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tab?.id) throw new Error("Tab aktif tidak ditemukan.");
-      let resp;
-      try {
-        resp = await chrome.tabs.sendMessage(tab.id, filterMsg);
-      } catch {
-        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
-        resp = await chrome.tabs.sendMessage(tab.id, filterMsg);
-      }
-      if (resp?.ok) {
-        st.textContent = resp.message || "Filter diterapkan!";
-        showToast(isS1 ? "Filter S-1 Umum diterapkan!" : "Filter SLTA Umum diterapkan!");
-      } else {
-        st.textContent = resp?.error || resp?.message || "Gagal menerapkan filter.";
-      }
-    } catch (err) {
-      st.textContent = `Gagal: ${err.message}`;
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
   // Auto-Relogin SSO MyASN Panel (Opt-in)
   initSsoReloginPanel();
 
@@ -9059,7 +8912,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   runVerification();
   checkOcrHealth();
-  refreshExcelStatus();
   setInterval(checkOcrHealth, 10000);
 }
 

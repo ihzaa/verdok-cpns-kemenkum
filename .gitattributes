@@ -1,0 +1,4 @@
+# Enforce consistent line endings across macOS, Linux, and Windows
+*.sh text eol=lf
+*.command text eol=lf
+*.bat text eol=crlf

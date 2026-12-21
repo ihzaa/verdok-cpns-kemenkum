@@ -4394,14 +4394,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const MIN_STANDBY_TABS = 2;
   const MAX_STANDBY_TABS = 20;
   const DEFAULT_STANDBY_TABS = 5;
-  const MAX_PREBOOK_TABS = 30;
-  const PREBOOK_QUEUE_TTL_MS = 10 * 60 * 1000;
   let autoSltaMultiTabEnabled = false;
   let autoSltaStandbyTarget = DEFAULT_STANDBY_TABS;
-  let autoSltaPreBookEnabled = false;
-  let autoSltaPreBookTarget = DEFAULT_STANDBY_TABS + 1;
-  const preBookQueue = [];
-  let drainingPreBookPromise = null;
   let standbyWindowId = null;
   let standbyListUrl = "";
   let autoStartUrl = "";
@@ -4766,59 +4760,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return Math.min(MAX_STANDBY_TABS, Math.max(MIN_STANDBY_TABS, parsed));
   }
 
-  function clampPreBookCount(val, standbyCount = autoSltaStandbyTarget) {
-    const minBook = Math.min(MAX_PREBOOK_TABS, clampStandbyTabCount(standbyCount) + 1);
-    const parsed = parseInt(String(val ?? ""), 10);
-    if (!Number.isFinite(parsed)) return minBook;
-    return Math.min(MAX_PREBOOK_TABS, Math.max(minBook, parsed));
-  }
-
   function isMultiTabSltaActive() {
     if (autoMode !== "slta") return false;
     return $("chkAutoSltaMultiTab")
       ? Boolean($("chkAutoSltaMultiTab").checked)
       : autoSltaMultiTabEnabled;
-  }
-
-  function isPreBookSltaActive() {
-    if (!isMultiTabSltaActive()) return false;
-    return $("chkAutoSltaPreBook")
-      ? Boolean($("chkAutoSltaPreBook").checked)
-      : autoSltaPreBookEnabled;
-  }
-
-  function getEffectiveSltaLockTarget() {
-    if (!isMultiTabSltaActive()) return 1;
-    if (!isPreBookSltaActive()) return autoSltaStandbyTarget;
-    return clampPreBookCount(autoSltaPreBookTarget, autoSltaStandbyTarget);
-  }
-
-  function getPreBookReserveTarget() {
-    if (!isPreBookSltaActive()) return 0;
-    return Math.max(0, getEffectiveSltaLockTarget() - autoSltaStandbyTarget);
-  }
-
-  function syncPreBookCountDropdown({ persistIfClamped = false } = {}) {
-    const prevTarget = autoSltaPreBookTarget;
-    const minBook = Math.min(MAX_PREBOOK_TABS, autoSltaStandbyTarget + 1);
-    autoSltaPreBookTarget = clampPreBookCount(autoSltaPreBookTarget, autoSltaStandbyTarget);
-    const sel = $("inAutoSltaPreBookCount");
-    if (sel) {
-      if (typeof document !== "undefined" && typeof document.createElement === "function") {
-        sel.innerHTML = "";
-        for (let n = minBook; n <= MAX_PREBOOK_TABS; n += 1) {
-          const opt = document.createElement("option");
-          opt.value = String(n);
-          opt.textContent = `${n} pelamar (+${n - autoSltaStandbyTarget})`;
-          sel.appendChild(opt);
-        }
-      }
-      sel.value = String(autoSltaPreBookTarget);
-    }
-    if (persistIfClamped && autoSltaPreBookTarget !== prevTarget) {
-      chrome.storage?.local?.set?.({ autoSltaPreBookCount: autoSltaPreBookTarget });
-    }
-    return autoSltaPreBookTarget;
   }
 
   function isAutoNotifSoundEnabled() {
@@ -5704,13 +5650,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if (nik) nikSet.add(nik);
       if (noReg) regSet.add(noReg);
     }
-    for (const booked of preBookQueue) {
-      if (!booked) continue;
-      const nik = String(booked.nik || "").trim();
-      const noReg = String(booked.noRegister || "").trim();
-      if (nik) nikSet.add(nik);
-      if (noReg) regSet.add(noReg);
-    }
     return {
       excludeNiks: Array.from(nikSet),
       excludeRegs: Array.from(regSet),
@@ -5840,10 +5779,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaRefreshSweepCount + 1 <= AUTO_LIST_REFRESH_MAX_SWEEPS &&
       !(autoMode === "s1" && (isAnyS1HuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0));
     const sltaCap = autoMode === "slta" ? getValidCapturedSltaFilter() : null;
-    const lockTarget = getEffectiveSltaLockTarget();
     const maxExtraWins =
       autoMode === "slta" && isMultiTabSltaActive() && Boolean(autoApiDirectEnabled)
-        ? Math.max(0, lockTarget - Math.max(1, tabPool.size) - preBookQueue.length)
+        ? Math.max(0, autoSltaStandbyTarget - Math.max(1, tabPool.size))
         : 0;
     return {
       enabled: Boolean(autoSltaEnabled),
@@ -6231,11 +6169,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (card) card.classList.toggle("mode-s1", isS1);
     if (wrapS1) wrapS1.classList.toggle("hidden", !isS1);
     const wrapMultiTab = $("wrapSltaMultiTab");
-    const wrapPreBook = $("wrapSltaPreBook");
     const multiTabOn = isMultiTabSltaActive();
     if (wrapMultiTab) wrapMultiTab.classList.toggle("hidden", isS1);
-    if (wrapPreBook) wrapPreBook.classList.toggle("hidden", isS1);
-    syncPreBookCountDropdown();
     updateMultiTabBadge();
     renderS1TmsHuntUi();
     if (btnSltaPill) btnSltaPill.classList.toggle("active", !isS1);
@@ -6303,47 +6238,30 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   function updateMultiTabBadge() {
     const multiTabBadge = $("sltaMultiTabBadge");
-    const preBookBadge = $("sltaPreBookBadge");
+    if (!multiTabBadge) return;
     const multiTabOn = isMultiTabSltaActive();
-    const preBookOn = isPreBookSltaActive();
-    if (multiTabBadge) {
-      if (!multiTabOn) {
-        multiTabBadge.textContent = "";
-        multiTabBadge.classList.add("hidden");
-      } else {
-        if (tabPool.size > 0 || ocrRunningTabId !== null || ocrQueue.length > 0) {
-          let readyCount = 0;
-          for (const [tid, entry] of tabPool.entries()) {
-            if (entry?.stage === "ready" || tabResultsCache.get(tid)?.stage === "ready") {
-              readyCount += 1;
-            }
-          }
-          const queueInfo = ocrRunningTabId !== null
-            ? ` • OCR ${ocrQueue.length + 1}`
-            : ocrQueue.length > 0
-            ? ` • antri ${ocrQueue.length}`
-            : "";
-          multiTabBadge.textContent = `(${readyCount}/${autoSltaStandbyTarget} siap${queueInfo})`;
-        } else {
-          multiTabBadge.textContent = `(${autoSltaStandbyTarget} tab)`;
-        }
-        multiTabBadge.classList.remove("hidden");
-      }
+    if (!multiTabOn) {
+      multiTabBadge.textContent = "";
+      multiTabBadge.classList.add("hidden");
+      return;
     }
-    if (preBookBadge) {
-      if (!preBookOn && preBookQueue.length === 0) {
-        preBookBadge.textContent = "";
-        preBookBadge.classList.add("hidden");
-      } else {
-        const reserveTarget = getPreBookReserveTarget();
-        if (preBookQueue.length > 0 || tabPool.size > 0) {
-          preBookBadge.textContent = `(${preBookQueue.length}/${reserveTarget} cadangan)`;
-        } else {
-          preBookBadge.textContent = `(+${reserveTarget} cadangan)`;
+    if (tabPool.size > 0 || ocrRunningTabId !== null || ocrQueue.length > 0) {
+      let readyCount = 0;
+      for (const [tid, entry] of tabPool.entries()) {
+        if (entry?.stage === "ready" || tabResultsCache.get(tid)?.stage === "ready") {
+          readyCount += 1;
         }
-        preBookBadge.classList.remove("hidden");
       }
+      const queueInfo = ocrRunningTabId !== null
+        ? ` • OCR ${ocrQueue.length + 1}`
+        : ocrQueue.length > 0
+        ? ` • antri ${ocrQueue.length}`
+        : "";
+      multiTabBadge.textContent = `(${readyCount}/${autoSltaStandbyTarget} siap${queueInfo})`;
+    } else {
+      multiTabBadge.textContent = `(${autoSltaStandbyTarget} tab)`;
     }
+    multiTabBadge.classList.remove("hidden");
   }
 
   function setActiveOcrLoader(text) {
@@ -6699,7 +6617,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return Boolean(
       autoSltaEnabled &&
       isMultiTabSltaActive() &&
-      (autoApiDirectEnabled || isPreBookSltaActive()) &&
+      autoApiDirectEnabled &&
       standbyListUrl &&
       getValidCapturedSltaFilter() &&
       pickPreLockRelayTabId() !== null
@@ -6762,132 +6680,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if (cleanId && entry.preLockPayload?.id && String(entry.preLockPayload.id).trim() === cleanId) return true;
     }
     return false;
-  }
-
-  function hasApplicantInPreBookQueue({ id = "", nik = "", noRegister = "" } = {}) {
-    const cleanId = String(id || "").trim();
-    const cleanNik = String(nik || "").trim();
-    const cleanReg = String(noRegister || "").trim();
-    for (const item of preBookQueue) {
-      if (!item) continue;
-      if (cleanNik && item.nik && String(item.nik).trim() === cleanNik) return true;
-      if (cleanReg && item.noRegister && String(item.noRegister).trim() === cleanReg) return true;
-      if (cleanId && item.id && String(item.id).trim() === cleanId) return true;
-    }
-    return false;
-  }
-
-  function prunePreBookQueue() {
-    if (preBookQueue.length === 0) return 0;
-    const nowTs = Date.now();
-    let removed = 0;
-    for (let i = preBookQueue.length - 1; i >= 0; i -= 1) {
-      const item = preBookQueue[i];
-      const ageMs = nowTs - (Number(item?.bookedAt) || 0);
-      const expired = !item || !item.id || !item.responseText || !item.winningItem || ageMs > PREBOOK_QUEUE_TTL_MS;
-      const inPool =
-        !expired &&
-        hasApplicantInTabPool({ id: item.id, nik: item.nik, noRegister: item.noRegister });
-      if (expired || inPool) {
-        preBookQueue.splice(i, 1);
-        removed += 1;
-      }
-    }
-    if (removed > 0) updateMultiTabBadge();
-    return removed;
-  }
-
-  function enqueuePreBookedWin(win, { fallbackCap = null } = {}) {
-    if (!win || !win.id || !win.responseText || !win.winningItem) return false;
-    prunePreBookQueue();
-    const nik = String(win.nik || "").trim();
-    const noRegister = String(win.noRegister || "").trim();
-    if (
-      hasApplicantInTabPool({ id: win.id, nik, noRegister }) ||
-      hasApplicantInPreBookQueue({ id: win.id, nik, noRegister })
-    ) {
-      return false;
-    }
-    preBookQueue.push({
-      id: win.id,
-      nik,
-      noRegister,
-      nama: win.nama || "",
-      winningItem: win.winningItem,
-      responseText: win.responseText,
-      filterResponseTemplate: win.filterResponseTemplate || fallbackCap?.filterResponseTemplate || "[]",
-      filterReq: win.filterReq || fallbackCap?.filterReq || null,
-      apiBase: win.apiBase || fallbackCap?.apiBase || "",
-      bookedAt: Date.now(),
-    });
-    updateMultiTabBadge();
-    return true;
-  }
-
-  async function drainPreBookQueueToStandbyTabs({ epoch = multiTabSessionEpoch } = {}) {
-    if (drainingPreBookPromise) {
-      return await drainingPreBookPromise;
-    }
-    const run = async () => {
-      let opened = 0;
-      prunePreBookQueue();
-      while (
-        epoch === multiTabSessionEpoch &&
-        autoSltaEnabled &&
-        isMultiTabSltaActive() &&
-        standbyListUrl &&
-        tabPool.size < autoSltaStandbyTarget &&
-        preBookQueue.length > 0
-      ) {
-        const nextWin = preBookQueue.shift();
-        updateMultiTabBadge();
-        const tid = await spawnPreLockStandbyTabFromWin(nextWin, {
-          fallbackCap: getValidCapturedSltaFilter(),
-          epoch,
-        });
-        if (tid) {
-          opened += 1;
-        } else if (
-          epoch === multiTabSessionEpoch &&
-          autoSltaEnabled &&
-          isMultiTabSltaActive() &&
-          tabPool.size >= autoSltaStandbyTarget &&
-          nextWin &&
-          !hasApplicantInTabPool({ id: nextWin.id, nik: nextWin.nik, noRegister: nextWin.noRegister })
-        ) {
-          // Pool became full while awaiting tab create — put the booked win back at front
-          preBookQueue.unshift(nextWin);
-          updateMultiTabBadge();
-          break;
-        }
-      }
-      return opened;
-    };
-    drainingPreBookPromise = run().finally(() => {
-      drainingPreBookPromise = null;
-    });
-    return await drainingPreBookPromise;
-  }
-
-  async function handleIncomingPreLockWin(win, { fallbackCap = null, epoch = multiTabSessionEpoch } = {}) {
-    if (!win || !win.id || !win.responseText || !win.winningItem) return null;
-    if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) return null;
-    if (tabPool.size < autoSltaStandbyTarget) {
-      const tid = await spawnPreLockStandbyTabFromWin(win, { fallbackCap, epoch });
-      if (tid) return tid;
-    }
-    const lockTarget = getEffectiveSltaLockTarget();
-    prunePreBookQueue();
-    if (isPreBookSltaActive() && tabPool.size + preBookQueue.length < lockTarget) {
-      const queued = enqueuePreBookedWin(win, { fallbackCap });
-      if (queued) {
-        const nik = String(win.nik || "").trim();
-        preLockStatusText = `🎯 [Booking API] NIK ${nik || win.id} di-booking (${tabPool.size} tab + ${preBookQueue.length}/${getPreBookReserveTarget()} cadangan siap ganti)`;
-        setAutoSltaStatus(preLockStatusText);
-        return "booked";
-      }
-    }
-    return null;
   }
 
   async function spawnPreLockStandbyTabFromWin(win, { fallbackCap = null, epoch = multiTabSessionEpoch } = {}) {
@@ -6972,14 +6764,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   async function pumpStandbyApiPreLock() {
     if (preLockPumpRunning) return;
     if (!canUseStandbyApiPreLock()) return;
-    prunePreBookQueue();
-    const initialLockTarget = getEffectiveSltaLockTarget();
-    if (
-      activeRoamTabId !== null ||
-      (tabPool.size >= autoSltaStandbyTarget && tabPool.size + preBookQueue.length >= initialLockTarget)
-    ) {
-      return;
-    }
+    if (activeRoamTabId !== null || tabPool.size >= autoSltaStandbyTarget) return;
     if (Date.now() < preLockCooldownUntil) return;
 
     const epoch = multiTabSessionEpoch;
@@ -6989,33 +6774,21 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         epoch === multiTabSessionEpoch &&
         autoSltaEnabled &&
         isMultiTabSltaActive() &&
-        (autoApiDirectEnabled || isPreBookSltaActive()) &&
-        activeRoamTabId === null
+        autoApiDirectEnabled &&
+        activeRoamTabId === null &&
+        tabPool.size < autoSltaStandbyTarget
       ) {
-        prunePreBookQueue();
-        if (tabPool.size < autoSltaStandbyTarget && preBookQueue.length > 0) {
-          await drainPreBookQueueToStandbyTabs({ epoch });
-          if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isMultiTabSltaActive()) break;
-        }
-        const lockTarget = getEffectiveSltaLockTarget();
-        const totalLocked = tabPool.size + preBookQueue.length;
-        if (tabPool.size >= autoSltaStandbyTarget && totalLocked >= lockTarget) break;
-
         const cap = getValidCapturedSltaFilter();
         const relayTabId = pickPreLockRelayTabId();
         if (!cap || !relayTabId || !standbyListUrl) break;
 
         const { excludeNiks, excludeRegs } = getCombinedExcludeLists(null);
-        const slotsNeeded = Math.max(1, lockTarget - totalLocked);
-        const slotNum = totalLocked + 1;
-        if (tabPool.size >= autoSltaStandbyTarget && isPreBookSltaActive()) {
-          preLockStatusText = `🎯 [Booking API] Mem-booking ${slotsNeeded} cadangan pelamar (${totalLocked}/${lockTarget} terkunci) agar siap ganti tab...`;
-        } else {
-          preLockStatusText =
-            slotsNeeded > 1
-              ? `⚡ [Pre-Lock API] Memburu ${slotsNeeded} slot paralel (${slotNum}–${lockTarget}/${lockTarget}) langsung via API...`
-              : `⚡ [Pre-Lock API] Mengunci slot ${slotNum}/${lockTarget} langsung via API (tanpa tunggu halaman)...`;
-        }
+        const slotsNeeded = Math.max(1, autoSltaStandbyTarget - tabPool.size);
+        const slotNum = tabPool.size + 1;
+        preLockStatusText =
+          slotsNeeded > 1
+            ? `⚡ [Pre-Lock API] Memburu ${slotsNeeded} slot paralel (${slotNum}–${autoSltaStandbyTarget}/${autoSltaStandbyTarget}) langsung via API...`
+            : `⚡ [Pre-Lock API] Mengunci slot ${slotNum}/${autoSltaStandbyTarget} langsung via API (tanpa tunggu halaman)...`;
         setAutoSltaStatus(preLockStatusText);
 
         let res = null;
@@ -7041,7 +6814,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           epoch !== multiTabSessionEpoch ||
           !autoSltaEnabled ||
           !isMultiTabSltaActive() ||
-          (!autoApiDirectEnabled && !isPreBookSltaActive())
+          !autoApiDirectEnabled
         ) {
           break;
         }
@@ -7074,52 +6847,24 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           break;
         }
 
-        const currentLockTarget = getEffectiveSltaLockTarget();
-        if (tabPool.size >= autoSltaStandbyTarget && tabPool.size + preBookQueue.length >= currentLockTarget) {
-          break;
-        }
+        if (tabPool.size >= autoSltaStandbyTarget) break;
 
         const winsList = Array.isArray(res.wins) && res.wins.length > 0 ? res.wins : [res];
-        const openSlotsNeeded = Math.max(0, autoSltaStandbyTarget - tabPool.size);
-        const winsForTabs = winsList.slice(0, openSlotsNeeded);
-        const winsForReserve = winsList.slice(openSlotsNeeded);
-        let handledAny = false;
-
-        if (winsForTabs.length > 0) {
-          const openedIds = await Promise.all(
-            winsForTabs.map((w) => spawnPreLockStandbyTabFromWin(w, { fallbackCap: cap, epoch }))
-          );
-          for (let i = 0; i < openedIds.length; i += 1) {
-            if (openedIds[i]) {
-              handledAny = true;
-            } else if (
-              isPreBookSltaActive() &&
-              tabPool.size + preBookQueue.length < getEffectiveSltaLockTarget() &&
-              enqueuePreBookedWin(winsForTabs[i], { fallbackCap: cap })
-            ) {
-              handledAny = true;
-            }
-          }
+        let openedAny = false;
+        const openedIds = await Promise.all(
+          winsList.map((w) => spawnPreLockStandbyTabFromWin(w, { fallbackCap: cap, epoch }))
+        );
+        for (const tid of openedIds) {
+          if (tid) openedAny = true;
         }
-        if (winsForReserve.length > 0 && isPreBookSltaActive()) {
-          for (const w of winsForReserve) {
-            if (tabPool.size + preBookQueue.length >= getEffectiveSltaLockTarget()) break;
-            if (enqueuePreBookedWin(w, { fallbackCap: cap })) {
-              handledAny = true;
-              const nik = String(w.nik || "").trim();
-              preLockStatusText = `🎯 [Booking API] NIK ${nik || w.id} di-booking (${tabPool.size} tab + ${preBookQueue.length}/${getPreBookReserveTarget()} cadangan siap ganti)`;
-              setAutoSltaStatus(preLockStatusText);
-            }
-          }
-        }
-        if (!handledAny) {
+        if (!openedAny) {
           preLockCooldownUntil = Date.now() + 300;
           break;
         }
       }
     } finally {
       preLockPumpRunning = false;
-      if (tabPool.size >= autoSltaStandbyTarget && tabPool.size + preBookQueue.length >= getEffectiveSltaLockTarget()) {
+      if (tabPool.size >= autoSltaStandbyTarget) {
         preLockStatusText = "";
       }
     }
@@ -7127,30 +6872,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   async function triggerStandbySlotFill() {
     if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
-    if (activeRoamTabId !== null) return null;
-    prunePreBookQueue();
-    const lockTarget = getEffectiveSltaLockTarget();
-    if (tabPool.size < autoSltaStandbyTarget && preBookQueue.length > 0) {
-      const opened = await drainPreBookQueueToStandbyTabs({ epoch: multiTabSessionEpoch });
-      if (opened > 0 && canUseStandbyApiPreLock() && tabPool.size + preBookQueue.length < lockTarget) {
-        void pumpStandbyApiPreLock();
-      }
-      if (tabPool.size >= autoSltaStandbyTarget) {
-        return "prebook_drained";
-      }
-    }
-    if (tabPool.size < autoSltaStandbyTarget) {
-      if (canUseStandbyApiPreLock()) {
-        void pumpStandbyApiPreLock();
-        return "prelock";
-      }
-      return await spawnNextStandbyListTab();
-    }
-    if (isPreBookSltaActive() && tabPool.size + preBookQueue.length < lockTarget && canUseStandbyApiPreLock()) {
+    if (activeRoamTabId !== null || tabPool.size >= autoSltaStandbyTarget) return null;
+    if (canUseStandbyApiPreLock()) {
       void pumpStandbyApiPreLock();
-      return "prebook";
+      return "prelock";
     }
-    return null;
+    return await spawnNextStandbyListTab();
   }
 
   async function reconcilePreLockTabs() {
@@ -7350,8 +7077,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaEnabled &&
       isMultiTabSltaActive() &&
       activeRoamTabId === null &&
-      (tabPool.size < autoSltaStandbyTarget ||
-        (isPreBookSltaActive() && tabPool.size + preBookQueue.length < getEffectiveSltaLockTarget()))
+      tabPool.size < autoSltaStandbyTarget
     ) {
       void triggerStandbySlotFill();
     }
@@ -7450,9 +7176,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           } catch {
             // tab already closed by user
           }
-          if (activeRoamTabId === null && tabPool.size < autoSltaStandbyTarget) {
-            void triggerStandbySlotFill();
-          }
         } else {
           tabPool.set(tabId, {
             tabId,
@@ -7474,7 +7197,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   if (typeof globalThis !== "undefined") {
     globalThis.tabPool = tabPool;
-    globalThis.preBookQueue = preBookQueue;
     globalThis.tabResultsCache = tabResultsCache;
     globalThis.ocrQueue = ocrQueue;
     globalThis.pendingDetailCloseByTab = pendingDetailCloseByTab;
@@ -7489,13 +7211,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.getCombinedExcludeLists = getCombinedExcludeLists;
     globalThis.spawnNextStandbyListTab = spawnNextStandbyListTab;
     globalThis.pumpStandbyApiPreLock = pumpStandbyApiPreLock;
-    globalThis.triggerStandbySlotFill = triggerStandbySlotFill;
-    globalThis.clampPreBookCount = clampPreBookCount;
-    globalThis.syncPreBookCountDropdown = syncPreBookCountDropdown;
-    globalThis.enqueuePreBookedWin = enqueuePreBookedWin;
-    globalThis.drainPreBookQueueToStandbyTabs = drainPreBookQueueToStandbyTabs;
-    globalThis.getEffectiveSltaLockTarget = getEffectiveSltaLockTarget;
-    globalThis.getPreBookReserveTarget = getPreBookReserveTarget;
     globalThis.reconcilePreLockTabs = reconcilePreLockTabs;
     globalThis.deliverPreLockPayloadToTab = deliverPreLockPayloadToTab;
     globalThis.saveCapturedSltaFilter = saveCapturedSltaFilter;
@@ -7543,8 +7258,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     preLockPumpRunning = false;
     preLockCooldownUntil = 0;
     preLockStatusText = "";
-    preBookQueue.length = 0;
-    drainingPreBookPromise = null;
     reconcilingPreLockTabIds.clear();
     abortAllS1Requests();
     if (autoSltaPollTimer) {
@@ -7764,19 +7477,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         await reconcileDetailTabsReturnedToList();
         await reconcilePreLockTabs();
         if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
-        const lockTarget = getEffectiveSltaLockTarget();
-        if (
-          activeRoamTabId === null &&
-          (tabPool.size < autoSltaStandbyTarget ||
-            (isPreBookSltaActive() && tabPool.size + preBookQueue.length < lockTarget))
-        ) {
+        if (activeRoamTabId === null && tabPool.size < autoSltaStandbyTarget) {
           await triggerStandbySlotFill();
           if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
         }
         if (activeRoamTabId === null) {
           updateMultiTabBadge();
           const openingCount = countPreLockOpeningTabs();
-          const reserveTarget = getPreBookReserveTarget();
           if (tabPool.size === 0) {
             setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
           } else if (preLockPumpRunning && preLockStatusText) {
@@ -7788,11 +7495,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             );
           } else if (openingCount > 0) {
             setAutoSltaStatus(
-              `⚡ Pool penuh (${tabPool.size}/${autoSltaStandbyTarget} tab${reserveTarget > 0 ? ` • 🎯 ${preBookQueue.length}/${reserveTarget} booking` : ""}) — ${openingCount} tab pre-lock sedang membuka /detail paralel...`
-            );
-          } else if (reserveTarget > 0) {
-            setAutoSltaStatus(
-              `✅ Pool standby penuh (${tabPool.size}/${autoSltaStandbyTarget} tab • 🎯 ${preBookQueue.length}/${reserveTarget} booking siap ganti) — menunggu OCR & verifikasi manual.`
+              `⚡ Pool penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — ${openingCount} tab pre-lock sedang membuka /detail paralel...`
             );
           } else {
             setAutoSltaStatus(
@@ -8378,11 +8081,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           resetTransientListRoamState();
           updateMultiTabBadge();
           const fillMode = await triggerStandbySlotFill();
-          if (fillMode === "prebook_drained") {
-            setAutoSltaStatus(
-              `🎯 Pelamar SLTA ditemukan (${tabPool.size}/${autoSltaStandbyTarget} tab) — tab pengganti dibuka instan dari antrean Booking (${preBookQueue.length} tersisa)...`
-            );
-          } else if (fillMode === "prelock" || fillMode === "prebook") {
+          if (fillMode === "prelock") {
             setAutoSltaStatus(
               preLockStatusText ||
                 `⚡ Pelamar SLTA ditemukan (${tabPool.size}/${autoSltaStandbyTarget} tab) — langsung Pre-Lock API paralel...`
@@ -8875,21 +8574,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         autoSltaEnabled &&
         isMultiTabSltaActive() &&
         activeRoamTabId === null &&
-        (tabPool.size < autoSltaStandbyTarget ||
-          (isPreBookSltaActive() && tabPool.size + preBookQueue.length < getEffectiveSltaLockTarget()))
+        tabPool.size < autoSltaStandbyTarget
       ) {
         void triggerStandbySlotFill();
       }
     } else if (msg?.type === "SSCASN_API_BONUS_LOCK_WON" && autoSltaEnabled) {
-      if (
-        isMultiTabSltaActive() &&
-        (autoApiDirectEnabled || isPreBookSltaActive()) &&
-        tabPool.size + preBookQueue.length < getEffectiveSltaLockTarget()
-      ) {
+      if (isMultiTabSltaActive() && autoApiDirectEnabled && tabPool.size < autoSltaStandbyTarget) {
         if (!standbyListUrl && sender?.tab?.url) {
           standbyListUrl = autoStartUrl || deriveListUrlFromDetail(sender.tab.url);
         }
-        void handleIncomingPreLockWin(msg, {
+        void spawnPreLockStandbyTabFromWin(msg, {
           fallbackCap: getValidCapturedSltaFilter(),
           epoch: multiTabSessionEpoch,
         });
@@ -8960,8 +8654,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoNotifSound",
       "autoSltaMultiTab",
       "autoSltaStandbyCount",
-      "autoSltaPreBook",
-      "autoSltaPreBookCount",
       "autoRapidBurst",
       "autoApiDirect",
       "autoPickOrder",
@@ -9034,8 +8726,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         typeof res?.autoNotifSound === "boolean" ? res.autoNotifSound : true;
       autoSltaMultiTabEnabled = Boolean(res?.autoSltaMultiTab);
       autoSltaStandbyTarget = clampStandbyTabCount(res?.autoSltaStandbyCount);
-      autoSltaPreBookEnabled = Boolean(res?.autoSltaPreBook);
-      autoSltaPreBookTarget = clampPreBookCount(res?.autoSltaPreBookCount, autoSltaStandbyTarget);
       autoRapidBurstEnabled = Boolean(res?.autoRapidBurst);
       autoApiDirectEnabled = Boolean(res?.autoApiDirect);
       autoPickOrderExplicit = typeof res?.autoPickOrder === "string" && Boolean(res.autoPickOrder.trim());
@@ -9060,8 +8750,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
       if ($("chkAutoSltaMultiTab")) $("chkAutoSltaMultiTab").checked = autoSltaMultiTabEnabled;
       if ($("inAutoSltaStandbyCount")) $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
-      if ($("chkAutoSltaPreBook")) $("chkAutoSltaPreBook").checked = autoSltaPreBookEnabled;
-      syncPreBookCountDropdown();
       if ($("chkAutoRapidBurst")) $("chkAutoRapidBurst").checked = autoRapidBurstEnabled;
       if ($("chkAutoApiDirect")) $("chkAutoApiDirect").checked = autoApiDirectEnabled;
       if ($("inAutoPickOrder")) $("inAutoPickOrder").value = autoPickOrder;
@@ -9227,59 +8915,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaStandbyTarget = clampStandbyTabCount($("inAutoSltaStandbyCount").value);
       $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
       chrome.storage?.local?.set?.({ autoSltaStandbyCount: autoSltaStandbyTarget });
-      syncPreBookCountDropdown({ persistIfClamped: true });
       updateAutoSltaUi();
       if (autoSltaEnabled && isMultiTabSltaActive()) {
-        const lockTarget = getEffectiveSltaLockTarget();
         if (activeRoamTabId === null && tabPool.size < autoSltaStandbyTarget) {
           setAutoSltaStatus(
             `⏳ Target dinaikkan (${tabPool.size}/${autoSltaStandbyTarget} tab) — membuka tab standby...`
           );
-          void triggerStandbySlotFill();
-        } else if (
-          activeRoamTabId === null &&
-          isPreBookSltaActive() &&
-          tabPool.size + preBookQueue.length < lockTarget
-        ) {
           void triggerStandbySlotFill();
         } else if (activeRoamTabId === null && tabPool.size >= autoSltaStandbyTarget) {
           setAutoSltaStatus(
             `✅ Pool standby penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu OCR & verifikasi manual.`
           );
         }
-      }
-    });
-  }
-  if ($("chkAutoSltaPreBook")) {
-    $("chkAutoSltaPreBook").addEventListener("change", () => {
-      autoSltaPreBookEnabled = Boolean($("chkAutoSltaPreBook").checked);
-      chrome.storage?.local?.set?.({ autoSltaPreBook: autoSltaPreBookEnabled });
-      syncPreBookCountDropdown({ persistIfClamped: true });
-      updateAutoSltaUi();
-      if (
-        autoSltaPreBookEnabled &&
-        autoSltaEnabled &&
-        isMultiTabSltaActive() &&
-        activeRoamTabId === null &&
-        tabPool.size + preBookQueue.length < getEffectiveSltaLockTarget()
-      ) {
-        void triggerStandbySlotFill();
-      }
-    });
-  }
-  if ($("inAutoSltaPreBookCount")) {
-    $("inAutoSltaPreBookCount").addEventListener("change", () => {
-      autoSltaPreBookTarget = clampPreBookCount($("inAutoSltaPreBookCount").value, autoSltaStandbyTarget);
-      $("inAutoSltaPreBookCount").value = String(autoSltaPreBookTarget);
-      chrome.storage?.local?.set?.({ autoSltaPreBookCount: autoSltaPreBookTarget });
-      updateAutoSltaUi();
-      if (
-        autoSltaEnabled &&
-        isPreBookSltaActive() &&
-        activeRoamTabId === null &&
-        tabPool.size + preBookQueue.length < getEffectiveSltaLockTarget()
-      ) {
-        void triggerStandbySlotFill();
       }
     });
   }

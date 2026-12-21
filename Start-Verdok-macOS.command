@@ -3,7 +3,7 @@
 set -u
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
-"$REPO_DIR/start.sh" "$@"
+bash "$REPO_DIR/start.sh" ${1+"$@"}
 STATUS=$?
 
 if [[ "$STATUS" -ne 0 ]]; then

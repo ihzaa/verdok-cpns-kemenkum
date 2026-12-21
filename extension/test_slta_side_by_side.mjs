@@ -1,0 +1,758 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const contentCode = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+const sidepanelHtml = fs.readFileSync(path.join(__dirname, "sidepanel.html"), "utf8");
+const sidepanelJs = fs.readFileSync(path.join(__dirname, "sidepanel.js"), "utf8");
+
+class StubElement {
+  constructor(tagName, attrs = {}) {
+    this.tagName = tagName.toUpperCase();
+    this.nodeType = 1;
+    this.attrs = {};
+    for (const [k, v] of Object.entries(attrs)) {
+      if (["innerText", "textContent", "className", "onClick", "hidden", "disabled", "checked", "type"].includes(k)) {
+        continue;
+      }
+      this.attrs[k] = String(v);
+    }
+    if (attrs.type !== undefined) this.attrs.type = String(attrs.type);
+    this.children = [];
+    this.parentElement = null;
+    this.innerText = attrs.innerText || "";
+    this.textContent = attrs.textContent || attrs.innerText || "";
+    this.offsetParent = attrs.hidden ? null : {};
+    this.disabled = Boolean(attrs.disabled);
+    this.checked = Boolean(attrs.checked);
+    this.dataset = {};
+    this.style = {};
+    this.listeners = {};
+    this.classList = {
+      _set: new Set((attrs.className || "").split(/\s+/).filter(Boolean)),
+      contains(c) { return this._set.has(c); },
+      add(...cs) { cs.forEach((c) => c && this._set.add(c)); },
+      remove(...cs) { cs.forEach((c) => this._set.delete(c)); },
+    };
+    this.onClick = attrs.onClick || null;
+    this.clicks = 0;
+    this.srcHistory = [];
+    if (this.attrs.src) this.srcHistory.push(this.attrs.src);
+  }
+
+  get id() { return this.attrs.id || ""; }
+  set id(v) { this.attrs.id = String(v); }
+  get src() { return this.attrs.src || ""; }
+  set src(v) { this.setAttribute("src", v); }
+  get className() { return Array.from(this.classList._set).join(" "); }
+  set className(v) {
+    this.classList._set = new Set(String(v || "").split(/\s+/).filter(Boolean));
+  }
+
+  addEventListener(type, fn) {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }
+
+  appendChild(child) {
+    if (child.parentElement) child.parentElement.removeChild(child);
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+
+  insertBefore(child, refNode) {
+    if (!refNode) return this.appendChild(child);
+    if (child.parentElement) child.parentElement.removeChild(child);
+    const idx = this.children.indexOf(refNode);
+    if (idx < 0) return this.appendChild(child);
+    child.parentElement = this;
+    this.children.splice(idx, 0, child);
+    return child;
+  }
+
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentElement = null;
+    }
+  }
+
+  remove() {
+    if (this.parentElement) this.parentElement.removeChild(this);
+  }
+
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+  }
+
+  dispatchEvent(ev) {
+    const type = typeof ev === "string" ? ev : ev?.type;
+    if (!type) return;
+    for (const fn of this.listeners[type] || []) fn(ev);
+  }
+
+  setAttribute(name, val) {
+    const s = String(val);
+    this.attrs[name] = s;
+    if (name === "src" || name === "data") {
+      this.srcHistory.push(s);
+    }
+    if (name.startsWith("data-")) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      this.dataset[key] = s;
+    }
+  }
+
+  click() {
+    this.clicks += 1;
+    if (this.tagName === "INPUT" && this.attrs.type === "checkbox" && !this.disabled) {
+      this.checked = !this.checked;
+    }
+    if (this.onClick) this.onClick(this);
+    const ev = { preventDefault() {}, stopPropagation() {}, currentTarget: this, target: this };
+    for (const fn of this.listeners.click || []) fn(ev);
+  }
+
+  contains(other) {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  closest(selectorList) {
+    let cur = this;
+    while (cur) {
+      if (matchesAny(cur, selectorList)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  querySelectorAll(selectorList) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (matchesAny(ch, selectorList)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelector(selectorList) {
+    return this.querySelectorAll(selectorList)[0] || null;
+  }
+}
+
+function matchesSingle(el, sel) {
+  const s = sel.trim();
+  if (!s) return false;
+  if (s.startsWith("#")) return el.id === s.slice(1);
+  if (s.startsWith(".")) return el.classList.contains(s.slice(1));
+  if (/^[a-z0-9-]+$/i.test(s)) return el.tagName === s.toUpperCase();
+  if (s === 'input[type="checkbox"]') return el.tagName === "INPUT" && el.getAttribute("type") === "checkbox";
+  if (s === '[role="switch"]') return el.getAttribute("role") === "switch";
+  if (s === '[role="button"]') return el.getAttribute("role") === "button";
+  if (s === "iframe[src]") return el.tagName === "IFRAME" && el.getAttribute("src") !== null;
+  if (s === "embed[src]") return el.tagName === "EMBED" && el.getAttribute("src") !== null;
+  if (s === "object[data]") return el.tagName === "OBJECT" && el.getAttribute("data") !== null;
+  const attrMatch = s.match(/^\[([a-z0-9_-]+)="([^"]+)"\]$/i);
+  if (attrMatch) return el.getAttribute(attrMatch[1]) === attrMatch[2];
+  return false;
+}
+
+function matchesAny(el, selectorList) {
+  return String(selectorList || "")
+    .split(",")
+    .some((s) => matchesSingle(el, s));
+}
+
+function makeSandbox({ url = "https://verifikasi-sscasn.bkn.go.id/portal/verification/detail/1", storage = {}, runtimeSendMessage = null, fetchImpl = null } = {}) {
+  const head = new StubElement("head");
+  const body = new StubElement("body");
+  body.style.overflow = "auto";
+  const storageData = { ...storage };
+  const storageListeners = [];
+  const messageListeners = [];
+  const windowListeners = {};
+  let blobCounter = 0;
+
+  const documentListeners = {};
+  const document = {
+    head,
+    body,
+    documentElement: new StubElement("html"),
+    createElement: (tag) => new StubElement(tag),
+    getElementById: (id) => {
+      const walk = (n) => {
+        if (n.id === id) return n;
+        for (const ch of n.children) {
+          const hit = walk(ch);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return walk(head) || walk(body);
+    },
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    querySelector: (sel) => body.querySelector(sel),
+    contains: (el) => body.contains(el) || head.contains(el),
+    addEventListener: (type, fn) => {
+      if (!documentListeners[type]) documentListeners[type] = [];
+      documentListeners[type].push(fn);
+    },
+    dispatchEvent: (type, ev) => {
+      for (const fn of documentListeners[type] || []) fn(ev);
+    },
+  };
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const windowObj = {
+    location: { href: url },
+    addEventListener: (type, fn) => {
+      if (!windowListeners[type]) windowListeners[type] = [];
+      windowListeners[type].push(fn);
+    },
+    dispatchKeydown: (key, target = null) => {
+      const ev = { key, target, preventDefault() {}, stopPropagation() {} };
+      for (const fn of documentListeners.keydown || []) fn(ev);
+      for (const fn of windowListeners.keydown || []) fn(ev);
+    },
+    getComputedStyle: () => ({}),
+    innerWidth: 1440,
+    innerHeight: 900,
+    __verdokContentScriptLoaded: false,
+  };
+
+  const sandbox = {
+    window: windowObj,
+    document,
+    URL: Object.assign(URL, {
+      createObjectURL: () => `blob:https://verifikasi-sscasn.bkn.go.id/annot-${++blobCounter}`,
+      revokeObjectURL: () => {},
+    }),
+    Blob,
+    MutationObserver: FakeMutationObserver,
+    chrome: {
+      storage: {
+        local: {
+          get: (keys, cb) => {
+            const out = {};
+            for (const k of Array.isArray(keys) ? keys : [keys]) out[k] = storageData[k];
+            cb(out);
+          },
+          set: (obj, cb) => {
+            const changes = {};
+            for (const [k, v] of Object.entries(obj)) {
+              changes[k] = { oldValue: storageData[k], newValue: v };
+              storageData[k] = v;
+            }
+            for (const fn of storageListeners) fn(changes, "local");
+            if (cb) cb();
+          },
+        },
+        onChanged: {
+          addListener: (fn) => storageListeners.push(fn),
+        },
+      },
+      runtime: {
+        onMessage: { addListener: (fn) => messageListeners.push(fn) },
+        sendMessage: runtimeSendMessage || (() => Promise.resolve({ ok: true })),
+      },
+    },
+    fetch: fetchImpl || (() => Promise.resolve({
+      ok: true,
+      headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "application/pdf" : "") },
+      blob: async () => new Blob(["%PDF-1.4"], { type: "application/pdf" }),
+    })),
+    btoa,
+    FileReader: class {
+      readAsDataURL() {
+        this.result = "data:application/pdf;base64,JVBERi0xLjQ=";
+        if (this.onloadend) this.onloadend();
+        if (this.onload) this.onload();
+      }
+    },
+    atob,
+    Uint8Array,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console,
+  };
+  sandbox.window.window = sandbox.window;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(contentCode, sandbox);
+
+  const sendMessage = (msg) =>
+    new Promise((resolve) => {
+      let replied = false;
+      const listener = messageListeners[0];
+      listener(msg, {}, (resp) => {
+        replied = true;
+        resolve(resp);
+      });
+      setTimeout(() => {
+        if (!replied) resolve(undefined);
+      }, 20);
+    });
+
+  return { sandbox, document, body, windowObj, sendMessage, storageData };
+}
+
+function buildSltaDetailDom(body, { openViewers = true, includeExtraDoc = false, jabatan = "Pengadministrasi Perkantoran" } = {}) {
+  const meta = new StubElement("div", {
+    innerText: `Nama Lengkap\nBUDI SANTOSO\nNIK\n3201010101010001\nNo. Register\nREG-001\nJabatan\n${jabatan}\nPendidikan\nSLTA/SMA SEDERAJAT`,
+  });
+  body.appendChild(meta);
+
+  const mkCard = (label, src, checked = false) => {
+    const card = new StubElement("div", { className: "doc-card" });
+    const wrap = new StubElement("div", { className: "viewer-wrap" });
+    const cb = new StubElement("input", { type: "checkbox", checked });
+    let viewer = null;
+    const btn = new StubElement("button", {
+      innerText: label,
+      onClick: () => {
+        if (!viewer) {
+          viewer = new StubElement("iframe", { src });
+          wrap.appendChild(viewer);
+        }
+      },
+    });
+    card.appendChild(btn);
+    card.appendChild(cb);
+    if (openViewers) {
+      viewer = new StubElement("iframe", { src });
+      wrap.appendChild(viewer);
+    }
+    card.appendChild(wrap);
+    body.appendChild(card);
+    return { card, btn, cb, getViewer: () => viewer };
+  };
+
+  const tr = mkCard("Daftar Nilai / Transkrip SLTA", "blob:https://verifikasi-sscasn.bkn.go.id/tr-1", true);
+  const sl = mkCard("Surat Lamaran & Pernyataan", "blob:https://verifikasi-sscasn.bkn.go.id/sl-1", false);
+  let extra = null;
+  if (includeExtraDoc) {
+    extra = mkCard("Sertifikat Akreditasi", "blob:https://verifikasi-sscasn.bkn.go.id/ak-1", false);
+  }
+  return { tr, sl, extra };
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("sidepanel HTML & JS wire #chkSltaSideBySide and sltaSideBySidePdf storage", () => {
+  assert.match(sidepanelHtml, /id="chkSltaSideBySide"/);
+  assert.doesNotMatch(sidepanelHtml, /id="chkSltaSideBySide"[^>]*checked/);
+  assert.match(sidepanelJs, /"sltaSideBySidePdf"/);
+  assert.match(sidepanelJs, /SET_SLTA_SIDE_BY_SIDE/);
+});
+
+test("SLTA side-by-side overlay stays hidden when disabled", async () => {
+  const { document, body, sendMessage } = makeSandbox({ storage: { sltaSideBySidePdf: false } });
+  buildSltaDetailDom(body, { openViewers: true });
+  await wait(120);
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  const res = await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.active, false);
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+});
+
+test("SLTA side-by-side displays LEFT transkrip and RIGHT lamaran, syncs highlights, jumps, and exits with Escape", async () => {
+  const { document, body, windowObj, sendMessage } = makeSandbox({ storage: { sltaSideBySidePdf: false } });
+  const { tr, sl } = buildSltaDetailDom(body, { openViewers: true });
+
+  const onRes = await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.equal(onRes.ok, true);
+  assert.equal(onRes.active, true);
+  assert.equal(body.style.overflow, "hidden");
+
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay, "overlay should be mounted");
+
+  const panes = overlay.querySelectorAll(".verdok-sbs-pane");
+  assert.equal(panes.length, 2);
+  assert.equal(panes[0].getAttribute("data-verdok-sbs-pane"), "transkrip");
+  assert.equal(panes[1].getAttribute("data-verdok-sbs-pane"), "surat_lamaran");
+
+  await wait(80);
+  const leftIframe = overlay.querySelector('[data-verdok-sbs-iframe="transkrip"]');
+  const rightIframe = overlay.querySelector('[data-verdok-sbs-iframe="surat_lamaran"]');
+  assert.equal(leftIframe.src, "blob:https://verifikasi-sscasn.bkn.go.id/tr-1#navpanes=0&page=1&view=Fit");
+  assert.equal(rightIframe.src, "blob:https://verifikasi-sscasn.bkn.go.id/sl-1#navpanes=0&page=999&view=FitH,9999");
+
+  // Status switches reflect real SSCASN checkboxes and can toggle Valid <-> Tidak Valid directly
+  const trSwitch = overlay.querySelector('[data-verdok-sbs-switch="transkrip"]');
+  const slSwitch = overlay.querySelector('[data-verdok-sbs-switch="surat_lamaran"]');
+  assert.equal(trSwitch.getAttribute("aria-checked"), "true");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="transkrip"]').textContent, "Valid");
+  assert.equal(slSwitch.getAttribute("aria-checked"), "false");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="surat_lamaran"]').textContent, "Tidak Valid");
+
+  // Click overlay switch on Transkrip: Valid -> Tidak Valid (syncs real checkbox)
+  trSwitch.click();
+  await wait(120);
+  assert.equal(tr.cb.checked, false);
+  assert.equal(trSwitch.getAttribute("aria-checked"), "false");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="transkrip"]').textContent, "Tidak Valid");
+
+  // Click overlay switch on Surat Lamaran: Tidak Valid -> Valid (syncs real checkbox)
+  slSwitch.click();
+  await wait(120);
+  assert.equal(sl.cb.checked, true);
+  assert.equal(slSwitch.getAttribute("aria-checked"), "true");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="surat_lamaran"]').textContent, "Valid");
+
+  // Reset sl.cb back to false to verify live change listener sync below
+  sl.cb.checked = false;
+  document.dispatchEvent("change", { target: sl.cb });
+  await wait(90);
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="surat_lamaran"]').textContent, "Tidak Valid");
+
+  // extractPageData must NOT include overlay clone iframes
+  const extracted = await sendMessage({ type: "EXTRACT_SSCASN_DATA" });
+  assert.equal(extracted.ok, true);
+  const openPdfDocs = extracted.data.docs.filter((d) => d.mode === "direct" && d.kind === "pdf");
+  assert.equal(openPdfDocs.length, 2);
+
+  // Applying PDF highlight updates overlay iframe to annotated blob URL and reveals Arsir/Asli buttons
+  const hlRes = await sendMessage({
+    type: "APPLY_PDF_HIGHLIGHTS",
+    buttonText: "Surat Lamaran & Pernyataan",
+    sourceUrl: "blob:https://verifikasi-sscasn.bkn.go.id/sl-1",
+    docType: "surat_lamaran",
+    annotatedBase64: Buffer.from("%PDF-1.4 test").toString("base64"),
+    targetPage: 2,
+    alertPages: [1, 2],
+    highlightCount: 2,
+    alertCount: 1,
+  });
+  assert.equal(hlRes.ok, true);
+  await wait(180);
+  assert.match(rightIframe.src, /annot-\d+#navpanes=0&page=999&view=FitH,9999$/);
+  const asliBtn = overlay.querySelector('[data-verdok-sbs-hl="surat_lamaran:original"]');
+  assert.equal(asliBtn.classList.contains("is-hidden"), false);
+
+  // Jump button Hal 1 on right pane switches right iframe to page 1 and marks Hal 1 active
+  const hal1Btn = overlay.querySelector('[data-verdok-sbs-jump="surat_lamaran:p1"]');
+  const halLastBtn = overlay.querySelector('[data-verdok-sbs-jump="surat_lamaran:last"]');
+  assert.equal(halLastBtn.classList.contains("is-active"), true);
+  assert.equal(hal1Btn.classList.contains("is-active"), false);
+  hal1Btn.click();
+  await wait(80);
+  assert.match(rightIframe.src, /annot-\d+#navpanes=0&page=1&view=FitH$/);
+  assert.equal(hal1Btn.classList.contains("is-active"), true);
+  assert.equal(halLastBtn.classList.contains("is-active"), false);
+
+  // Clicking Asli toggles real highlight bar back to original URL while preserving current page (Hal 1)
+  asliBtn.click();
+  await wait(160);
+  assert.equal(rightIframe.src, "blob:https://verifikasi-sscasn.bkn.go.id/sl-1#navpanes=0&page=1&view=FitH");
+
+  // Checkbox change on real SSCASN card refreshes live overlay switch label
+  sl.cb.checked = true;
+  document.dispatchEvent("change", { target: sl.cb });
+  await wait(90);
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="surat_lamaran"]').textContent, "Valid");
+
+  // Escape inside an INPUT (e.g. Floating Inspector prodi check) does NOT dismiss overlay
+  windowObj.dispatchKeydown("Escape", { tagName: "INPUT" });
+  assert.ok(document.getElementById("verdok-sbs-overlay"));
+
+  // Real viewers remain intact in DOM
+  assert.ok(tr.getViewer().parentElement);
+  assert.ok(sl.getViewer().parentElement);
+
+  // Pressing Escape exits overlay for current applicant and restores body overflow
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  assert.equal(body.style.overflow, "auto");
+});
+
+test("SLTA side-by-side auto-opens closed Transkrip and Surat Lamaran buttons", async () => {
+  const { document, body, sendMessage } = makeSandbox({ storage: { sltaSideBySidePdf: false } });
+  const { tr, sl } = buildSltaDetailDom(body, { openViewers: false });
+
+  const res = await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.active, true);
+  assert.equal(tr.btn.clicks, 0);
+  assert.equal(sl.btn.clicks, 0);
+
+  await wait(1150);
+  assert.equal(tr.btn.clicks, 1);
+  assert.equal(sl.btn.clicks, 1);
+
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+  const leftIframe = overlay.querySelector('[data-verdok-sbs-iframe="transkrip"]');
+  const rightIframe = overlay.querySelector('[data-verdok-sbs-iframe="surat_lamaran"]');
+  assert.equal(leftIframe.src, "blob:https://verifikasi-sscasn.bkn.go.id/tr-1#navpanes=0&page=1&view=Fit");
+  assert.equal(rightIframe.src, "blob:https://verifikasi-sscasn.bkn.go.id/sl-1#navpanes=0&page=999&view=FitH,9999");
+});
+
+test("SLTA side-by-side skips non-SLTA (S-1 / Akreditasi) detail pages", async () => {
+  const { document, body, sendMessage } = makeSandbox({ storage: { sltaSideBySidePdf: false } });
+  buildSltaDetailDom(body, { openViewers: true, includeExtraDoc: true, jabatan: "Analis Hukum" });
+
+  const res = await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.active, false);
+  assert.equal(res.reason, "not_slta");
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+});
+
+test("SLTA side-by-side skips Supervisor detail pages and respects auto-magnifier deferral", async () => {
+  const { document, body, sendMessage } = makeSandbox({
+    url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/123/detail/456",
+    storage: { sltaSideBySidePdf: true, autoPdfMagnifier: true },
+  });
+  buildSltaDetailDom(body, { openViewers: true });
+  await wait(120);
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+
+  const res = await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.active, false);
+  assert.equal(res.reason, "supervisor");
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+});
+
+test("SLTA side-by-side natively enables magnifier on both panes, skips hidden background viewers, supports +/- zoom, and cleans up on Esc / toggle OFF", async () => {
+  let renderCalls = 0;
+  const { document, body, windowObj, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: true },
+    runtimeSendMessage: async (msg) => {
+      if (msg?.type === "RENDER_PDF_PAGES") {
+        renderCalls += 1;
+        return {
+          ok: true,
+          page_count: 2,
+          rendered_count: 2,
+          truncated: false,
+          pages: [
+            { page: 1, width: 800, height: 1100, mime: "image/jpeg", base64: "AAAA" },
+            { page: 2, width: 800, height: 1100, mime: "image/jpeg", base64: "BBBB" },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+  });
+  const { tr, sl } = buildSltaDetailDom(body, { openViewers: true });
+
+  const onRes = await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.equal(onRes.ok, true);
+  assert.equal(onRes.active, true);
+
+  await wait(160);
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+  assert.equal(renderCalls, 2, "must render magnifier only for the 2 overlay panes, not hidden background viewers");
+
+  const leftPane = overlay.querySelector('[data-verdok-sbs-pane="transkrip"]');
+  const rightPane = overlay.querySelector('[data-verdok-sbs-pane="surat_lamaran"]');
+  const leftStage = leftPane.querySelector(".verdok-mag-stage");
+  const rightStage = rightPane.querySelector(".verdok-mag-stage");
+  assert.ok(leftStage, "left transkrip pane should have magnifier stage");
+  assert.ok(rightStage, "right lamaran pane should have magnifier stage");
+  assert.equal(tr.card.querySelector(".verdok-mag-stage"), null, "hidden background transkrip must not mount duplicate stage");
+  assert.equal(sl.card.querySelector(".verdok-mag-stage"), null, "hidden background lamaran must not mount duplicate stage");
+
+  // Zoom control buttons exist in both pane headers
+  const leftToggle = leftPane.querySelector('[data-verdok-mag-toggle="1"]');
+  const rightToggle = rightPane.querySelector('[data-verdok-mag-toggle="1"]');
+  assert.ok(leftToggle && rightToggle);
+  assert.equal(leftToggle.classList.contains("is-active"), true);
+  assert.equal(rightToggle.classList.contains("is-active"), true);
+
+  // Toggling Zoom OFF on left pane removes its stage and reveals left iframe
+  leftToggle.click();
+  await wait(40);
+  assert.equal(leftPane.querySelector(".verdok-mag-stage"), null);
+  assert.equal(leftPane.querySelector('[data-verdok-sbs-iframe="transkrip"]').classList.contains("verdok-mag-iframe-hidden"), false);
+
+  // Toggling SET_AUTO_PDF_MAGNIFIER OFF closes right pane stage; ON re-opens both
+  await sendMessage({ type: "SET_AUTO_PDF_MAGNIFIER", enabled: false });
+  await wait(40);
+  assert.equal(rightPane.querySelector(".verdok-mag-stage"), null);
+  await sendMessage({ type: "SET_AUTO_PDF_MAGNIFIER", enabled: true });
+  await wait(120);
+  assert.ok(leftPane.querySelector(".verdok-mag-stage"));
+  assert.ok(rightPane.querySelector(".verdok-mag-stage"));
+
+  // Pressing + zooms active overlay magnifier; Escape still exits the 2-PDF overlay cleanly
+  windowObj.dispatchKeydown("+");
+  assert.equal(rightPane.querySelector('[data-verdok-mag-zoom="3"]').classList.contains("is-active"), true);
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  assert.equal(body.style.overflow, "auto");
+});
+
+test("SLTA side-by-side docks Floating Inspector as 3rd column on the right with toggle and undocks on minimize/exit", async () => {
+  const { document, body, windowObj, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  buildSltaDetailDom(body, { openViewers: true });
+
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+  assert.equal(overlay.classList.contains("has-inspector-dock"), false);
+
+  // Populate Floating Inspector -> automatically docks as 3rd column
+  await sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101010001",
+    applicantNama: "BUDI SANTOSO",
+    jenjang: "SLTA",
+    docs: {
+      transkrip: {
+        docType: "transkrip_slta",
+        findings: [{ status: "OK", title: "Cap stempel", detail: "Terbaca jelas" }],
+      },
+    },
+  });
+
+  const fiCard = document.getElementById("verdok-pdf-inspector");
+  assert.ok(fiCard, "floating inspector should be rendered");
+  assert.equal(fiCard.classList.contains("is-sbs-docked"), true);
+  assert.equal(overlay.classList.contains("has-inspector-dock"), true);
+  const toggleBtn = overlay.querySelector('[data-verdok-sbs-inspector="1"]');
+  assert.equal(toggleBtn.classList.contains("is-active"), true);
+  assert.equal(toggleBtn.textContent, "📋 Tutup Ringkasan");
+
+  // Topbar toggle closes inspector and restores full 2-PDF width
+  toggleBtn.click();
+  assert.equal(document.getElementById("verdok-pdf-inspector"), null);
+  assert.equal(overlay.classList.contains("has-inspector-dock"), false);
+  assert.equal(toggleBtn.textContent, "📋 Ringkasan");
+
+  // Topbar toggle re-opens & re-docks
+  toggleBtn.click();
+  const reopened = document.getElementById("verdok-pdf-inspector");
+  assert.ok(reopened);
+  assert.equal(reopened.classList.contains("is-sbs-docked"), true);
+  assert.equal(overlay.classList.contains("has-inspector-dock"), true);
+
+  // Minimizing undocks so 2 PDFs expand back to full width
+  const minBtn = reopened.querySelector('[data-verdok-fi-action="toggle-minimize"]');
+  minBtn.click();
+  const minimized = document.getElementById("verdok-pdf-inspector");
+  assert.equal(minimized.classList.contains("is-minimized"), true);
+  assert.equal(minimized.classList.contains("is-sbs-docked"), false);
+  assert.equal(overlay.classList.contains("has-inspector-dock"), false);
+
+  // Re-dock via toggle, then exit 2-PDF mode -> inspector returns to normal floating card
+  toggleBtn.click();
+  assert.equal(document.getElementById("verdok-pdf-inspector").classList.contains("is-sbs-docked"), true);
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  assert.equal(document.getElementById("verdok-pdf-inspector").classList.contains("is-sbs-docked"), false);
+});
+
+test("SLTA side-by-side has full normal-mode parity: Alasan Tidak Valid dropdown, 2-way Keterangan TMS textarea, Simpan Draf & Submit Verifikasi", async () => {
+  const { sandbox, document, body, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  sandbox.window.HTMLTextAreaElement = { prototype: {} };
+  sandbox.Event = class {
+    constructor(type, opts = {}) {
+      this.type = type;
+      this.bubbles = Boolean(opts.bubbles);
+    }
+  };
+  const { tr, sl } = buildSltaDetailDom(body, { openViewers: true });
+
+  // Add real SSCASN native <select> inside Surat Lamaran card
+  const realSelect = new StubElement("select");
+  realSelect.value = "";
+  realSelect.selectedIndex = 0;
+  realSelect.options = [
+    { value: "", text: "— Pilih Alasan —" },
+    { value: "2g", text: "Format Surat Lamaran tidak sesuai" },
+    { value: "2m", text: "Meterai tidak terlihat/tidak sah" },
+  ];
+  sl.card.appendChild(realSelect);
+
+  // Add real SSCASN TMS <textarea> + Simpan Draf + Submit Verifikasi buttons
+  const realTa = new StubElement("textarea");
+  realTa.value = "";
+  body.appendChild(realTa);
+  const realDraftBtn = new StubElement("button", { innerText: "SIMPAN DRAF" });
+  const realSubmitBtn = new StubElement("button", { innerText: "SUBMIT VERIFIKASI" });
+  body.appendChild(realDraftBtn);
+  body.appendChild(realSubmitBtn);
+
+  // Start with both valid -> dropdown & textarea hidden
+  sl.cb.checked = true;
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+
+  const trTmsRow = overlay.querySelector('[data-verdok-sbs-tms-row="transkrip"]');
+  const slTmsRow = overlay.querySelector('[data-verdok-sbs-tms-row="surat_lamaran"]');
+  const taWrap = overlay.querySelector('[data-verdok-sbs-ta-wrap="1"]');
+  const summaryPill = overlay.querySelector('[data-verdok-sbs-summary-pill="1"]');
+  assert.equal(trTmsRow.classList.contains("is-hidden"), true);
+  assert.equal(slTmsRow.classList.contains("is-hidden"), true);
+  assert.equal(taWrap.classList.contains("is-hidden"), true);
+  assert.equal(summaryPill.textContent, "✓ 2 Dokumen Valid (MS)");
+
+  // Switch Surat Lamaran to Tidak Valid -> dropdown & textarea appear immediately
+  overlay.querySelector('[data-verdok-sbs-switch="surat_lamaran"]').click();
+  await wait(120);
+  assert.equal(sl.cb.checked, false);
+  assert.equal(trTmsRow.classList.contains("is-hidden"), true);
+  assert.equal(slTmsRow.classList.contains("is-hidden"), false);
+  assert.equal(taWrap.classList.contains("is-hidden"), false);
+  assert.equal(summaryPill.textContent, "⚠ Ada Dokumen Tidak Valid (TMS)");
+
+  // Picking Alasan Tidak Valid in overlay updates real SSCASN <select>
+  const overlaySelect = overlay.querySelector('[data-verdok-sbs-select="surat_lamaran"]');
+  assert.equal(overlaySelect.children.length, 3);
+  overlaySelect.value = "2m";
+  overlaySelect.dispatchEvent({ type: "change" });
+  await wait(50);
+  assert.equal(realSelect.value, "2m");
+
+  // Typing in overlay TMS textarea syncs straight to real SSCASN textarea
+  const overlayTa = overlay.querySelector('[data-verdok-sbs-textarea="1"]');
+  overlayTa.value = "e-Meterai tidak terbaca";
+  overlayTa.dispatchEvent({ type: "input" });
+  assert.equal(realTa.value, "e-Meterai tidak terbaca");
+
+  // FILL_TMS_TEXTAREA (from Floating Inspector Copy/Append) writes to REAL textarea and mirrors back to overlay
+  const fillRes = await sendMessage({ type: "FILL_TMS_TEXTAREA", text: "TTD belum ada", append: true, scroll: false });
+  assert.equal(fillRes.ok, true);
+  assert.equal(realTa.value, "e-Meterai tidak terbaca\nTTD belum ada");
+  await wait(60);
+  assert.equal(overlayTa.value, "e-Meterai tidak terbaca\nTTD belum ada");
+
+  // Simpan Draf & Submit Verifikasi proxy to real SSCASN buttons (and Submit exits overlay)
+  overlay.querySelector('[data-verdok-sbs-draft="1"]').click();
+  assert.equal(realDraftBtn.clicks, 1);
+  overlay.querySelector('[data-verdok-sbs-submit="1"]').click();
+  assert.equal(realSubmitBtn.clicks, 1);
+  await wait(80);
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  assert.equal(tr.cb.checked, true);
+});

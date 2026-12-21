@@ -12,10 +12,28 @@
       <div class="brand-title">Verdok Kemenkum 2026</div>
       <div class="brand-sub">READ-ONLY CO-PILOT • TIDAK AUTO-SUBMIT</div>
     </div>
-    <div id="ocrBadge" class="badge badge-offline" title="Status Local OCR Server (127.0.0.1:8765)">
-      OCR: Offline
+    <div class="topbar-actions">
+      <button id="btnCheckUpdate" type="button" class="btn-topbar-update" title="Cek &amp; tarik update terbaru dari GitHub">
+        ↻ Update
+      </button>
+      <div id="ocrBadge" class="badge badge-offline" title="Status Local OCR Server (127.0.0.1:8765)">
+        OCR: Offline
+      </div>
     </div>
   </header>
+
+  <section id="updateBanner" class="update-banner hidden" aria-live="polite">
+    <div class="update-banner-head">
+      <span id="updateBannerTitle" class="update-banner-title">Pembaruan</span>
+      <button id="btnCloseUpdateBanner" type="button" class="update-banner-close" title="Tutup panel update">×</button>
+    </div>
+    <div id="updateBannerBody" class="update-banner-body"></div>
+    <ul id="updateBannerCommits" class="update-banner-commits hidden"></ul>
+    <div id="updateBannerActions" class="update-banner-actions hidden">
+      <button id="btnApplyUpdate" type="button" class="btn btn-update-apply hidden">⬇ Update Sekarang</button>
+      <button id="btnReloadExtension" type="button" class="btn btn-secondary hidden">🔄 Reload Extension</button>
+    </div>
+  </section>
 
   <nav class="tabs">
     <button class="tab active" data-tab="verif">1. Verifikasi</button>

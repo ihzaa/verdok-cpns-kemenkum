@@ -38,6 +38,13 @@ Script di atas otomatis memasang `uv` (jika belum ada), menyiapkan environment P
 
 > Untuk panduan lengkap (update kode, tuning RAM, troubleshooting, dan unit test), lihat [SETUP.md](SETUP.md).
 
+### 4. Cara Update Versi Terbaru (1-Klik)
+- **Lewat Extension (saat OCR Server online):** klik tombol **`↻ Update`** di pojok kanan atas Side Panel → klik **`⬇ Update Sekarang`**. Jika file extension berubah, klik **`🔄 Reload Extension`**.
+- **Lewat File Launcher (tanpa buka Chrome):**
+  - **Windows:** klik 2x **`update.bat`**
+  - **macOS / Linux:** jalankan `./update.sh`
+- Mendukung **hasil `git clone`** (otomatis `git pull --ff-only` via HTTPS) maupun **hasil ekstrak ZIP** (otomatis download arsip terbaru dari GitHub tanpa menimpa `.venv/`, `logs/`, atau `data/auto_start_url.json`).
+
 ---
 
 ## Fitur Utama

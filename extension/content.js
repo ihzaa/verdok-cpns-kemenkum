@@ -72,6 +72,7 @@
   const sbsMatSelectOptionsCache = new Map();
   const sbsAutoLoadedOptionKeys = new Set();
   const sbsLoadingOptionsKinds = new Set();
+  let sbsAutoSelectingTmsCount = 0;
   const sbsRecentToastAt = new Map();
   let sbsSuppressEscapeUntil = 0;
   let sbsKeyListenerAttached = false;
@@ -4829,7 +4830,9 @@
   function isPlaceholderReasonText(s) {
     const norm = normalizeOptionText(s);
     if (!norm) return true;
-    return /^--\s*pilih\s+alasan\s*--$/i.test(norm) || /^alasan\s+tidak\s+valid$/i.test(norm);
+    const stripped = norm.replace(/^[-–—\s]+|[-–—\s]+$/g, "");
+    if (!stripped) return true;
+    return /^(?:pilih\s+alasan(?:\s+tidak\s+valid)?|alasan\s+tidak\s+valid|pilih\s+salah\s+satu|pilih)$/i.test(stripped);
   }
 
   function isCardToggleCurrentlyValid(scope) {
@@ -5039,6 +5042,9 @@
 
     let opened = findOwnedPanelById();
     if (!opened) {
+      if (sbsLoadingOptionsKinds.size > 0) {
+        await waitForCondition(() => sbsLoadingOptionsKinds.size === 0, 1500, 30);
+      }
       selectEl.scrollIntoView?.({ block: "nearest" });
       const triggerEl = selectEl.querySelector?.(".mat-select-trigger") || selectEl;
       triggerEl.click();
@@ -5059,6 +5065,7 @@
     const targetOpt = findOptionWith(optionTextsEqual) || findOptionWith(optionMatchesTarget);
 
     if (!targetOpt) {
+      sbsSuppressEscapeUntil = Date.now() + 250;
       closeOpenSelectOverlay(panel);
       return {
         ok: false,
@@ -8994,7 +9001,7 @@
 
   async function loadMatSelectOptionsForSbs(kind, { force = false, silent = false } = {}) {
     // Serialize Angular CDK overlay opens so two <mat-select>s never collide
-    if (sbsLoadingOptionsKinds.size > 0) return false;
+    if (sbsLoadingOptionsKinds.size > 0 || sbsAutoSelectingTmsCount > 0) return false;
     // Never disturb an already-open popup/dialog
     const existingPopup = Array.from(
       document.querySelectorAll?.(".cdk-overlay-pane, .modal.show, .swal2-container") || []
@@ -9541,28 +9548,41 @@
               }
               tmsSelect.appendChild(opt);
             };
+            const curIsPlaceholder = isPlaceholderReasonText(realSel.currentText);
             if (!opts.length) {
               const placeholderText = realSel.currentText || "— Pilih Alasan Tidak Valid (klik untuk muat) —";
-              addOpt(realSel.currentText && !isPlaceholderReasonText(realSel.currentText) ? realSel.currentText : "", placeholderText, true);
+              const optVal = curIsPlaceholder ? "" : realSel.currentText;
+              addOpt(optVal, placeholderText, true);
+              tmsSelect.value = realSel.isNative ? realSel.currentValue : optVal;
             } else {
-              const hasCurrent = opts.some((o) => o.value === realSel.currentValue || (realSel.currentText && optionTextsEqual(o.text, realSel.currentText)));
-              if (!realSel.isNative && !hasCurrent) {
+              const exactCurrent = opts.find(
+                (o) =>
+                  o.value === realSel.currentValue ||
+                  (realSel.currentText && optionTextsEqual(o.text, realSel.currentText))
+              );
+              const fallbackPlaceholder =
+                curIsPlaceholder && !exactCurrent
+                  ? opts.find((o) => isPlaceholderReasonText(o.text))
+                  : null;
+              const selectedOpt = exactCurrent || fallbackPlaceholder;
+              if (!realSel.isNative && !selectedOpt) {
                 addOpt("", realSel.currentText || "— Pilih Alasan Tidak Valid —", true);
               }
               for (const o of opts) {
-                const isSel = o.value === realSel.currentValue || (realSel.currentText && optionTextsEqual(o.text, realSel.currentText));
+                const isSel = Boolean(selectedOpt && o === selectedOpt);
                 addOpt(o.value, o.text, isSel);
               }
+              tmsSelect.value = realSel.isNative
+                ? realSel.currentValue
+                : (selectedOpt ? selectedOpt.value : "");
             }
-            tmsSelect.value = realSel.isNative
-              ? realSel.currentValue
-              : (realSel.currentText && !isPlaceholderReasonText(realSel.currentText) ? realSel.currentText : "");
           }
           // Silently preload <mat-select> options right when row becomes visible so 1st click already has all options!
           if (
             !realSel.isNative &&
             !opts.length &&
             sbsLoadingOptionsKinds.size === 0 &&
+            sbsAutoSelectingTmsCount === 0 &&
             !sbsAutoLoadedOptionKeys.has(realSel.cacheKey)
           ) {
             void loadMatSelectOptionsForSbs(kind, { silent: true });
@@ -9952,13 +9972,29 @@
     }
 
     if (msg?.type === "SELECT_DOC_TMS_REASON") {
+      sbsAutoSelectingTmsCount += 1;
       selectDocumentTmsReason({
         docKind: msg.docKind || "",
         buttonText: msg.buttonText || "",
         optionText: msg.optionText || "",
       })
-        .then((res) => sendResponse(res))
-        .catch((err) => sendResponse({ ok: false, reason: String(err) }));
+        .then((res) => {
+          if (sltaSideBySideEnabled) {
+            scheduleSltaSbsSync(40);
+            if (res?.ok && !res.alreadySelected) {
+              const docLabel = msg.docKind === "surat_lamaran" ? "Surat Lamaran" : "Transkrip";
+              showSbsToast(`📌 Alasan ${docLabel} otomatis: ${res.selected || msg.optionText}`, "info");
+            }
+          }
+          sendResponse(res);
+        })
+        .catch((err) => sendResponse({ ok: false, reason: String(err) }))
+        .finally(() => {
+          sbsAutoSelectingTmsCount = Math.max(0, sbsAutoSelectingTmsCount - 1);
+          if (sltaSideBySideEnabled && isSltaSbsOverlayVisible()) {
+            scheduleSltaSbsSync(50);
+          }
+        });
       return true;
     }
 

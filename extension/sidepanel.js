@@ -4416,7 +4416,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const pendingDetailCloseByTab = new Map();
   const CAPTURED_SLTA_FILTER_TTL_MS = 12 * 60 * 60 * 1000;
   const SLTA_FILTER_CACHE_VERSION = 2;
-  const PRELOCK_TAB_TIMEOUT_MS = 45000;
+  const PRELOCK_TAB_TIMEOUT_MS = 90000;
+  const PRELOCK_TAB_ACTIVE_GRACE_MS = 30000;
   const AUTO_START_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const AUTO_START_VERIF_PATH_RE = /^(\/portal\/verification\/verifikator\/[^/?#]+?)(?:\/detail(?:[/?#].*)?)?\/?$/i;
   let capturedSltaFilter = null; // { filterReq, apiBase, filterResponseTemplate, listUrl, capturedAt }
@@ -7172,31 +7173,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           if (tabPool.get(tabId)?.role !== "prelock") return;
 
           const ageMs = Date.now() - (Number(entry.preLockCreatedAt) || 0);
-          if (ageMs > PRELOCK_TAB_TIMEOUT_MS) {
-            // Timed out waiting for Angular to open /detail — convert cleanly or drop so pool never stalls
-            if (activeRoamTabId === null) {
-              tabPool.set(tabId, {
-                tabId,
-                role: "list",
-                stage: "roaming",
-                nik: "",
-                noRegister: "",
-                applicantKey: "",
-              });
-              activeRoamTabId = tabId;
-              resetTransientListRoamState();
-            } else {
-              tabPool.delete(tabId);
-              try {
-                chrome.tabs?.remove?.(tabId)?.catch?.(() => {});
-              } catch {
-                // ignore
-              }
-            }
-            updateMultiTabBadge();
-            return;
-          }
-
           let stateResp = null;
           try {
             stateResp = await chrome.tabs?.sendMessage?.(tabId, {
@@ -7209,6 +7185,29 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             });
           } catch {
             // Tab still loading Angular / content.js; keep injecting preLock payload into MAIN world
+            if (ageMs > PRELOCK_TAB_TIMEOUT_MS) {
+              if (activeRoamTabId === null) {
+                tabPool.set(tabId, {
+                  tabId,
+                  role: "list",
+                  stage: "roaming",
+                  nik: "",
+                  noRegister: "",
+                  applicantKey: "",
+                });
+                activeRoamTabId = tabId;
+                resetTransientListRoamState();
+              } else {
+                tabPool.delete(tabId);
+                try {
+                  chrome.tabs?.remove?.(tabId)?.catch?.(() => {});
+                } catch {
+                  // ignore
+                }
+              }
+              updateMultiTabBadge();
+              return;
+            }
             if (!entry.preLockDeliveredAt || Date.now() - entry.preLockDeliveredAt > 450) {
               await deliverPreLockPayloadToTab(tabId);
             }
@@ -7220,14 +7219,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           const st = stateResp?.ok ? stateResp.state : null;
           if (!st) return;
 
-          if (st.pageType === "list") {
-            if (!st.apiDirectBusy && (!entry.preLockDeliveredAt || Date.now() - entry.preLockDeliveredAt > 500)) {
-              await deliverPreLockPayloadToTab(tabId);
+          // Always check /detail FIRST so a tab that already opened /detail is NEVER closed
+          // just because biodata/documents take longer than PRELOCK_TAB_TIMEOUT_MS to load.
+          if (st.pageType === "detail") {
+            if (!st.detailReady) {
+              if (!entry.preLockDetailSeenAt) {
+                entry.preLockDetailSeenAt = Date.now();
+                entry.stage = "loading_detail";
+                updateMultiTabBadge();
+              }
+              return;
             }
-            return;
-          }
-
-          if (st.pageType === "detail" && st.detailReady) {
             if (!st.isSltaDetail) {
               tabPool.delete(tabId);
               updateMultiTabBadge();
@@ -7257,6 +7259,47 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               pageData: st.pageData || null,
             });
             updateMultiTabBadge();
+            return;
+          }
+
+          const networkBusy = Boolean(st.apiDirectBusy || st.takeDetailPending || st.filterPending);
+          const effectiveTimeoutMs = networkBusy
+            ? PRELOCK_TAB_TIMEOUT_MS + PRELOCK_TAB_ACTIVE_GRACE_MS
+            : PRELOCK_TAB_TIMEOUT_MS;
+          if (ageMs > effectiveTimeoutMs) {
+            // Timed out waiting for Angular to open /detail — convert cleanly or drop so pool never stalls
+            if (activeRoamTabId === null) {
+              tabPool.set(tabId, {
+                tabId,
+                role: "list",
+                stage: "roaming",
+                nik: "",
+                noRegister: "",
+                applicantKey: "",
+              });
+              activeRoamTabId = tabId;
+              resetTransientListRoamState();
+            } else {
+              tabPool.delete(tabId);
+              try {
+                chrome.tabs?.remove?.(tabId)?.catch?.(() => {});
+              } catch {
+                // ignore
+              }
+            }
+            updateMultiTabBadge();
+            return;
+          }
+
+          if (st.pageType === "list") {
+            if (
+              !st.apiDirectBusy &&
+              !st.takeDetailPending &&
+              (!entry.preLockDeliveredAt || Date.now() - entry.preLockDeliveredAt > 500)
+            ) {
+              await deliverPreLockPayloadToTab(tabId);
+            }
+            return;
           }
         } finally {
           reconcilingPreLockTabIds.delete(tabId);
@@ -8028,6 +8071,15 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           return;
         }
 
+        if (st.takeDetailPending) {
+          setAutoSltaStatus(
+            st.takeDetailInFlight
+              ? "⏳ Menunggu respons server (take-detail sedang diproses)..."
+              : "⏳ Lock berhasil — menunggu halaman /detail terbuka..."
+          );
+          return;
+        }
+
         if (!st.filterActive) {
           autoSltaAwaitingRefreshUntil = 0;
           autoSltaButtonWaitStartedAt = 0;
@@ -8069,8 +8121,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               autoSltaFilterWaitStartedAt = Date.now();
             }
             autoSltaListEmptyTicks += 1;
-            setAutoSltaStatus(`Menunggu filter ${filterLabel} aktif...`);
-            if (Date.now() - autoSltaFilterWaitStartedAt >= AUTO_LIST_FILTER_WAIT_MS) {
+            const filterTimeoutMs = st.filterPending ? Math.max(AUTO_LIST_FILTER_WAIT_MS, 25000) : AUTO_LIST_FILTER_WAIT_MS;
+            setAutoSltaStatus(
+              st.filterPending
+                ? `⏳ Menunggu respons filter ${filterLabel} dari server...`
+                : `Menunggu filter ${filterLabel} aktif...`
+            );
+            if (Date.now() - autoSltaFilterWaitStartedAt >= filterTimeoutMs) {
               stopAutoSlta(`${modeLabel} dijeda: filter ${filterLabel} tidak kunjung aktif. Cek filter di SSCASN lalu klik Mulai lagi.`);
             }
           }
@@ -8095,6 +8152,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         const cardCount = isS1 ? (st.s1CardCount || 0) : (st.sltaCardCount || 0);
         const totalCardCount = isS1 ? (st.totalS1CardCount || 0) : (st.totalSltaCardCount || 0);
         if (cardCount === 0) {
+          if (st.filterPending) {
+            setAutoSltaStatus("⏳ Menunggu respons daftar pelamar dari server...");
+            return;
+          }
           if (autoSltaAwaitingRefreshUntil > 0) {
             if (st.refreshPending) {
               setAutoSltaStatus("Menunggu hasil Refresh SSCASN...");

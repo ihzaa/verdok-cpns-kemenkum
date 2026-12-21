@@ -76,13 +76,21 @@
   let batchLastActivityAt = 0;
   let activeBatchAbortController = null;
   let activePreLockRunId = 0;
+  let activePreLockRequestId = "";
   let activePreLockAbortController = null;
   let installedPreLockHandoffId = "";
   let wonLockCache = null; // { id, nik, noRegister, nama, responseText, winningItem, filterResponseSample, allowCarrierReplay, preLocked, handoffId, ttlMs, wonAt }
-  const WON_LOCK_TTL_MS = 12000;
-  const PRELOCK_WON_TTL_MS = 45000;
-  const API_FETCH_TIMEOUT_MS = 8000;
-  const STALE_BATCH_MS = 12000;
+  const WON_LOCK_TTL_MS = 20000;
+  const PRELOCK_WON_TTL_MS = 90000;
+  const API_FETCH_TIMEOUT_MS = 15000;
+  const STALE_BATCH_MS = 20000;
+  const DETAIL_NAV_GRACE_MS = 12000;
+  const IN_FLIGHT_STALE_MS = 25000;
+  let inFlightTakeDetailCount = 0;
+  let lastTakeDetailStartAt = 0;
+  let detailNavGraceUntil = 0;
+  let inFlightFilterCount = 0;
+  let lastFilterStartAt = 0;
   const API_STEP_DELAY_MS = 0;
   const DEFAULT_API_POLL_DELAY_MS = 60;
   const DEFAULT_MAX_API_LOOP_SWEEPS = 60;
@@ -481,8 +489,12 @@
     }
   }
 
-  function cancelActivePreLock() {
+  function cancelActivePreLock(onlyRequestId = "") {
+    if (onlyRequestId && activePreLockRequestId && String(onlyRequestId) !== String(activePreLockRequestId)) {
+      return;
+    }
     activePreLockRunId += 1;
+    activePreLockRequestId = "";
     if (activePreLockAbortController) {
       try {
         activePreLockAbortController.abort();
@@ -491,6 +503,84 @@
       }
       activePreLockAbortController = null;
     }
+  }
+
+  function getInFlightSnapshot() {
+    const now = Date.now();
+    if (inFlightTakeDetailCount > 0 && lastTakeDetailStartAt > 0 && now - lastTakeDetailStartAt > IN_FLIGHT_STALE_MS) {
+      inFlightTakeDetailCount = 0;
+      lastTakeDetailStartAt = 0;
+    }
+    if (inFlightFilterCount > 0 && lastFilterStartAt > 0 && now - lastFilterStartAt > IN_FLIGHT_STALE_MS) {
+      inFlightFilterCount = 0;
+      lastFilterStartAt = 0;
+    }
+    return {
+      inFlightTakeDetailCount,
+      lastTakeDetailStartAt,
+      detailNavGraceUntil: detailNavGraceUntil > now ? detailNavGraceUntil : 0,
+      inFlightFilterCount,
+      lastFilterStartAt,
+    };
+  }
+
+  function emitTakeDetailState(extra = {}) {
+    emitToContent("VERDOK_API_TAKE_DETAIL_STATE", {
+      ...getInFlightSnapshot(),
+      ...extra,
+    });
+  }
+
+  function beginTakeDetailTrack(meta = {}) {
+    let released = false;
+    inFlightTakeDetailCount += 1;
+    lastTakeDetailStartAt = Date.now();
+    emitTakeDetailState({ id: meta.id || "", active: true });
+    return (status = 0, ok = false) => {
+      if (released) return;
+      released = true;
+      inFlightTakeDetailCount = Math.max(0, inFlightTakeDetailCount - 1);
+      if (inFlightTakeDetailCount === 0) lastTakeDetailStartAt = 0;
+      const st = Number(status) || 0;
+      const succeeded = Boolean(ok || st === 200);
+      if (succeeded) {
+        detailNavGraceUntil = Date.now() + DETAIL_NAV_GRACE_MS;
+      }
+      emitTakeDetailState({ id: meta.id || "", active: false, status: st, ok: succeeded });
+    };
+  }
+
+  function markTakeDetailReplayWon(meta = {}) {
+    detailNavGraceUntil = Date.now() + DETAIL_NAV_GRACE_MS;
+    emitTakeDetailState({
+      id: meta.id || "",
+      active: false,
+      replayed: true,
+      status: 200,
+      ok: true,
+    });
+  }
+
+  function beginFilterTrack() {
+    let released = false;
+    inFlightFilterCount += 1;
+    lastFilterStartAt = Date.now();
+    emitToContent("VERDOK_API_FILTER_STATE", {
+      ...getInFlightSnapshot(),
+      active: true,
+    });
+    return (status = 0, ok = false) => {
+      if (released) return;
+      released = true;
+      inFlightFilterCount = Math.max(0, inFlightFilterCount - 1);
+      if (inFlightFilterCount === 0) lastFilterStartAt = 0;
+      emitToContent("VERDOK_API_FILTER_STATE", {
+        ...getInFlightSnapshot(),
+        active: false,
+        status: Number(status) || 0,
+        ok: Boolean(ok),
+      });
+    };
   }
 
   async function fetchWithTimeout(url, init = {}, parentSignal = undefined, timeoutMs = API_FETCH_TIMEOUT_MS) {
@@ -729,6 +819,7 @@
     const requestId = String(req.requestId || "");
     cancelActivePreLock();
     const runId = activePreLockRunId;
+    activePreLockRequestId = requestId;
     const runAbort = typeof AbortController === "function" ? new AbortController() : null;
     activePreLockAbortController = runAbort;
 
@@ -988,6 +1079,9 @@
     } finally {
       if (activePreLockAbortController === runAbort) {
         activePreLockAbortController = null;
+      }
+      if (runId === activePreLockRunId) {
+        activePreLockRequestId = "";
       }
     }
   }
@@ -1443,6 +1537,7 @@
     ) {
       const cached = wonLockCache;
       wonLockCache = null;
+      markTakeDetailReplayWon({ id: cached.id, nik: cached.nik, noRegister: cached.noRegister });
       replayCachedXhr(this, cached);
       return;
     }
@@ -1450,7 +1545,11 @@
     // Observe failed Angular take-detail XHRs too (Mode DOM / manual clicks) to stamp locker badges on cards
     if (tdMatch) {
       const tdId = String(tdMatch[1] || "").trim();
+      const endTd = beginTakeDetailTrack({ id: tdId });
+      this.addEventListener("abort", () => endTd(0, false));
+      this.addEventListener("error", () => endTd(0, false));
       this.addEventListener("loadend", () => {
+        endTd(this.status, this.status === 200);
         if (this.status === 200) {
           reportApiAuthStatus(200, url);
           return;
@@ -1520,7 +1619,11 @@
         // keep default base
       }
 
+      const endFilterXhr = beginFilterTrack();
+      this.addEventListener("abort", () => endFilterXhr(0, false));
+      this.addEventListener("error", () => endFilterXhr(0, false));
       this.addEventListener("loadend", () => {
+        endFilterXhr(this.status, this.status === 200);
         if (this.status !== 200) {
           let errMsg = "";
           try {
@@ -1610,6 +1713,7 @@
       ) {
         const cached = wonLockCache;
         wonLockCache = null;
+        markTakeDetailReplayWon({ id: cached.id, nik: cached.nik, noRegister: cached.noRegister });
         return Promise.resolve(
           new Response(cached.responseText, {
             status: 200,
@@ -1659,10 +1763,14 @@
         }
       }
 
+      const endFetchTd = tdMatch ? beginTakeDetailTrack({ id: String(tdMatch[1] || "").trim() }) : null;
+      const endFetchFilter = isFilter ? beginFilterTrack() : null;
       const promise = origFetch(input, init);
       if (isFilter || tdMatch) {
         promise
           .then((resp) => {
+            if (endFetchTd) endFetchTd(resp?.status || 0, Boolean(resp?.ok));
+            if (endFetchFilter) endFetchFilter(resp?.status || 0, Boolean(resp?.ok));
             if (!resp || typeof resp.clone !== "function") return;
             const cloned = resp.clone();
             if (resp.ok) {
@@ -1718,6 +1826,8 @@
             }
           })
           .catch((err) => {
+            if (endFetchTd) endFetchTd(0, false);
+            if (endFetchFilter) endFetchFilter(0, false);
             reportApiAuthStatus(0, url, String(err?.message || err || "Failed to fetch"));
           });
       }
@@ -1736,6 +1846,7 @@
         hasAuth: Boolean(getAuthHeader()),
         batchRunning: Boolean(batchRunning),
         hasWonLock: hasActiveWonLock(),
+        ...getInFlightSnapshot(),
         wonLockTarget: hasActiveWonLock()
           ? {
               id: wonLockCache.id,
@@ -1821,7 +1932,7 @@
     } else if (ev.data.type === "VERDOK_API_PRELOCK_RUN") {
       void runBackgroundPreLock(ev.data);
     } else if (ev.data.type === "VERDOK_API_PRELOCK_CANCEL") {
-      cancelActivePreLock();
+      cancelActivePreLock(ev.data.requestId || "");
     } else if (ev.data.type === "VERDOK_API_INSTALL_PRELOCK") {
       installPreLockPayload(ev.data.payload);
     } else if (ev.data.type === "VERDOK_API_CANCEL") {

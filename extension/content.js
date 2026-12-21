@@ -123,8 +123,16 @@
   let apiHookPongAt = 0;
   let apiHookPingSentAt = 0;
   let apiHookFirstPingAt = 0;
-  const API_DIRECT_BATCH_MAX_MS = 12000;
-  const API_PRELOCK_WON_TTL_MS = 45000;
+  const API_DIRECT_BATCH_MAX_MS = 22000;
+  const API_PRELOCK_WON_TTL_MS = 90000;
+  const DETAIL_NAV_GRACE_DEFAULT_MS = 12000;
+  const NETWORK_INFLIGHT_STALE_MS = 25000;
+  const PRELOCK_RELAY_TIMEOUT_MS = 40000;
+  let takeDetailInFlightCount = 0;
+  let takeDetailInFlightSince = 0;
+  let detailNavGraceUntil = 0;
+  let filterInFlightCount = 0;
+  let filterInFlightSince = 0;
   let apiDirectStatusText = "";
   let apiDirectWonTarget = null;
   let apiDirectWonRetryTimer = null;
@@ -8021,11 +8029,16 @@
     if (msg?.type === "PRELOCK_ONE_SLTA_APPLICANT") {
       try {
         const requestId = `pl_${Date.now()}_${++preLockReqSeq}`;
-        const timeoutMs = Math.max(4000, Math.min(30000, Number(msg.timeoutMs) || 25000));
+        const timeoutMs = Math.max(4000, Math.min(60000, Number(msg.timeoutMs) || PRELOCK_RELAY_TIMEOUT_MS));
         const timer = setTimeout(() => {
           const entry = pendingPreLockResolvers.get(requestId);
           if (!entry) return;
           pendingPreLockResolvers.delete(requestId);
+          try {
+            window.postMessage({ source: "verdok-content", type: "VERDOK_API_PRELOCK_CANCEL", requestId }, "*");
+          } catch {
+            // ignore
+          }
           entry.resolve({ ok: false, code: "timeout", error: "Timeout pre-lock API SSCASN" });
         }, timeoutMs);
         pendingPreLockResolvers.set(requestId, {
@@ -8926,16 +8939,59 @@
     }
   }
 
+  function isTakeDetailInFlightOrGrace() {
+    const now = Date.now();
+    if (takeDetailInFlightCount > 0 && takeDetailInFlightSince > 0 && now - takeDetailInFlightSince > NETWORK_INFLIGHT_STALE_MS) {
+      takeDetailInFlightCount = 0;
+      takeDetailInFlightSince = 0;
+    }
+    return takeDetailInFlightCount > 0 || detailNavGraceUntil > now;
+  }
+
+  function isFilterInFlightNow() {
+    const now = Date.now();
+    if (filterInFlightCount > 0 && filterInFlightSince > 0 && now - filterInFlightSince > NETWORK_INFLIGHT_STALE_MS) {
+      filterInFlightCount = 0;
+      filterInFlightSince = 0;
+    }
+    return filterInFlightCount > 0;
+  }
+
+  function applyHookInFlightState(data) {
+    if (!data || typeof data !== "object") return;
+    if (Number.isFinite(Number(data.inFlightTakeDetailCount))) {
+      takeDetailInFlightCount = Math.max(0, Math.floor(Number(data.inFlightTakeDetailCount)));
+      takeDetailInFlightSince = takeDetailInFlightCount > 0
+        ? Number(data.lastTakeDetailStartAt) || takeDetailInFlightSince || Date.now()
+        : 0;
+    }
+    if (Number.isFinite(Number(data.detailNavGraceUntil))) {
+      const nextGrace = Number(data.detailNavGraceUntil);
+      if (nextGrace > Date.now()) {
+        detailNavGraceUntil = Math.max(detailNavGraceUntil, nextGrace);
+      }
+    }
+    if (Number.isFinite(Number(data.inFlightFilterCount))) {
+      filterInFlightCount = Math.max(0, Math.floor(Number(data.inFlightFilterCount)));
+      filterInFlightSince = filterInFlightCount > 0
+        ? Number(data.lastFilterStartAt) || filterInFlightSince || Date.now()
+        : 0;
+    }
+  }
+
   function getRefreshTrackSnapshot() {
     updateRefreshTrackState(false);
+    const filterInFlight = isFilterInFlightNow();
     if (!refreshTrack) {
-      return { refreshPending: false, refreshSettled: false, refreshSeq: 0 };
+      return { refreshPending: filterInFlight, refreshSettled: false, refreshSeq: 0 };
     }
     const elapsed = Date.now() - refreshTrack.clickedAt;
-    const pending = !refreshTrack.settled && elapsed < REFRESH_PENDING_MAX_MS;
+    const pending =
+      (!refreshTrack.settled && elapsed < REFRESH_PENDING_MAX_MS) ||
+      (filterInFlight && elapsed < NETWORK_INFLIGHT_STALE_MS);
     return {
       refreshPending: pending,
-      refreshSettled: Boolean(refreshTrack.settled),
+      refreshSettled: Boolean(refreshTrack.settled && !filterInFlight),
       refreshSeq: refreshTrack.seq,
     };
   }
@@ -8988,7 +9044,7 @@
   }
 
   function getApiWonTargetTtlMs(target) {
-    return target?.preLocked ? API_PRELOCK_WON_TTL_MS : 10000;
+    return target?.preLocked ? API_PRELOCK_WON_TTL_MS : 18000;
   }
 
   function reportCapturedSltaFilter(data, allowDeferredRecheck = true) {
@@ -9111,7 +9167,11 @@
     }
     if (now - apiDirectStartLoopAt < 300) return { hookMissing: false };
     apiDirectStartLoopAt = now;
-    const stalled = now - apiDirectStartLoopWaitSince >= 2000;
+    const stalled =
+      now - apiDirectStartLoopWaitSince >= 2000 &&
+      !apiDirectBatchInFlight &&
+      !isFilterInFlightNow() &&
+      !isTakeDetailInFlightOrGrace();
     try {
       if (stalled) {
         apiDirectStartLoopWaitSince = now;
@@ -9200,14 +9260,18 @@
       return false;
     });
     // For Standby Pre-Lock tabs: if Angular already finished rendering an unfiltered list
-    // before our payload arrived (allCards.length > 0), or if DOM is still empty after 1.2s,
-    // click Refresh ONCE so api_hook.js intercepts POST /filter at 0ms and renders ONLY the winning SLTA UMUM card.
-    if (
+    // before our payload arrived (allCards.length > 0), or if DOM is still empty after 1.2s
+    // with no filter request currently in flight, click Refresh ONCE so api_hook.js intercepts
+    // POST /filter at 0ms and renders ONLY the winning SLTA UMUM card.
+    const preLockWaitAge = Date.now() - (target.wonAt || 0);
+    const shouldPreLockRefresh =
       !match &&
       target.preLocked &&
       !target.refreshedForCarrier &&
-      (allCards.length > 0 || Date.now() - (target.wonAt || 0) >= 1200)
-    ) {
+      (allCards.length > 0 ||
+        (!isFilterInFlightNow() && preLockWaitAge >= 1200) ||
+        preLockWaitAge >= 4000);
+    if (shouldPreLockRefresh) {
       const refreshAttempt = clickSscasnRefreshButton();
       if (refreshAttempt?.ok) {
         target.refreshedForCarrier = true;
@@ -9217,7 +9281,7 @@
     // Direct API Loop may win a newly fetched applicant whose card isn't in Angular's current DOM.
     // Click any visible UMUM VERIFIKASI button as a carrier while well inside WON_LOCK_TTL_MS:
     // api_hook.js intercepts GET /take-detail/* BEFORE it leaves the browser and replays the winning 200 payload.
-    const carrierTtl = target.preLocked ? API_PRELOCK_WON_TTL_MS - 3000 : 8000;
+    const carrierTtl = target.preLocked ? API_PRELOCK_WON_TTL_MS - 3000 : 16000;
     if (!match && target.viaDirectLoop && Date.now() - (target.wonAt || 0) < carrierTtl) {
       match = allCards.find((c) => {
         if (!c?.el || c.el.offsetParent === null) return false;
@@ -9253,6 +9317,7 @@
     disarmFastClaim();
     resetHandledListErrorState();
     fastClaimClickGuardUntil = Date.now() + FAST_CLAIM_CLICK_GUARD_MS;
+    detailNavGraceUntil = Math.max(detailNavGraceUntil, Date.now() + DETAIL_NAV_GRACE_DEFAULT_MS);
     btn.click();
     const claimInfo = {
       ok: true,
@@ -9280,12 +9345,14 @@
     let tries = 0;
     const tick = () => {
       apiDirectWonRetryTimer = null;
-      if (!apiDirectWonTarget) return;
+      const target = apiDirectWonTarget;
+      if (!target) return;
       if (tryClickApiWonCard()) return;
       tries += 1;
-      const maxTries = apiDirectWonTarget?.preLocked ? 400 : 60;
-      const delayMs = apiDirectWonTarget?.preLocked && tries > 60 ? 80 : 25;
-      if (tries < maxTries && apiDirectWonTarget && isListPageUrl()) {
+      const wonTtl = getApiWonTargetTtlMs(target);
+      const elapsed = Date.now() - (Number(target.wonAt) || 0);
+      if (apiDirectWonTarget && isListPageUrl() && elapsed < wonTtl) {
+        const delayMs = tries <= 60 ? 25 : tries <= 160 ? 80 : 150;
         apiDirectWonRetryTimer = setTimeout(tick, delayMs);
       }
     };
@@ -9298,6 +9365,7 @@
       if (ev.data.type === "VERDOK_API_PONG") {
         apiHookPongAt = Date.now();
         apiHookFirstPingAt = 0;
+        applyHookInFlightState(ev.data);
         if (ev.data.filterReq) {
           reportCapturedSltaFilter(ev.data, false);
         }
@@ -9328,6 +9396,11 @@
       if (ev.data.type === "VERDOK_API_FILTER_CAPTURED") {
         apiHookPongAt = Date.now();
         reportCapturedSltaFilter(ev.data, true);
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_TAKE_DETAIL_STATE" || ev.data.type === "VERDOK_API_FILTER_STATE") {
+        apiHookPongAt = Date.now();
+        applyHookInFlightState(ev.data);
         return;
       }
       if (ev.data.type === "VERDOK_API_PRELOCK_RESULT") {
@@ -9787,12 +9860,24 @@
         return;
       }
 
-      // All cards in burst clicked; wait briefly for any in-flight navigation to /detail
-      rapidBurstTimer = setTimeout(() => {
+      // All cards in burst clicked; wait for any in-flight take-detail requests or /detail navigation
+      const burstFinishedAt = Date.now();
+      const settleAfterBurst = () => {
         if (runId !== rapidBurstRunId || !rapidBurstActive) return;
+        if (!isListPageUrl() || getActivePendingDetailClose()) {
+          rapidBurstActive = false;
+          rapidBurstTimer = null;
+          return;
+        }
+        if (
+          isTakeDetailInFlightOrGrace() &&
+          Date.now() - burstFinishedAt < NETWORK_INFLIGHT_STALE_MS
+        ) {
+          rapidBurstTimer = setTimeout(settleAfterBurst, 150);
+          return;
+        }
         rapidBurstActive = false;
         rapidBurstTimer = null;
-        if (!isListPageUrl() || getActivePendingDetailClose()) return;
 
         const latestToast = findListErrorToast();
         const errText = latestToast?.text || "Semua kartu di halaman ini terkunci";
@@ -9856,7 +9941,8 @@
           totalCards: totalQueue,
           clickedAt: Date.now(),
         });
-      }, RAPID_BURST_SETTLE_MS);
+      };
+      rapidBurstTimer = setTimeout(settleAfterBurst, RAPID_BURST_SETTLE_MS);
     };
 
     rapidBurstTimer = setTimeout(step, RAPID_BURST_STEP_MS);
@@ -9872,6 +9958,7 @@
       return null;
     }
     if (Date.now() < fastClaimClickGuardUntil) return null;
+    if (isTakeDetailInFlightOrGrace()) return null;
     if (findListErrorToast()) return null;
 
     const mode = cfg.mode === "s1" ? "s1" : "slta";
@@ -10113,6 +10200,10 @@
           apiDirectBusy: isApiDirectBusy(),
           apiDirectStatus: apiDirectStatusText,
           apiHookMissing: isApiHookMissingNow(),
+          takeDetailPending: isTakeDetailInFlightOrGrace(),
+          takeDetailInFlight: takeDetailInFlightCount > 0,
+          detailNavGraceUntil: detailNavGraceUntil > Date.now() ? detailNavGraceUntil : 0,
+          filterPending: isFilterInFlightNow(),
           autoClaimed,
           fastRoamEvents,
           ...refreshSnap,
@@ -10179,6 +10270,10 @@
         apiDirectBusy: isApiDirectBusy(),
         apiDirectStatus: apiDirectStatusText,
         apiHookMissing: isApiHookMissingNow(),
+        takeDetailPending: isTakeDetailInFlightOrGrace(),
+        takeDetailInFlight: takeDetailInFlightCount > 0,
+        detailNavGraceUntil: detailNavGraceUntil > Date.now() ? detailNavGraceUntil : 0,
+        filterPending: isFilterInFlightNow(),
         capturedSltaFilter: lastCapturedSltaFilter,
         autoClaimed,
         fastRoamEvents,
@@ -10198,6 +10293,11 @@
       pendingAutoClaimResult = null;
       pendingFastRoamEvents = [];
       fastClaimClickGuardUntil = 0;
+      takeDetailInFlightCount = 0;
+      takeDetailInFlightSince = 0;
+      detailNavGraceUntil = 0;
+      filterInFlightCount = 0;
+      filterInFlightSince = 0;
       refreshTrack = null;
       // Fast-path when already idle on an already-handled applicant (skips full DOM scan!)
       if (knownDetailKey && knownDetailKey !== "handled") {

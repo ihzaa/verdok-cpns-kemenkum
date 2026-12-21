@@ -152,8 +152,10 @@ function buildSidepanelMultiTabHarness({
   const getEl = (id) => {
     if (!elements.has(id)) {
       const tag =
-        id === "inAutoSltaStandbyCount" || id === "inAutoSltaPreBookCount" || id === "inAutoS1Jabatan"
+        id === "inAutoSltaStandbyCount" || id === "inAutoS1Jabatan"
           ? "select"
+          : id === "inAutoSltaPreBookCount"
+          ? "input"
           : "div";
       const el = new StubEl(tag, { id });
       if (id === "chkSkipClosedApplicant") el.checked = true;
@@ -172,11 +174,13 @@ function buildSidepanelMultiTabHarness({
         el.value = "5";
       }
       if (id === "inAutoSltaPreBookCount") {
-        for (let n = 6; n <= 30; n++) {
-          const val = String(n);
-          el.appendChild(new StubEl("option", { value: val, textContent: `${val} pelamar (+${n - 5})` }));
-        }
+        el.type = "number";
+        el.min = "6";
+        el.max = "500";
         el.value = "6";
+      }
+      if (id === "sltaPreBookSuffix") {
+        el.textContent = "pelamar (+1)";
       }
       if (id === "sltaMultiTabBadge") el.classList.add("hidden");
       if (id === "sltaPreBookBadge") el.classList.add("hidden");
@@ -2105,7 +2109,7 @@ test("Changing inAutoSltaStandbyCount live while running spawns extra tab when r
   await h.flush();
 });
 
-test("Booking Take-Detail UI defaults and enforces count strictly greater than Multi-Tab count", async () => {
+test("Booking Take-Detail UI defaults, supports flexible custom counts above 30, and enforces min/max bounds", async () => {
   assert.match(sidepanelHtml, /id="wrapSltaPreBook"/i);
   assert.match(sidepanelHtml, /id="chkAutoSltaPreBook"/i);
   assert.doesNotMatch(
@@ -2113,13 +2117,15 @@ test("Booking Take-Detail UI defaults and enforces count strictly greater than M
     /id="chkAutoSltaPreBook"[^>]*\bchecked\b/i,
     "Booking Take-Detail checkbox must default to unchecked"
   );
-  assert.match(sidepanelHtml, /id="inAutoSltaPreBookCount"/i);
+  assert.match(sidepanelHtml, /id="inAutoSltaPreBookCount"[^>]*type="number"/i);
+  assert.match(sidepanelHtml, /id="sltaPreBookSuffix"/i);
 
   const h = buildSidepanelMultiTabHarness();
   await h.flush();
 
   assert.equal(h.getEl("chkAutoSltaPreBook").checked, false);
   assert.equal(h.getEl("inAutoSltaPreBookCount").value, "6", "Default Booking count is 6 when Multi-Tab is 5");
+  assert.equal(h.getEl("sltaPreBookSuffix").textContent, "pelamar (+1)");
   assert.equal(h.getEl("wrapSltaPreBook").classList.contains("hidden"), false, "Visible in SLTA mode");
 
   // Switching to S-1 hides #wrapSltaPreBook
@@ -2131,16 +2137,44 @@ test("Booking Take-Detail UI defaults and enforces count strictly greater than M
   await h.flush();
   assert.equal(h.getEl("wrapSltaPreBook").classList.contains("hidden"), false);
 
-  // Raising Multi-Tab from 5 -> 10 forces Booking dropdown min option to 11 and bumps value 6 -> 11
+  // Raising Multi-Tab from 5 -> 10 forces Booking input min to 11 and bumps value 6 -> 11
   h.getEl("inAutoSltaStandbyCount").value = "10";
   h.getEl("inAutoSltaStandbyCount").trigger("change");
   await h.flush();
 
-  const bookSel = h.getEl("inAutoSltaPreBookCount");
-  assert.equal(bookSel.value, "11", "Booking count auto-bumped to standby + 1");
-  assert.equal(bookSel.children[0]?.value, "11", "Minimum dropdown option must be standby + 1");
-  assert.equal(bookSel.children[bookSel.children.length - 1]?.value, "30", "Maximum dropdown option is 30");
+  const bookInput = h.getEl("inAutoSltaPreBookCount");
+  assert.equal(bookInput.value, "11", "Booking count auto-bumped to standby + 1");
+  assert.equal(bookInput.min, "11", "Minimum input value must be standby + 1");
+  assert.equal(bookInput.max, "500", "Maximum input value is 500");
+  assert.equal(h.getEl("sltaPreBookSuffix").textContent, "pelamar (+1)");
   assert.equal(h.storageState.autoSltaPreBookCount, 11);
+
+  // Custom flexible counts above the old 30 cap (e.g. 50, 120) work without clamping to 30
+  bookInput.value = "50";
+  bookInput.trigger("input");
+  assert.equal(h.getEl("sltaPreBookSuffix").textContent, "pelamar (+40)", "Live input updates (+N) suffix");
+  bookInput.trigger("change");
+  await h.flush();
+  assert.equal(bookInput.value, "50");
+  assert.equal(h.storageState.autoSltaPreBookCount, 50);
+
+  // Typing intermediate partial value (e.g. "1" while building "100") must not snap value mid-keystroke
+  bookInput.value = "1";
+  bookInput.trigger("input");
+  assert.equal(bookInput.value, "1", "Must not overwrite input value during partial typing");
+  bookInput.value = "120";
+  bookInput.trigger("change");
+  await h.flush();
+  assert.equal(bookInput.value, "120");
+  assert.equal(h.getEl("sltaPreBookSuffix").textContent, "pelamar (+110)");
+  assert.equal(h.storageState.autoSltaPreBookCount, 120);
+
+  // Upper bound clamps at 500
+  bookInput.value = "999";
+  bookInput.trigger("change");
+  await h.flush();
+  assert.equal(bookInput.value, "500");
+  assert.equal(h.storageState.autoSltaPreBookCount, 500);
 
   // Storage clamp: invalid Booking count <= Multi-Tab count is clamped to standby + 1
   const hLow = buildSidepanelMultiTabHarness({
@@ -2148,6 +2182,92 @@ test("Booking Take-Detail UI defaults and enforces count strictly greater than M
   });
   await hLow.flush();
   assert.equal(hLow.getEl("inAutoSltaPreBookCount").value, "8", "Stored Booking <= Multi-Tab must clamp to standby + 1");
+  assert.equal(hLow.getEl("sltaPreBookSuffix").textContent, "pelamar (+1)");
+
+  // Storage preserves custom count > 30
+  const hHigh = buildSidepanelMultiTabHarness({
+    initialStorage: { autoSltaMultiTab: true, autoSltaStandbyCount: 10, autoSltaPreBook: true, autoSltaPreBookCount: 65 },
+  });
+  await hHigh.flush();
+  assert.equal(hHigh.getEl("inAutoSltaPreBookCount").value, "65");
+  assert.equal(hHigh.getEl("sltaPreBookSuffix").textContent, "pelamar (+55)");
+});
+
+test("Booking Take-Detail streams large targets in chunks of <= 10 wins per relay call", async () => {
+  let preLockCallSeq = 0;
+  const maxWinsPerCall = [];
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs: [
+      {
+        id: 303,
+        windowId: 1,
+        active: true,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+      },
+    ],
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 27,
+      autoApiDirect: true,
+      verdokCapturedSltaFilter: {
+        filterVersion: 2,
+        filterReq: {
+          url: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi/filter",
+          bodyText: JSON.stringify({ byJenisFormasiId: "1" }),
+          contentType: "application/json",
+        },
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        filterResponseTemplate: "[]",
+        listUrl: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026",
+        capturedAt: 300000,
+      },
+    },
+    onMessage: async (msg, _tabId) => {
+      if (msg?.type === "PRELOCK_ONE_SLTA_APPLICANT") {
+        const count = Number(msg.maxWins) || 1;
+        maxWinsPerCall.push(count);
+        const wins = [];
+        for (let i = 0; i < count; i++) {
+          preLockCallSeq += 1;
+          const idx = preLockCallSeq;
+          wins.push({
+            id: `bulk-${idx}`,
+            nik: `317101010200${String(idx).padStart(4, "0")}`,
+            noRegister: `BULK-${idx}`,
+            nama: `Bulk ${idx}`,
+            winningItem: { id: `bulk-${idx}`, nik: `317101010200${String(idx).padStart(4, "0")}` },
+            responseText: JSON.stringify({ ok: true, id: `bulk-${idx}` }),
+          });
+        }
+        return { ok: true, wins };
+      }
+      if (msg?.type === "GET_SSCASN_PAGE_STATE") {
+        return { ok: true, state: { pageType: "detail", detailReady: true, isSltaDetail: true } };
+      }
+      return { ok: true };
+    },
+  });
+  await h.flush();
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  h.evalInCtx(`
+    tabPool.set(303, { tabId: 303, role: "detail", stage: "ready", nik: "3171010101000000", noRegister: "REG-0", applicantKey: "3171010101000000" });
+    activeRoamTabId = null;
+  `);
+  await h.evalInCtx("pumpStandbyApiPreLock()");
+  await h.flush();
+
+  assert.equal(h.evalInCtx("tabPool").size, 2, "Open standby tabs stay capped at 2");
+  assert.equal(h.evalInCtx("preBookQueue").length, 25, "Reserve queue fills to 27 - 2 = 25");
+  assert.ok(maxWinsPerCall.length >= 3, "26 slots must stream across multiple relay calls");
+  assert.ok(maxWinsPerCall.every((n) => n <= 10), `Every batch must stay <= 10 wins (got ${JSON.stringify(maxWinsPerCall)})`);
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
 });
 
 test("Booking Take-Detail pre-books reserve applicants and instantly replaces a closed tab", async () => {
@@ -2181,7 +2301,7 @@ test("Booking Take-Detail pre-books reserve applicants and instantly replaces a 
         capturedAt: 300000,
       },
     },
-    onMessage: async (tabId, msg) => {
+    onMessage: async (msg, tabId) => {
       if (msg?.type === "PRELOCK_ONE_SLTA_APPLICANT") {
         preLockCalls.push({ tabId, maxWins: msg.maxWins, excludeNiks: msg.excludeNiks });
         const wins = [];
@@ -2234,7 +2354,7 @@ test("Booking Take-Detail pre-books reserve applicants and instantly replaces a 
   const callsBeforeClose = preLockCalls.length;
   const closedTabId = Array.from(pool.keys()).find((id) => id !== 303);
   const nextBookedNik = queue[0].nik;
-  h.onRemoved.emit(closedTabId, { windowId: 1, isWindowClosing: false });
+  h.emitTabRemoved(closedTabId, { windowId: 1, isWindowClosing: false });
   await h.flush();
 
   assert.equal(pool.size, 2, "Closed tab is immediately replaced to keep 2 open standby tabs");

@@ -4394,7 +4394,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const MIN_STANDBY_TABS = 2;
   const MAX_STANDBY_TABS = 20;
   const DEFAULT_STANDBY_TABS = 5;
-  const MAX_PREBOOK_TABS = 30;
+  const MAX_PREBOOK_TABS = 500;
+  const PRELOCK_BATCH_MAX_WINS = 10;
   const PREBOOK_QUEUE_TTL_MS = 10 * 60 * 1000;
   let autoSltaMultiTabEnabled = false;
   let autoSltaStandbyTarget = DEFAULT_STANDBY_TABS;
@@ -4799,23 +4800,24 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return Math.max(0, getEffectiveSltaLockTarget() - autoSltaStandbyTarget);
   }
 
+  function updatePreBookSuffixText(countVal = autoSltaPreBookTarget) {
+    const suffix = $("sltaPreBookSuffix");
+    if (!suffix) return;
+    const reserve = Math.max(0, countVal - autoSltaStandbyTarget);
+    suffix.textContent = `pelamar (+${reserve})`;
+  }
+
   function syncPreBookCountDropdown({ persistIfClamped = false } = {}) {
     const prevTarget = autoSltaPreBookTarget;
     const minBook = Math.min(MAX_PREBOOK_TABS, autoSltaStandbyTarget + 1);
     autoSltaPreBookTarget = clampPreBookCount(autoSltaPreBookTarget, autoSltaStandbyTarget);
-    const sel = $("inAutoSltaPreBookCount");
-    if (sel) {
-      if (typeof document !== "undefined" && typeof document.createElement === "function") {
-        sel.innerHTML = "";
-        for (let n = minBook; n <= MAX_PREBOOK_TABS; n += 1) {
-          const opt = document.createElement("option");
-          opt.value = String(n);
-          opt.textContent = `${n} pelamar (+${n - autoSltaStandbyTarget})`;
-          sel.appendChild(opt);
-        }
-      }
-      sel.value = String(autoSltaPreBookTarget);
+    const input = $("inAutoSltaPreBookCount");
+    if (input) {
+      input.min = String(minBook);
+      input.max = String(MAX_PREBOOK_TABS);
+      input.value = String(autoSltaPreBookTarget);
     }
+    updatePreBookSuffixText(autoSltaPreBookTarget);
     if (persistIfClamped && autoSltaPreBookTarget !== prevTarget) {
       chrome.storage?.local?.set?.({ autoSltaPreBookCount: autoSltaPreBookTarget });
     }
@@ -7008,13 +7010,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
         const { excludeNiks, excludeRegs } = getCombinedExcludeLists(null);
         const slotsNeeded = Math.max(1, lockTarget - totalLocked);
+        const batchMaxWins = Math.min(slotsNeeded, PRELOCK_BATCH_MAX_WINS);
         const slotNum = totalLocked + 1;
         if (tabPool.size >= autoSltaStandbyTarget && isPreBookSltaActive()) {
           preLockStatusText = `🎯 [Booking API] Mem-booking ${slotsNeeded} cadangan pelamar (${totalLocked}/${lockTarget} terkunci) agar siap ganti tab...`;
         } else {
           preLockStatusText =
             slotsNeeded > 1
-              ? `⚡ [Pre-Lock API] Memburu ${slotsNeeded} slot paralel (${slotNum}–${lockTarget}/${lockTarget}) langsung via API...`
+              ? `⚡ [Pre-Lock API] Memburu ${batchMaxWins} slot paralel (${slotNum}–${Math.min(lockTarget, totalLocked + batchMaxWins)}/${lockTarget}) langsung via API...`
               : `⚡ [Pre-Lock API] Mengunci slot ${slotNum}/${lockTarget} langsung via API (tanpa tunggu halaman)...`;
         }
         setAutoSltaStatus(preLockStatusText);
@@ -7031,7 +7034,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             excludeNiks,
             excludeRegs,
             maxSweeps: 25,
-            maxWins: slotsNeeded,
+            maxWins: batchMaxWins,
             pollDelayMs: 60,
           });
         } catch (err) {
@@ -9347,9 +9350,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     });
   }
   if ($("inAutoSltaPreBookCount")) {
+    $("inAutoSltaPreBookCount").addEventListener("input", () => {
+      const parsed = parseInt(String($("inAutoSltaPreBookCount").value ?? ""), 10);
+      const minBook = Math.min(MAX_PREBOOK_TABS, autoSltaStandbyTarget + 1);
+      if (Number.isFinite(parsed) && parsed >= minBook && parsed <= MAX_PREBOOK_TABS) {
+        updatePreBookSuffixText(parsed);
+      }
+    });
     $("inAutoSltaPreBookCount").addEventListener("change", () => {
       autoSltaPreBookTarget = clampPreBookCount($("inAutoSltaPreBookCount").value, autoSltaStandbyTarget);
       $("inAutoSltaPreBookCount").value = String(autoSltaPreBookTarget);
+      updatePreBookSuffixText(autoSltaPreBookTarget);
       chrome.storage?.local?.set?.({ autoSltaPreBookCount: autoSltaPreBookTarget });
       updateAutoSltaUi();
       if (

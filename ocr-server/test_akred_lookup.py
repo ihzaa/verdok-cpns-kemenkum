@@ -178,6 +178,106 @@ class TestAkredLookup(unittest.TestCase):
         )
         self.assertEqual(res["status"], "not_found")
 
+    def test_duplicate_kode_pt_migration_merges_history_same_region(self):
+        # Real-world Bianglala pattern: Sekolah Tinggi Teknologi YBS Internasional
+        # has old kode_pt 043069 (empty PT, expired prodi) and new kode_pt 043325 (valid PT & prodi).
+        fetcher = _make_mock_fetcher({
+            ("searchPT", "Sekolah Tinggi Teknologi YBS Internasional"): [
+                "",
+                "043069 - Sekolah Tinggi Teknologi Ybs Internasional",
+                "043325 - Sekolah Tinggi Teknologi Ybs Internasional",
+            ],
+            ("riakpt", "043069 - Sekolah Tinggi Teknologi Ybs Internasional"): [],
+            ("riakpt", "043325 - Sekolah Tinggi Teknologi Ybs Internasional"): [
+                ["Sekolah Tinggi Teknologi YBS Internasional", "INSTITUSI", "", "2018-11-13", "C", "2023-11-13", "Tidak"],
+                ["Sekolah Tinggi Teknologi YBS Internasional", "INSTITUSI", "", "2023-08-08", "Baik", "2028-08-08", "Ya"],
+            ],
+            ("searchPS", "043069 - Sekolah Tinggi Teknologi Ybs Internasional", "Teknik Mesin"): [
+                "21201 - S1 Teknik Mesin",
+            ],
+            ("searchPS", "043325 - Sekolah Tinggi Teknologi Ybs Internasional", "Teknik Mesin"): [
+                "21201 - S1 Teknik Mesin",
+            ],
+            ("riakps", "043069 - Sekolah Tinggi Teknologi Ybs Internasional", "21201 - S1 Teknik Mesin"): [
+                ["Sekolah Tinggi Teknologi Ybs Internasional", "Teknik Mesin", "S1", "2014-07-11", "C", "2019-07-11", "Tidak"],
+            ],
+            ("riakps", "043325 - Sekolah Tinggi Teknologi Ybs Internasional", "21201 - S1 Teknik Mesin"): [
+                ["Sekolah Tinggi Teknologi Ybs Internasional", "Teknik Mesin", "S1", "2020-02-11", "C", "9999-01-01", "Tidak"],
+                ["Sekolah Tinggi Teknologi Ybs Internasional", "Teknik Mesin", "S1", "2020-11-17", "Tidak Terakreditasi", "", "Tidak"],
+                ["Sekolah Tinggi Teknologi Ybs Internasional", "Teknik Mesin", "S1", "2022-06-28", "Baik", "2027-06-28", "Tidak"],
+            ],
+        })
+        res = lookup_banpt_lam(
+            pt_name="Sekolah Tinggi Teknologi YBS Internasional",
+            prodi_name="S-1 Teknik Mesin",
+            tgl_lulus="2020-04-15",
+            http_get_json=fetcher,
+        )
+        self.assertEqual(res["status"], "verified_ms")
+        self.assertEqual(res["kode_pt"], "043325")
+        self.assertEqual(res["pt_eval"], "valid")
+        self.assertNotEqual(res["prodi_eval"], "jeda")
+
+    def test_duplicate_kode_pt_different_region_not_merged(self):
+        fetcher = _make_mock_fetcher({
+            ("searchPT", "Universitas Contoh Nusantara"): [
+                "031001 - Universitas Contoh Nusantara",
+                "071009 - Universitas Contoh Nusantara",
+            ],
+            ("riakpt", "071009 - Universitas Contoh Nusantara"): [],
+            ("searchPS", "071009 - Universitas Contoh Nusantara", "Hukum"): [],
+        })
+        res = lookup_banpt_lam(
+            pt_name="Universitas Contoh Nusantara",
+            prodi_name="S-1 Hukum",
+            tgl_lulus="2023-06-01",
+            http_get_json=fetcher,
+        )
+        self.assertEqual(res["status"], "manual_check")
+        self.assertEqual(res["kode_pt"], "071009")
+        self.assertNotIn("..", res["detail"])
+
+    def test_inactive_sentinel_expiry_9999_not_treated_as_valid_forever(self):
+        fetcher = _make_mock_fetcher({
+            ("searchPT", "Sekolah Tinggi Uji Sentinel"): ["043999 - Sekolah Tinggi Uji Sentinel"],
+            ("riakpt", "043999 - Sekolah Tinggi Uji Sentinel"): [],
+            ("searchPS", "043999 - Sekolah Tinggi Uji Sentinel", "Teknik Mesin"): ["21201 - S1 Teknik Mesin"],
+            ("riakps", "043999 - Sekolah Tinggi Uji Sentinel", "21201 - S1 Teknik Mesin"): [
+                ["Sekolah Tinggi Uji Sentinel", "Teknik Mesin", "S1", "2014-07-11", "C", "2019-07-11", "Tidak"],
+                ["Sekolah Tinggi Uji Sentinel", "Teknik Mesin", "S1", "2020-02-11", "C", "9999-01-01", "Tidak"],
+                ["Sekolah Tinggi Uji Sentinel", "Teknik Mesin", "S1", "2020-11-17", "Tidak Terakreditasi", "", "Tidak"],
+                ["Sekolah Tinggi Uji Sentinel", "Teknik Mesin", "S1", "2022-06-28", "Baik", "2027-06-28", "Tidak"],
+            ],
+        })
+        res = lookup_banpt_lam(
+            pt_name="Sekolah Tinggi Uji Sentinel",
+            prodi_name="S-1 Teknik Mesin",
+            tgl_lulus="2021-06-01",
+            http_get_json=fetcher,
+        )
+        self.assertNotEqual(res["status"], "verified_ms")
+        self.assertEqual(res["prodi_eval"], "explicit_tms")
+
+    def test_jeda_full_year_rejected_when_negative_row_in_gap(self):
+        fetcher = _make_mock_fetcher({
+            ("searchPT", "Sekolah Tinggi Uji Jeda Tahun"): ["043888 - Sekolah Tinggi Uji Jeda Tahun"],
+            ("riakpt", "043888 - Sekolah Tinggi Uji Jeda Tahun"): [],
+            ("searchPS", "043888 - Sekolah Tinggi Uji Jeda Tahun", "Teknik Mesin"): ["21201 - S1 Teknik Mesin"],
+            ("riakps", "043888 - Sekolah Tinggi Uji Jeda Tahun", "21201 - S1 Teknik Mesin"): [
+                ["Sekolah Tinggi Uji Jeda Tahun", "Teknik Mesin", "S1", "2014-07-11", "C", "2019-07-11", "Tidak"],
+                ["Sekolah Tinggi Uji Jeda Tahun", "Teknik Mesin", "S1", "2020-11-17", "Tidak Terakreditasi", "", "Tidak"],
+                ["Sekolah Tinggi Uji Jeda Tahun", "Teknik Mesin", "S1", "2022-06-28", "Baik", "2027-06-28", "Tidak"],
+            ],
+        })
+        res = lookup_banpt_lam(
+            pt_name="Sekolah Tinggi Uji Jeda Tahun",
+            prodi_name="S-1 Teknik Mesin",
+            tahun_lulus="2020",
+            http_get_json=fetcher,
+        )
+        self.assertNotEqual(res["prodi_eval"], "jeda_full_year")
+        self.assertNotEqual(res["status"], "verified_ms")
+
 
 if __name__ == "__main__":
     unittest.main()

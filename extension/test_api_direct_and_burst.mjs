@@ -1255,3 +1255,311 @@ test("content.js keeps 12s API batch watchdog alive on VERDOK_API_CARD_LOCKED an
     Date.now = origNow;
   }
 });
+
+test("api_hook.js prioritizes brand-new unseen applicant IDs ahead of previously seen IDs (even on top/random order)", async () => {
+  const detailPayload = JSON.stringify({ pendaftaran: { id: "id-brand-new", noRegister: "9503" }, persyaratanDokumen: [] });
+  const takeDetailOrder = [];
+  let filterCalls = 0;
+
+  const hNoCooldown = createApiHookHarness({
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        filterCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-old-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9501", pendaftarId: { nik: "1111111111111101", nama: "OLD1" } },
+              { id: "id-old-2", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9502", pendaftarId: { nik: "1111111111111102", nama: "OLD2" } },
+              { id: "id-brand-new", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9503", pendaftarId: { nik: "1111111111111103", nama: "NEW" } },
+            ]),
+        };
+      }
+      takeDetailOrder.push(url);
+      if (url.includes("/take-detail/id-brand-new")) {
+        return { ok: true, status: 200, text: async () => detailPayload };
+      }
+      // HTTP 500 does NOT trigger recentLockedIds cooldown, proving ordering is purely from unseen priority!
+      return {
+        ok: false,
+        status: 500,
+        text: async () => JSON.stringify({ message: "Server busy" }),
+      };
+    },
+  });
+  hNoCooldown.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "all", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 3 },
+  });
+  hNoCooldown.simulateFilterResponse(
+    { byStatus: "BELUM_VERIFIKASI", byJabatanId: "abc", byJenisFormasiId: "1" },
+    [
+      { id: "id-old-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9501", pendaftarId: { nik: "1111111111111101", nama: "OLD1" } },
+      { id: "id-old-2", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9502", pendaftarId: { nik: "1111111111111102", nama: "OLD2" } },
+    ]
+  );
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(filterCalls, 1);
+  assert.equal(takeDetailOrder.length, 3, "Sweep 2 must shoot brand-new id-brand-new FIRST without retrying old IDs");
+  assert.match(takeDetailOrder[0], /\/take-detail\/id-old-1$/);
+  assert.match(takeDetailOrder[1], /\/take-detail\/id-old-2$/);
+  assert.match(takeDetailOrder[2], /\/take-detail\/id-brand-new$/);
+  assert.equal(hNoCooldown.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON")?.id, "id-brand-new");
+});
+
+test("api_hook.js raises MAX_LOCK_CONCURRENCY to 6, uses 6s race timeout, 900ms lock cooldown, and skips all-backend-locked gender slices", async () => {
+  assert.match(apiHookCode, /const\s+MAX_LOCK_CONCURRENCY\s*=\s*6\s*;/);
+  assert.match(apiHookCode, /const\s+TAKE_DETAIL_RACE_TIMEOUT_MS\s*=\s*6000\s*;/);
+  assert.match(apiHookCode, /const\s+LOCKED_ID_COOLDOWN_MS\s*=\s*900\s*;/);
+  assert.match(apiHookCode, /const\s+COOLING_RETRY_SWEEPS\s*=\s*2\s*;/);
+  assert.match(apiHookCode, /const\s+NO_ELIGIBLE_GENDER_COOLDOWN_MS\s*=\s*1500\s*;/);
+
+  // Verify up to 6 concurrent locks in PRELOCK_RUN when maxWins = 6
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify(
+              Array.from({ length: 8 }, (_, idx) => ({
+                id: `c-${idx + 1}`,
+                formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil",
+                noRegister: `960${idx + 1}`,
+                pendaftarId: { nik: `31710101010000${idx + 10}`, nama: `C${idx + 1}` },
+              }))
+            ),
+        };
+      }
+      inFlight += 1;
+      if (inFlight > peakInFlight) peakInFlight = inFlight;
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight -= 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ pendaftaran: { id: url.split("/").pop() }, persyaratanDokumen: [] }),
+      };
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-par-6",
+    filterReq: {
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+      bodyText: JSON.stringify({ byStatus: "BELUM_VERIFIKASI", byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
+      contentType: "application/json",
+    },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    genderFilter: "all",
+    maxSweeps: 2,
+    maxWins: 6,
+    pollDelayMs: 5,
+  });
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(peakInFlight, 6, "Must launch up to MAX_LOCK_CONCURRENCY = 6 take-detail calls concurrently");
+  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-par-6");
+  assert.equal(res?.ok, true);
+  assert.equal(res?.wins?.length, 6);
+
+  // Verify auto-rotation skips a gender slice whose cards are all already backend-locked
+  const seenGenders = [];
+  const hSkip = createApiHookHarness({
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        const parsed = JSON.parse(init.body);
+        const g = parsed.byJenisKelamin || "";
+        seenGenders.push(g);
+        if (g === "1") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                {
+                  id: "m-locked-backend",
+                  formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil",
+                  noRegister: "9701",
+                  verifikatorNama: "FRANSISKUS KARBIYA ANOT PUTRA",
+                  pendaftarId: { nik: "1807111808060002", nama: "LOCKED MALE" },
+                },
+              ]),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              {
+                id: "all-locked-1",
+                formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil",
+                noRegister: "9702",
+                pendaftarId: { nik: "7171084202070007", nama: "LOCKED" },
+              },
+            ]),
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, ALIFIA" }),
+      };
+    },
+  });
+  hSkip.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "auto", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 5 },
+  });
+  hSkip.simulateFilterResponse(
+    { byStatus: "BELUM_VERIFIKASI", byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "init-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9700", pendaftarId: { nik: "3216026110010006", nama: "INIT" } }]
+  );
+
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(seenGenders[0], "1");
+  assert.equal(seenGenders[1], "2");
+  // Gender "1" had only backend-locked cards, so subsequent rotation must skip "1" while in 1.5s cooldown!
+  assert.equal(seenGenders.filter((g) => g === "1").length, 1, "All-backend-locked gender slice '1' must be skipped while cooling");
+});
+
+test("api_hook.js recognizes BKN HTTP 500 lock error, deduplicates concurrent /filter calls, and catches released locks during slow /filter", async () => {
+  // 1) HTTP 500 with BKN lock message must trigger markRecentlyLocked (cooldown skip)
+  const lock500Calls = [];
+  const h500 = createApiHookHarness({
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-500-lock", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9801", pendaftarId: { nik: "1111111111111111", nama: "LOCK500" } },
+              { id: "id-500-free", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9802", pendaftarId: { nik: "2222222222222222", nama: "FREE500" } },
+            ]),
+        };
+      }
+      lock500Calls.push(url);
+      if (url.includes("/take-detail/id-500-free")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ pendaftaran: { id: "id-500-free" }, persyaratanDokumen: [] }) };
+      }
+      return {
+        ok: false,
+        status: 500,
+        text: async () => JSON.stringify({ success: false, message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, FRANSISKUS KARBIYA ANOT PUTRA", mapData: null }),
+      };
+    },
+  });
+  h500.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "all", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 3 },
+  });
+  h500.simulateFilterResponse(
+    { byStatus: "BELUM_VERIFIKASI", byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "id-500-lock", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9801", pendaftarId: { nik: "1111111111111111", nama: "LOCK500" } }]
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(lock500Calls.length, 2, "HTTP 500 BKN lock message must cool down id-500-lock so sweep 2 jumps straight to id-500-free");
+  assert.match(lock500Calls[0], /id-500-lock$/);
+  assert.match(lock500Calls[1], /id-500-free$/);
+  assert.equal(h500.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON")?.id, "id-500-free");
+
+  // 2) Concurrent identical POST /filter calls (runDirectLockBatch + runBackgroundPreLock) share 1 network request
+  let filterNetworkCount = 0;
+  const hDedupe = createApiHookHarness({
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        filterNetworkCount += 1;
+        await new Promise((r) => setTimeout(r, 60));
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-d-win", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9811", pendaftarId: { nik: "3333333333333311", nama: "DEDUPE" } },
+            ]),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ pendaftaran: { id: "id-d-win" }, persyaratanDokumen: [] }) };
+    },
+  });
+  hDedupe.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "jwt-d" }) : null);
+  Object.defineProperty(hDedupe.win.localStorage, "auth_session", { value: "1", enumerable: true });
+  const sharedFilter = {
+    url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+    bodyText: JSON.stringify({ byStatus: "BELUM_VERIFIKASI", byJabatanId: "abc", byJenisFormasiId: "1" }),
+    contentType: "application/json",
+  };
+  hDedupe.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "all", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 2, sharedFilterReq: sharedFilter },
+  });
+  hDedupe.sendContentMsg({ type: "VERDOK_API_START_LOOP" });
+  hDedupe.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-dedupe-1",
+    filterReq: sharedFilter,
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    genderFilter: "all",
+    maxSweeps: 2,
+    pollDelayMs: 5,
+  });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(filterNetworkCount, 1, "Concurrent identical POST /filter calls must be deduplicated into 1 network request");
+
+  // 3) During slow POST /filter (~600ms), background re-probe catches released lock before /filter returns
+  let slowFilterFinished = false;
+  let tdAttempts = 0;
+  let wonBeforeFilterFinished = false;
+  const hReprobe = createApiHookHarness({
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        await new Promise((r) => setTimeout(r, 600));
+        slowFilterFinished = true;
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "id-reprobe-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9821", pendaftarId: { nik: "4444444444444421", nama: "REP" } },
+            ]),
+        };
+      }
+      tdAttempts += 1;
+      if (tdAttempts >= 2) {
+        if (!slowFilterFinished) wonBeforeFilterFinished = true;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ pendaftaran: { id: "id-reprobe-1" }, persyaratanDokumen: [] }) };
+      }
+      return {
+        ok: false,
+        status: 500,
+        text: async () => JSON.stringify({ success: false, message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, ALIFIA" }),
+      };
+    },
+  });
+  hReprobe.sendContentMsg({
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "slta", pickOrder: "top", genderFilter: "all", allowAutoRefresh: true, pollDelayMs: 5, maxSweeps: 3 },
+  });
+  hReprobe.simulateFilterResponse(
+    { byStatus: "BELUM_VERIFIKASI", byJabatanId: "abc", byJenisFormasiId: "1" },
+    [{ id: "id-reprobe-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9821", pendaftarId: { nik: "4444444444444421", nama: "REP" } }]
+  );
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(wonBeforeFilterFinished, true, "Background re-probe must win released card BEFORE slow 600ms POST /filter resolves");
+  assert.equal(hReprobe.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON")?.id, "id-reprobe-1");
+});

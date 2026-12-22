@@ -68,7 +68,9 @@
   let lastFilterReq = null; // { url, bodyText, contentType, capturedAt }
   let lastFilterResponseTemplate = ""; // compact JSON wrapper template with empty list []
   let itemById = Object.create(null); // id -> { id, nik, noRegister, nama }
+  let seenApplicantIds = Object.create(null); // id -> lastSeenAt (prioritize brand-new arrivals)
   let recentLockedIds = Object.create(null); // id -> { at, until }
+  let inFlightFilterFetches = new Map(); // `${url}\n${bodyText}` -> Promise<listRes>
   let emptyGenderUntil = Object.create(null); // "" | "1" | "2" -> until
   let preLockGenderCursor = 0;
   let activeBatchId = 0;
@@ -83,6 +85,10 @@
   const WON_LOCK_TTL_MS = 20000;
   const PRELOCK_WON_TTL_MS = 90000;
   const API_FETCH_TIMEOUT_MS = 15000;
+  const TAKE_DETAIL_RACE_TIMEOUT_MS = 6000;
+  const FILTER_BG_REPROBE_START_MS = 100;
+  const FILTER_BG_REPROBE_INTERVAL_MS = 85;
+  const FILTER_BG_REPROBE_MAX_PER_TICK = 5;
   const STALE_BATCH_MS = 20000;
   const DETAIL_NAV_GRACE_MS = 12000;
   const IN_FLIGHT_STALE_MS = 25000;
@@ -95,10 +101,14 @@
   const DEFAULT_API_POLL_DELAY_MS = 60;
   const DEFAULT_MAX_API_LOOP_SWEEPS = 60;
   const DEFAULT_PRELOCK_MAX_SWEEPS = 25;
-  const MAX_LOCK_CONCURRENCY = 4;
+  const MAX_LOCK_CONCURRENCY = 6;
   const MAX_CONSECUTIVE_EMPTY_SWEEPS = 3;
-  const LOCKED_ID_COOLDOWN_MS = 1500;
+  const LOCKED_ID_COOLDOWN_MS = 900;
+  const COOLING_RETRY_SWEEPS = 2;
   const EMPTY_GENDER_COOLDOWN_MS = 3000;
+  const NO_ELIGIBLE_GENDER_COOLDOWN_MS = 1500;
+  const SEEN_APPLICANT_TTL_MS = 5 * 60 * 1000;
+  const MAX_SEEN_APPLICANTS = 600;
   const GENDER_ROTATION_ORDER = ["", "1", "2"];
 
   function sleepMs(ms) {
@@ -266,9 +276,12 @@
     return "";
   }
 
-  function markGenderEmpty(genderVal) {
+  function markGenderEmpty(genderVal, durationMs = EMPTY_GENDER_COOLDOWN_MS) {
     if (genderVal !== "1" && genderVal !== "2") return;
-    emptyGenderUntil[genderVal] = Date.now() + EMPTY_GENDER_COOLDOWN_MS;
+    const ttl = Number.isFinite(Number(durationMs)) && Number(durationMs) > 0
+      ? Number(durationMs)
+      : EMPTY_GENDER_COOLDOWN_MS;
+    emptyGenderUntil[genderVal] = Date.now() + ttl;
   }
 
   function clearGenderEmpty(genderVal) {
@@ -317,11 +330,68 @@
 
   function isLockErrorResponse(status, message) {
     const st = Number(status) || 0;
-    if (st === 401 || st === 403 || st === 429 || st >= 500 || st === 0) return false;
+    if (st === 401 || st === 403 || st === 429 || st === 0) return false;
     if (st === 409) return true;
     const msg = String(message || "");
     if (extractLockerName(msg)) return true;
     return /sedang\s+diverifikasi|dikunci|verifikator\s+lain|already\s+locked/i.test(msg);
+  }
+
+  function snapshotSeenIds() {
+    const out = new Set();
+    const now = Date.now();
+    for (const id of Object.keys(seenApplicantIds)) {
+      const seenAt = seenApplicantIds[id] || 0;
+      if (seenAt > 0 && now - seenAt < SEEN_APPLICANT_TTL_MS) {
+        out.add(id);
+      } else {
+        delete seenApplicantIds[id];
+      }
+    }
+    return out;
+  }
+
+  function markSeenIds(list) {
+    if (!Array.isArray(list) || list.length === 0) return;
+    const now = Date.now();
+    for (const item of list) {
+      const id = getItemId(item);
+      if (id) {
+        seenApplicantIds[id] = now;
+      }
+    }
+    const keys = Object.keys(seenApplicantIds);
+    if (keys.length > MAX_SEEN_APPLICANTS) {
+      for (const k of keys) {
+        if (!seenApplicantIds[k] || now - seenApplicantIds[k] >= SEEN_APPLICANT_TTL_MS) {
+          delete seenApplicantIds[k];
+        }
+      }
+      const remaining = Object.keys(seenApplicantIds);
+      if (remaining.length > MAX_SEEN_APPLICANTS) {
+        remaining.sort((a, b) => (seenApplicantIds[a] || 0) - (seenApplicantIds[b] || 0));
+        const dropCount = remaining.length - MAX_SEEN_APPLICANTS;
+        for (let i = 0; i < dropCount; i += 1) {
+          delete seenApplicantIds[remaining[i]];
+        }
+      }
+    }
+  }
+
+  function prioritizeUnseenItems(orderedItems, seenBeforeSweep) {
+    if (!Array.isArray(orderedItems) || orderedItems.length <= 1) return orderedItems;
+    if (!seenBeforeSweep || seenBeforeSweep.size === 0) return orderedItems;
+    const unseen = [];
+    const seen = [];
+    for (const item of orderedItems) {
+      const id = getItemId(item);
+      if (id && !seenBeforeSweep.has(id)) {
+        unseen.push(item);
+      } else {
+        seen.push(item);
+      }
+    }
+    return unseen.length > 0 && seen.length > 0 ? unseen.concat(seen) : orderedItems;
   }
 
   function partitionByRecentLock(items) {
@@ -659,7 +729,7 @@
     }
   }
 
-  async function tryLockOne(item, authHeader, signal, apiBaseOverride = "") {
+  async function tryLockOne(item, authHeader, signal, apiBaseOverride = "", timeoutMs = API_FETCH_TIMEOUT_MS) {
     if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia", item };
     const id = getItemId(item);
     const base = String(apiBaseOverride || lastApiBase || "").replace(/\/+$/, "");
@@ -674,7 +744,8 @@
         },
         credentials: "omit",
       },
-      signal
+      signal,
+      timeoutMs
     );
     const text = await resp.text();
     if (resp.ok) {
@@ -699,43 +770,230 @@
       return { ok: false, status: 0, message: "Belum ada request filter UMUM yang terekam." };
     }
     const req = genderOverride !== undefined ? buildFilterReqForGender(baseReq, genderOverride) : baseReq;
-    const resp = await fetchWithTimeout(
-      req.url,
-      {
-        method: "POST",
-        headers: {
-          Authorization: authHeader,
-          "Content-Type": req.contentType || "application/json",
-          Accept: "application/json, text/plain, */*",
-        },
-        body: req.bodyText,
-        credentials: "omit",
-      },
-      signal
-    );
-    const text = await resp.text();
-    if (!resp.ok) {
-      let msg = "";
-      try {
-        const j = JSON.parse(text);
-        msg = String(j?.message || j?.error || "").trim();
-      } catch {
-        msg = text.slice(0, 160);
+    const dedupeKey = `${req.url}\n${req.bodyText}`;
+
+    let entry = inFlightFilterFetches.get(dedupeKey);
+    if (!entry) {
+      const sharedCtrl = typeof AbortController === "function" ? new AbortController() : null;
+      const subscribers = new Set();
+      const promise = (async () => {
+        const resp = await fetchWithTimeout(
+          req.url,
+          {
+            method: "POST",
+            headers: {
+              Authorization: authHeader,
+              "Content-Type": req.contentType || "application/json",
+              Accept: "application/json, text/plain, */*",
+            },
+            body: req.bodyText,
+            credentials: "omit",
+          },
+          sharedCtrl?.signal
+        );
+        const text = await resp.text();
+        if (!resp.ok) {
+          let msg = "";
+          try {
+            const j = JSON.parse(text);
+            msg = String(j?.message || j?.error || "").trim();
+          } catch {
+            msg = text.slice(0, 160);
+          }
+          reportApiAuthStatus(resp.status, req.url, msg);
+          return { ok: false, status: resp.status, message: msg || `HTTP ${resp.status}` };
+        }
+        reportApiAuthStatus(200, req.url);
+        const parsed = parseJsonSafe(text);
+        const list = extractListArray(parsed);
+        if (!list) {
+          return { ok: false, status: resp.status, message: "Response filter bukan array JSON." };
+        }
+        const template = extractFilterResponseTemplate(parsed);
+        if (!filterReqOverride) {
+          lastFilterResponseTemplate = template;
+        }
+        return { ok: true, status: resp.status, data: list, responseText: text, template };
+      })();
+      entry = { promise, ctrl: sharedCtrl, subscribers };
+      inFlightFilterFetches.set(dedupeKey, entry);
+      const cleanup = () => {
+        if (inFlightFilterFetches.get(dedupeKey) === entry) {
+          inFlightFilterFetches.delete(dedupeKey);
+        }
+      };
+      promise.then(cleanup, cleanup);
+    }
+
+    const subToken = Symbol("filterSub");
+    entry.subscribers.add(subToken);
+    const releaseSub = (abortIfEmpty = false) => {
+      entry.subscribers.delete(subToken);
+      if (abortIfEmpty && entry.subscribers.size === 0) {
+        if (inFlightFilterFetches.get(dedupeKey) === entry) {
+          inFlightFilterFetches.delete(dedupeKey);
+        }
+        try {
+          entry.ctrl?.abort();
+        } catch {
+          // ignore
+        }
       }
-      reportApiAuthStatus(resp.status, req.url, msg);
-      return { ok: false, status: resp.status, message: msg || `HTTP ${resp.status}` };
+    };
+
+    if (!signal) {
+      try {
+        return await entry.promise;
+      } finally {
+        releaseSub(false);
+      }
     }
-    reportApiAuthStatus(200, req.url);
-    const parsed = parseJsonSafe(text);
-    const list = extractListArray(parsed);
-    if (!list) {
-      return { ok: false, status: resp.status, message: "Response filter bukan array JSON." };
+    if (signal.aborted) {
+      releaseSub(true);
+      throw new Error("aborted");
     }
-    const template = extractFilterResponseTemplate(parsed);
-    if (!filterReqOverride) {
-      lastFilterResponseTemplate = template;
+    return await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        releaseSub(true);
+        reject(new Error("aborted"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      entry.promise.then(
+        (val) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseSub(false);
+          resolve(val);
+        },
+        (err) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseSub(false);
+          reject(err);
+        }
+      );
+    });
+  }
+
+  /**
+   * While a slow POST /filter (~1.5-2.0s on BKN) is in flight, gently re-probe
+   * the oldest-failed known applicant IDs (~35-65ms per GET /take-detail) so
+   * any released lock is caught in ~240ms instead of waiting a full filter cycle.
+   * Only kicks in after FILTER_BG_REPROBE_START_MS (220ms), so fast /filter
+   * calls incur zero extra take-detail requests.
+   */
+  async function waitForFilterWithReprobe({
+    filterPromise,
+    reprobeItems,
+    authHeader,
+    apiBase = "",
+    signal,
+    isActive,
+    onWin,
+    onFatal,
+    onLockError,
+    maxConcurrent = 1,
+  }) {
+    if (!Array.isArray(reprobeItems) || reprobeItems.length === 0) {
+      return { filterSettled: true, filterResult: await filterPromise, won: false, fatal: false };
     }
-    return { ok: true, status: resp.status, data: list, responseText: text, template };
+    let filterDone = false;
+    let filterResult = null;
+    let filterErr = null;
+    let stopped = false;
+    let won = false;
+    let fatal = false;
+    let cursor = 0;
+
+    const trackedFilter = filterPromise.then(
+      (res) => {
+        filterDone = true;
+        filterResult = res;
+      },
+      (err) => {
+        filterDone = true;
+        filterErr = err;
+      }
+    );
+
+    const waitMsOrFilter = (ms) =>
+      new Promise((resolve) => {
+        if (filterDone || stopped || !isActive()) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          cleanup();
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          stopped = true;
+          cleanup();
+          resolve();
+        };
+        const cleanup = () => {
+          clearTimeout(timer);
+          if (signal && typeof signal.removeEventListener === "function") {
+            signal.removeEventListener("abort", onAbort);
+          }
+        };
+        if (signal && typeof signal.addEventListener === "function") {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+        trackedFilter.then(() => {
+          cleanup();
+          resolve();
+        });
+      });
+
+    await waitMsOrFilter(FILTER_BG_REPROBE_START_MS);
+    const probeBatchSize = Math.max(1, Math.min(FILTER_BG_REPROBE_MAX_PER_TICK, maxConcurrent, reprobeItems.length));
+
+    while (!filterDone && !stopped && isActive()) {
+      const batch = [];
+      for (let i = 0; i < probeBatchSize; i += 1) {
+        batch.push(reprobeItems[cursor % reprobeItems.length]);
+        cursor += 1;
+      }
+      await Promise.all(
+        batch.map(async (item) => {
+          if (stopped || !isActive()) return;
+          const id = getItemId(item);
+          try {
+            const res = await tryLockOne(item, authHeader, signal, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS);
+            if (res.ok) {
+              won = true;
+              stopped = true;
+              onWin?.(res, item);
+              return;
+            }
+            if (stopped) return;
+            if (isLockErrorResponse(res.status, res.message)) {
+              markRecentlyLocked(id);
+              onLockError?.(res, item);
+            }
+            if (res.status === 401 || res.status === 403 || res.status === 429) {
+              fatal = true;
+              stopped = true;
+              onFatal?.(res);
+            }
+          } catch {
+            // ignore transient timeout/abort during opportunistic re-probe
+          }
+        })
+      );
+      if (won || fatal || filterDone || stopped || !isActive()) break;
+      await waitMsOrFilter(FILTER_BG_REPROBE_INTERVAL_MS);
+    }
+
+    if (won || fatal) {
+      return { filterSettled: filterDone, filterResult, won, fatal };
+    }
+    if (!filterDone) {
+      await trackedFilter;
+    }
+    if (filterErr) {
+      throw filterErr;
+    }
+    return { filterSettled: true, filterResult, won: false, fatal: false };
   }
 
   function hasActiveWonLock() {
@@ -883,6 +1141,8 @@
       let lastError = "Semua kartu di halaman ini terkunci";
       let emptySweeps = 0;
       let coolingOnlySweeps = 0;
+      let lastEligibleForReprobe = [];
+      let lastFilterTemplateSnap = lastFilterResponseTemplate || "[]";
 
       let preLockStep = startGenderCursor;
       for (let sweep = 1; sweep <= maxSweeps; sweep += 1) {
@@ -897,8 +1157,58 @@
         const activeGender = targetGender !== undefined ? targetGender : baseGender;
 
         let listRes;
+        const reprobeWins = [];
+        let reprobeFatal = null;
         try {
-          listRes = await fetchNextFilterList(authHeader, filterReq, targetGender, runAbort?.signal);
+          const filterPromise = fetchNextFilterList(authHeader, filterReq, targetGender, runAbort?.signal);
+          const waited = await waitForFilterWithReprobe({
+            filterPromise,
+            reprobeItems: lastEligibleForReprobe,
+            authHeader,
+            apiBase,
+            signal: runAbort?.signal,
+            isActive: () => runId === activePreLockRunId,
+            maxConcurrent: Math.min(MAX_LOCK_CONCURRENCY, maxWins),
+            onWin: (res, item) => {
+              reprobeWins.push({
+                id: getItemId(item),
+                nik: getItemNik(item),
+                noRegister: getItemNoRegister(item),
+                nama: getItemNama(item),
+                winningItem: item,
+                responseText: res.text,
+                filterResponseTemplate: lastFilterTemplateSnap,
+                filterReq,
+                apiBase,
+                sweep,
+                genderSlice: activeGender,
+              });
+            },
+            onFatal: (res) => {
+              reprobeFatal = {
+                ok: false,
+                fatal: true,
+                status: res.status,
+                error: res.message || `HTTP ${res.status}`,
+              };
+            },
+            onLockError: (res) => {
+              lastError = res.message || lastError;
+            },
+          });
+          if (runId !== activePreLockRunId) {
+            reply({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
+            return;
+          }
+          if (reprobeWins.length > 0) {
+            reply({ ok: true, ...reprobeWins[0], wins: reprobeWins });
+            return;
+          }
+          if (reprobeFatal) {
+            reply(reprobeFatal);
+            return;
+          }
+          listRes = waited.filterResult;
         } catch (err) {
           if (runId !== activePreLockRunId) return;
           reply({ ok: false, error: String(err?.message || err || "Gagal mengambil daftar filter SSCASN") });
@@ -923,13 +1233,18 @@
           return;
         }
 
+        const seenBeforeSweep = snapshotSeenIds();
+        markSeenIds(listRes.data);
+        const eligible = listRes.data.filter((item) => isEligibleItem(item, cfgSnapshot));
         if (genderFilter === "auto" && (targetGender === "1" || targetGender === "2")) {
-          if (listRes.data.length === 0) markGenderEmpty(targetGender);
+          if (listRes.data.length === 0) markGenderEmpty(targetGender, EMPTY_GENDER_COOLDOWN_MS);
+          else if (eligible.length === 0) markGenderEmpty(targetGender, NO_ELIGIBLE_GENDER_COOLDOWN_MS);
           else clearGenderEmpty(targetGender);
         }
 
-        const eligible = listRes.data.filter((item) => isEligibleItem(item, cfgSnapshot));
-        const ordered = orderItems(eligible, pickOrder);
+        const ordered = prioritizeUnseenItems(orderItems(eligible, pickOrder), seenBeforeSweep);
+        lastEligibleForReprobe = ordered.slice();
+        lastFilterTemplateSnap = listRes.template || lastFilterResponseTemplate || "[]";
         let triedAnyCandidate = false;
 
         if (ordered.length === 0) {
@@ -954,7 +1269,7 @@
             coolingOnlySweeps += 1;
             if (sweep >= maxSweeps) {
               candidates = cooling;
-            } else if (coolingOnlySweeps >= 3 && cooling.length > 0) {
+            } else if (coolingOnlySweeps >= COOLING_RETRY_SWEEPS && cooling.length > 0) {
               coolingOnlySweeps = 0;
               candidates = cooling.slice(0, Math.min(Math.max(2, maxWins), cooling.length));
             }
@@ -987,7 +1302,7 @@
                   const noRegister = getItemNoRegister(item);
                   const nama = getItemNama(item);
                   inFlight += 1;
-                  tryLockOne(item, authHeader, runAbort?.signal, apiBase)
+                  tryLockOne(item, authHeader, runAbort?.signal, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS)
                     .then((res) => {
                       inFlight -= 1;
                       if (runId !== activePreLockRunId) {
@@ -1145,6 +1460,8 @@
     let lastOrderedCount = 0;
     let emptySweeps = 0;
     let coolingOnlySweeps = 0;
+    let lastEligibleForReprobe = [];
+    let lastFilterTemplateForReprobe = lastFilterResponseTemplate || "[]";
     const attemptedNiks = [];
 
     try {
@@ -1169,7 +1486,104 @@
           const targetGender = picked.gender;
           activeGender = targetGender !== undefined ? targetGender : baseGender;
           try {
-            const nextRes = await fetchNextFilterList(authHeader, null, targetGender, batchAbort?.signal);
+            const filterReqSnap = isValidUmumFilterReq(lastFilterReq) ? { ...lastFilterReq } : null;
+            const apiBaseSnap = lastApiBase;
+            const genderSnap = activeGender;
+            const maxExtraWinsLive =
+              Number.isFinite(Number(config.maxExtraWins)) && Number(config.maxExtraWins) >= 0
+                ? Math.min(499, Math.floor(Number(config.maxExtraWins)))
+                : 0;
+            let reprobePrimaryWon = false;
+            let reprobeBonusCount = 0;
+            let reprobeFatal = false;
+            const filterPromise = fetchNextFilterList(authHeader, null, targetGender, batchAbort?.signal);
+            const waited = await waitForFilterWithReprobe({
+              filterPromise,
+              reprobeItems: lastEligibleForReprobe,
+              authHeader,
+              signal: batchAbort?.signal,
+              isActive: () => batchId === activeBatchId && config.enabled && isListUrl(),
+              maxConcurrent: Math.min(MAX_LOCK_CONCURRENCY, 1 + maxExtraWinsLive),
+              onWin: (res, item) => {
+                const winId = getItemId(item);
+                const winNik = getItemNik(item);
+                const winReg = getItemNoRegister(item);
+                const winNama = getItemNama(item);
+                if (!reprobePrimaryWon && batchId === activeBatchId && config.enabled && isListUrl()) {
+                  reprobePrimaryWon = true;
+                  batchRunning = false;
+                  batchLastActivityAt = Date.now();
+                  wonLockCache = {
+                    id: winId,
+                    nik: winNik,
+                    noRegister: winReg,
+                    nama: winNama,
+                    responseText: res.text,
+                    winningItem: item,
+                    filterResponseSample: lastFilterTemplateForReprobe,
+                    allowCarrierReplay: true,
+                    preLocked: false,
+                    ttlMs: WON_LOCK_TTL_MS,
+                    wonAt: Date.now(),
+                  };
+                  emitToContent("VERDOK_API_LOCK_WON", {
+                    id: winId,
+                    nik: winNik,
+                    noRegister: winReg,
+                    nama: winNama,
+                    attemptedCount: attemptedNiks.length + 1,
+                    total: lastEligibleForReprobe.length,
+                    sweep,
+                    viaDirectLoop: true,
+                    genderSlice: genderSnap,
+                  });
+                  return;
+                }
+                if (reprobePrimaryWon && reprobeBonusCount < maxExtraWinsLive) {
+                  reprobeBonusCount += 1;
+                  emitToContent("VERDOK_API_BONUS_LOCK_WON", {
+                    id: winId,
+                    nik: winNik,
+                    noRegister: winReg,
+                    nama: winNama,
+                    winningItem: item,
+                    responseText: res.text,
+                    filterResponseTemplate: lastFilterTemplateForReprobe,
+                    filterReq: filterReqSnap,
+                    apiBase: apiBaseSnap,
+                    sweep,
+                    genderSlice: genderSnap,
+                  });
+                }
+              },
+              onFatal: (res) => {
+                reprobeFatal = true;
+                abortAutoRefresh = true;
+                lastErrorText = res.message || lastErrorText;
+              },
+              onLockError: (res, item) => {
+                batchLastActivityAt = Date.now();
+                lastErrorText = res.message || lastErrorText;
+                const lockedBy = extractLockerName(res.message);
+                if (lockedBy) {
+                  emitToContent("VERDOK_API_CARD_LOCKED", {
+                    id: getItemId(item),
+                    nik: getItemNik(item),
+                    noRegister: getItemNoRegister(item),
+                    nama: getItemNama(item),
+                    lockedBy,
+                    message: res.message,
+                  });
+                }
+              },
+            });
+            if (reprobePrimaryWon) {
+              return;
+            }
+            if (reprobeFatal) {
+              break;
+            }
+            const nextRes = waited.filterResult;
             if (batchId !== activeBatchId || !config.enabled || !isListUrl()) {
               return;
             }
@@ -1183,10 +1597,6 @@
             }
             currentList = nextRes.data;
             isDirectLoopSweep = true;
-            if (cfgSnapshot.genderFilter === "auto" && (targetGender === "1" || targetGender === "2")) {
-              if (currentList.length === 0) markGenderEmpty(targetGender);
-              else clearGenderEmpty(targetGender);
-            }
           } catch (err) {
             if (batchId !== activeBatchId) return;
             lastErrorText = String(err?.message || err || "Gagal mengambil daftar filter SSCASN");
@@ -1196,6 +1606,8 @@
           usedInitialListOnThisSweep = true;
         }
 
+        const seenBeforeSweep = snapshotSeenIds();
+        markSeenIds(currentList);
         rememberFilterItems(currentList);
 
         // Refresh live exclusions, gender filter & standby slot budget each sweep
@@ -1208,8 +1620,19 @@
         cfgSnapshot.excludeRegSet = new Set((config.excludeRegs || []).map((x) => String(x || "").trim()).filter(Boolean));
         lastAllNiks = currentList.map(getItemNik).filter(Boolean);
         const eligible = currentList.filter((item) => isEligibleItem(item, cfgSnapshot));
-        const ordered = orderItems(eligible, cfgSnapshot.pickOrder);
+        if (
+          !usedInitialListOnThisSweep &&
+          cfgSnapshot.genderFilter === "auto" &&
+          (activeGender === "1" || activeGender === "2")
+        ) {
+          if (currentList.length === 0) markGenderEmpty(activeGender, EMPTY_GENDER_COOLDOWN_MS);
+          else if (eligible.length === 0) markGenderEmpty(activeGender, NO_ELIGIBLE_GENDER_COOLDOWN_MS);
+          else clearGenderEmpty(activeGender);
+        }
+        const ordered = prioritizeUnseenItems(orderItems(eligible, cfgSnapshot.pickOrder), seenBeforeSweep);
         lastOrderedCount = ordered.length;
+        lastEligibleForReprobe = ordered.slice();
+        lastFilterTemplateForReprobe = lastFilterResponseTemplate || "[]";
 
         const canContinueAfterSweep =
           !abortAutoRefresh && cfgSnapshot.allowAutoRefresh && Boolean(lastFilterReq) && sweep < cfgSnapshot.maxSweeps;
@@ -1245,7 +1668,7 @@
             coolingOnlySweeps += 1;
             if (!canContinueAfterSweep) {
               candidates = cooling;
-            } else if (coolingOnlySweeps >= 3 && cooling.length > 0) {
+            } else if (coolingOnlySweeps >= COOLING_RETRY_SWEEPS && cooling.length > 0) {
               coolingOnlySweeps = 0;
               candidates = cooling.slice(0, Math.min(Math.max(2, 1 + cfgSnapshot.maxExtraWins), cooling.length));
             }
@@ -1254,7 +1677,7 @@
           if (candidates.length > 0) {
             triedAnyCandidate = true;
             // Single-tab: concurrency = 1 (never double-locks).
-            // Multi-Tab Standby (maxExtraWins > 0): up to min(4, 1 + maxExtraWins) parallel requests;
+            // Multi-Tab Standby (maxExtraWins > 0): up to min(MAX_LOCK_CONCURRENCY, 1 + maxExtraWins) parallel requests;
             // first 200 OK opens this tab at 0ms, any other already-in-flight 200 OKs emit VERDOK_API_BONUS_LOCK_WON
             // to spawn standby tabs immediately with zero orphaned locks.
             const maxTotalWins = 1 + cfgSnapshot.maxExtraWins;
@@ -1309,7 +1732,7 @@
                 // When racing multiple slots for Multi-Tab, detach in-flight take-detail from batchAbort
                 // so navigating to /detail after primary win never aborts a sibling lock already won on BKN.
                 const reqSignal = concurrencyLimit > 1 ? undefined : batchAbort?.signal;
-                tryLockOne(item, authHeader, reqSignal)
+                tryLockOne(item, authHeader, reqSignal, "", TAKE_DETAIL_RACE_TIMEOUT_MS)
                   .then((res) => {
                     inFlight -= 1;
                     if (res.ok) {

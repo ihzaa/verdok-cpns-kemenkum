@@ -1339,32 +1339,36 @@
     }
 
     if (checks.akred_present) {
-      if (!checks.akred_pt_ok && !checks.akred_prodi_ok) {
-        return { allow: false, reason: "Bukti Akreditasi Perguruan Tinggi (PT) maupun Program Studi belum terkonfirmasi." };
-      }
-      if (!checks.akred_source_ok) {
-        return { allow: false, reason: "Sumber resmi BAN-PT / Bianglala / LAM-PT / PDDIKTI / Kementerian belum terkonfirmasi." };
-      }
-      if (checks.akred_grad_exact === false) {
-        return {
-          allow: false,
-          reason: "Tanggal kelulusan eksak (tanggal-bulan-tahun) tidak terbaca untuk validasi masa berlaku Akreditasi.",
-        };
-      }
-      if (checks.akred_multi_row_ambiguous) {
-        return {
-          allow: false,
-          reason: "Tabel Akreditasi multi-baris belum terisolasi per Program Studi pelamar — cek visual manual.",
-        };
-      }
-      if (!["valid", "jeda"].includes(checks.akred_validity)) {
-        return {
-          allow: false,
-          reason:
-            checks.akred_validity === "same_year"
-              ? "Masa berlaku Akreditasi hanya sama tahun (tidak mencakup tanggal kelulusan — toleransi tahun sama dihapus pada Juknis 9 Des 2026)."
-              : "Masa berlaku Akreditasi terhadap tanggal kelulusan belum terkonfirmasi.",
-        };
+      const akredOnlineOverrideMs =
+        checks.akred_lookup_ms === true || checks.akred_ptn_ms === true;
+      if (!akredOnlineOverrideMs) {
+        if (!checks.akred_pt_ok && !checks.akred_prodi_ok) {
+          return { allow: false, reason: "Bukti Akreditasi Perguruan Tinggi (PT) maupun Program Studi belum terkonfirmasi." };
+        }
+        if (!checks.akred_source_ok) {
+          return { allow: false, reason: "Sumber resmi BAN-PT / Bianglala / LAM-PT / PDDIKTI / Kementerian belum terkonfirmasi." };
+        }
+        if (checks.akred_grad_exact === false) {
+          return {
+            allow: false,
+            reason: "Tanggal kelulusan eksak (tanggal-bulan-tahun) tidak terbaca untuk validasi masa berlaku Akreditasi.",
+          };
+        }
+        if (checks.akred_multi_row_ambiguous) {
+          return {
+            allow: false,
+            reason: "Tabel Akreditasi multi-baris belum terisolasi per Program Studi pelamar — cek visual manual.",
+          };
+        }
+        if (!["valid", "jeda"].includes(checks.akred_validity)) {
+          return {
+            allow: false,
+            reason:
+              checks.akred_validity === "same_year"
+                ? "Masa berlaku Akreditasi hanya sama tahun (tidak mencakup tanggal kelulusan — toleransi tahun sama dihapus pada Juknis 9 Des 2026)."
+                : "Masa berlaku Akreditasi terhadap tanggal kelulusan belum terkonfirmasi.",
+          };
+        }
       }
       if (checks.akred_pt_matches_ref === false) {
         return {
@@ -1372,7 +1376,7 @@
           reason: "Nama Perguruan Tinggi pada bukti Akreditasi berbeda dengan riwayat pendidikan SSCASN (cek visual 4a).",
         };
       }
-      if (checks.akred_pt_checked && checks.akred_pt_matches_ref !== true) {
+      if (!akredOnlineOverrideMs && checks.akred_pt_checked && checks.akred_pt_matches_ref !== true) {
         return {
           allow: false,
           reason: "Nama Perguruan Tinggi pada bukti Akreditasi belum terkonfirmasi cocok dengan SSCASN (cek visual 4a).",
@@ -1384,7 +1388,7 @@
           reason: "Program Studi pada bukti Akreditasi berbeda dengan Prodi yang dilamar (cek visual 4d).",
         };
       }
-      if (checks.akred_prodi_ok && checks.akred_prodi_checked && checks.akred_prodi_matches_ref !== true) {
+      if (!akredOnlineOverrideMs && checks.akred_prodi_ok && checks.akred_prodi_checked && checks.akred_prodi_matches_ref !== true) {
         return {
           allow: false,
           reason: "Program Studi pada bukti Akreditasi belum terkonfirmasi cocok dengan Prodi yang dilamar (cek visual 4d).",
@@ -1423,9 +1427,9 @@
     let akredLabel;
     if (akredInlineMsOk) {
       akredLabel = "Akreditasi Inline (Transkrip)";
-    } else if (akredPtnMsOk) {
+    } else if (akredPtnMsOk || (checks.akred_present && checks.akred_ptn_ms === true)) {
       akredLabel = `Akreditasi PTN (${checks.pt_matched_name || checks.pt_category || "Negeri"})`;
-    } else if (akredLookupMsOk) {
+    } else if (akredLookupMsOk || (checks.akred_present && checks.akred_lookup_ms === true)) {
       akredLabel = `Akreditasi PTS Online (${checks.akred_lookup_source || "BAN-PT/LAM"})`;
     } else {
       const akredScope =
@@ -1969,68 +1973,84 @@
             reason: "Nama Perguruan Tinggi pada SSCASN kosong — wajib ada untuk memverifikasi Akreditasi.",
           };
         }
-        if (checks.akred_pt_checked !== true || checks.akred_pt_matches_ref !== true) {
+        const akredOnlineOverrideMs =
+          checks.akred_lookup_ms === true || checks.akred_ptn_ms === true;
+        if (checks.akred_pt_matches_ref === false) {
           return {
             ok: false,
-            reason: "Nama Perguruan Tinggi pada bukti Akreditasi belum terkonfirmasi cocok dengan SSCASN.",
+            reason: "Nama Perguruan Tinggi pada bukti Akreditasi berbeda dengan riwayat pendidikan SSCASN.",
           };
         }
-        if (checks.akred_multi_row_ambiguous) {
+        if (checks.akred_prodi_matches_ref === false) {
           return {
             ok: false,
-            reason: "Tabel Akreditasi multi-baris belum terisolasi per Program Studi pelamar.",
+            reason: "Program Studi pada bukti Akreditasi berbeda dengan Prodi yang dilamar.",
           };
         }
-
-        const gradDateFound = String(checks.grad_date_found || "").trim();
-        const gradMs = parseIsoDateUtcMs(gradDateFound);
-        const tglRefStr = String(tglLulusRef || "").trim();
-        const tglRefMs = parseIsoDateUtcMs(tglRefStr);
-        const akredGradUsed = String(checks.akred_grad_used || "").trim();
-        const akredGradUsedMs = parseIsoDateUtcMs(akredGradUsed);
-        const hasOcrGrad = /^\d{4}-\d{2}-\d{2}$/.test(gradDateFound) && gradMs !== null;
-        const effectiveGradDate = hasOcrGrad
-          ? gradDateFound
-          : /^\d{4}-\d{2}-\d{2}$/.test(akredGradUsed) && akredGradUsedMs !== null
-          ? akredGradUsed
-          : /^\d{4}-\d{2}-\d{2}$/.test(tglRefStr) && tglRefMs !== null
-          ? tglRefStr
-          : "";
-        const effectiveGradMs = parseIsoDateUtcMs(effectiveGradDate);
-        if (!effectiveGradDate || effectiveGradMs === null || checks.akred_grad_exact === false) {
-          return {
-            ok: false,
-            reason: "Tanggal Kelulusan/Yudisium maupun Tanggal Ijazah SSCASN eksak (YYYY-MM-DD) belum tersedia.",
-          };
-        }
-        if (!Array.isArray(checks.akred_ranges) || checks.akred_ranges.length === 0) {
-          return { ok: false, reason: "Rentang masa berlaku Akreditasi tidak terbaca OCR." };
-        }
-        if (!["valid", "jeda"].includes(checks.akred_validity)) {
-          return { ok: false, reason: "Masa berlaku Akreditasi tidak mencakup tanggal kelulusan." };
-        }
-
-        const gradYear = Number(effectiveGradDate.slice(0, 4));
-        const tahunMatch = String(tahunLulusRef || "").trim().match(/\b((?:19|20)\d{2})\b/);
-        if (hasOcrGrad && tglRefStr && /^\d{4}-\d{2}-\d{2}$/.test(tglRefStr) && tglRefMs !== null) {
-          const daysEarlier = (gradMs - tglRefMs) / 86400000;
-          if (daysEarlier > 60) {
+        if (!akredOnlineOverrideMs) {
+          if (checks.akred_pt_checked !== true || checks.akred_pt_matches_ref !== true) {
             return {
               ok: false,
-              reason: `Tanggal Ijazah SSCASN (${tglRefStr}) lebih awal > 60 hari dari Tanggal Kelulusan OCR (${gradDateFound}).`,
+              reason: "Nama Perguruan Tinggi pada bukti Akreditasi belum terkonfirmasi cocok dengan SSCASN.",
             };
           }
-        }
-        const effRefYear = tahunMatch
-          ? Number(tahunMatch[1])
-          : tglRefMs !== null
-          ? new Date(tglRefMs).getUTCFullYear()
-          : null;
-        if (effRefYear !== null && Math.abs(gradYear - effRefYear) > 1) {
-          return {
-            ok: false,
-            reason: `Tahun kelulusan (${gradYear}) berselisih > 1 tahun dengan Tahun Lulus SSCASN (${effRefYear}).`,
-          };
+          if (checks.akred_multi_row_ambiguous) {
+            return {
+              ok: false,
+              reason: "Tabel Akreditasi multi-baris belum terisolasi per Program Studi pelamar.",
+            };
+          }
+
+          const gradDateFound = String(checks.grad_date_found || "").trim();
+          const gradMs = parseIsoDateUtcMs(gradDateFound);
+          const tglRefStr = String(tglLulusRef || "").trim();
+          const tglRefMs = parseIsoDateUtcMs(tglRefStr);
+          const akredGradUsed = String(checks.akred_grad_used || "").trim();
+          const akredGradUsedMs = parseIsoDateUtcMs(akredGradUsed);
+          const hasOcrGrad = /^\d{4}-\d{2}-\d{2}$/.test(gradDateFound) && gradMs !== null;
+          const effectiveGradDate = hasOcrGrad
+            ? gradDateFound
+            : /^\d{4}-\d{2}-\d{2}$/.test(akredGradUsed) && akredGradUsedMs !== null
+            ? akredGradUsed
+            : /^\d{4}-\d{2}-\d{2}$/.test(tglRefStr) && tglRefMs !== null
+            ? tglRefStr
+            : "";
+          const effectiveGradMs = parseIsoDateUtcMs(effectiveGradDate);
+          if (!effectiveGradDate || effectiveGradMs === null || checks.akred_grad_exact === false) {
+            return {
+              ok: false,
+              reason: "Tanggal Kelulusan/Yudisium maupun Tanggal Ijazah SSCASN eksak (YYYY-MM-DD) belum tersedia.",
+            };
+          }
+          if (!Array.isArray(checks.akred_ranges) || checks.akred_ranges.length === 0) {
+            return { ok: false, reason: "Rentang masa berlaku Akreditasi tidak terbaca OCR." };
+          }
+          if (!["valid", "jeda"].includes(checks.akred_validity)) {
+            return { ok: false, reason: "Masa berlaku Akreditasi tidak mencakup tanggal kelulusan." };
+          }
+
+          const gradYear = Number(effectiveGradDate.slice(0, 4));
+          const tahunMatch = String(tahunLulusRef || "").trim().match(/\b((?:19|20)\d{2})\b/);
+          if (hasOcrGrad && tglRefStr && /^\d{4}-\d{2}-\d{2}$/.test(tglRefStr) && tglRefMs !== null) {
+            const daysEarlier = (gradMs - tglRefMs) / 86400000;
+            if (daysEarlier > 60) {
+              return {
+                ok: false,
+                reason: `Tanggal Ijazah SSCASN (${tglRefStr}) lebih awal > 60 hari dari Tanggal Kelulusan OCR (${gradDateFound}).`,
+              };
+            }
+          }
+          const effRefYear = tahunMatch
+            ? Number(tahunMatch[1])
+            : tglRefMs !== null
+            ? new Date(tglRefMs).getUTCFullYear()
+            : null;
+          if (effRefYear !== null && Math.abs(gradYear - effRefYear) > 1) {
+            return {
+              ok: false,
+              reason: `Tahun kelulusan (${gradYear}) berselisih > 1 tahun dengan Tahun Lulus SSCASN (${effRefYear}).`,
+            };
+          }
         }
       } else {
         const pageCount = Number(transkripData.page_count) || 1;

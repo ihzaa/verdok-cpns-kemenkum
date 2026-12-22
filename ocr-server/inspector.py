@@ -27,7 +27,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -40,11 +40,14 @@ from doc_highlighter import (
     render_annotated_pdf,
 )
 from ocr_layout import reconstruct_ocr_lines_from_entries
+from ptn_registry import classify_pt_status
 from s1_transkrip import (
     analyze_accreditation,
     classify_transkrip_pages,
     evaluate_s1_transkrip_document,
     extract_ipk_enhanced,
+    has_explicit_inline_akred_negation,
+    recheck_accreditation_validity_online,
 )
 from surat_lamaran_auth import (
     finalize_surat_lamaran_auth,
@@ -2767,6 +2770,7 @@ def inspect_document_rules(
     pages_info: list[dict[str, Any]] | None = None,
     reference: dict[str, str] | None = None,
     pdf_sig_info: dict[str, Any] | None = None,
+    akred_lookup_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     """Run deterministic Juknis 2026 checks on extracted text + image quality."""
     if doc_type == "transkrip":
@@ -2783,6 +2787,7 @@ def inspect_document_rules(
             detect_qr_fn=lambda bgr: detect_qr_codes_fast(bgr, lower_only=False),
             skl_re=_SLTA_SKL_RE,
             legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=akred_lookup_fn,
         )
         return s1_findings
 
@@ -3151,20 +3156,22 @@ def inspect_document_rules(
             "detail": "Cek masa berlaku akreditasi mencakup tanggal kelulusan (ingat toleransi jeda akreditasi).",
             "tms_id": "" if has_source else "4c",
         })
-        if ak_info["validity_status"] == "same_year":
-            findings.append({
-                "severity": "WARN",
-                "title": f"Masa Berlaku Akreditasi Hanya Sama Tahun — Cek Visual ({ak_info['grad_used']})",
-                "detail": "Rentang tanggal akreditasi hanya sama tahun dan tidak mencakup tanggal kelulusan (toleransi tahun yang sama sudah dihapus di Juknis 9 Des 2026). Cek visual jeda akreditasi atau TMS 4b.",
-                "tms_id": "4b",
-            })
-        elif ak_info["validity_status"] == "expired_or_mismatch":
-            findings.append({
-                "severity": "WARN",
-                "title": f"Masa Berlaku Akreditasi Perlu Dicek vs Kelulusan ({ak_info['grad_used']})",
-                "detail": "Rentang tanggal akreditasi yang terbaca tidak mencakup tahun/tanggal kelulusan. Cek visual jeda akreditasi atau TMS 4b.",
-                "tms_id": "4b",
-            })
+        if ak_info["validity_status"] in ("same_year", "expired_or_mismatch", "unverified"):
+            pt_info_ak = classify_pt_status(ref_pt=ref_pt_ak, doc_text=full_text)
+            recheck_ak = recheck_accreditation_validity_online(
+                v_status=ak_info["validity_status"],
+                akred_info=ak_info,
+                pt_info=pt_info_ak,
+                pt_name=ref_pt_ak or ak_info.get("akred_pt_found") or "",
+                prodi_name=ref_prodi_ak or ak_info.get("akred_prodi_found") or "",
+                tgl_lulus=(ref.get("tgl_lulus") or "").strip(),
+                tahun_lulus=(ref.get("tahun_lulus") or "").strip(),
+                formasi=formasi,
+                has_negation=has_explicit_inline_akred_negation(full_text),
+                ak_warn_4b="4b",
+                akred_lookup_fn=akred_lookup_fn,
+            )
+            findings.append(recheck_ak["finding"])
         if formasi == "Cum Laude":
             if has_a_unggul and not has_non_a_grade:
                 findings.append({
@@ -4396,6 +4403,7 @@ def analyze_bytes(
             page_texts=page_texts,
             pages_info=pages_info,
             reference=reference,
+            akred_lookup_fn=lookup_banpt_lam,
         )
     cross_check = (
         cross_check_identity(detected_type, identity, reference)
@@ -4515,6 +4523,7 @@ def analyze_bytes(
                     page_texts=page_texts,
                     pages_info=prec_pages,
                     reference=reference,
+                    akred_lookup_fn=lookup_banpt_lam,
                 )
             cross_check = (
                 cross_check_identity(detected_type, identity, reference)

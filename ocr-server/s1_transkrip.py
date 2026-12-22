@@ -1819,6 +1819,226 @@ def analyze_accreditation(
     }
 
 
+def recheck_accreditation_validity_online(
+    *,
+    v_status: str,
+    akred_info: dict[str, Any],
+    pt_info: dict[str, Any] | None,
+    pt_name: str,
+    prodi_name: str,
+    tgl_lulus: str,
+    tahun_lulus: str,
+    formasi: str = "Umum",
+    is_ptln: bool = False,
+    has_negation: bool = False,
+    ak_warn_4b: str = "4b",
+    akred_lookup_fn: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Re-check official BAN-PT Bianglala / LAM directory when an attached accreditation doc
+    has `validity_status` in `("same_year", "expired_or_mismatch", "unverified")`.
+
+    Shared by both combined S-1 Transkrip+Akreditasi (`s1_transkrip.py`) and standalone
+    Akreditasi (`inspector.py`, 2-PDF side-by-side mode).
+    """
+    grad_lbl = str(akred_info.get("grad_used") or tgl_lulus or tahun_lulus or "-").strip() or "-"
+    ranges_lbl = ", ".join(f"{r[0]} s.d. {r[1]}" for r in (akred_info.get("ranges") or [])[:4]) or "-"
+    eff_pt = str(pt_name or akred_info.get("akred_pt_found") or "").strip()
+    eff_prodi = str(prodi_name or akred_info.get("akred_prodi_found") or "").strip()
+    eff_grad_iso = (
+        str(tgl_lulus or "").strip()
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", str(tgl_lulus or "").strip())
+        else (
+            str(akred_info.get("grad_used") or "").strip()
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", str(akred_info.get("grad_used") or "").strip())
+            else ""
+        )
+    )
+    eff_tahun = str(tahun_lulus or "").strip() or (
+        eff_grad_iso[:4] if eff_grad_iso else (grad_lbl if re.match(r"^(?:19|20)\d{2}$", grad_lbl) else "")
+    )
+
+    ref_mismatch = bool(
+        (akred_info.get("akred_pt_checked") and akred_info.get("akred_pt_matches_ref") is False)
+        or (akred_info.get("akred_prodi_checked") and akred_info.get("akred_prodi_matches_ref") is False)
+    )
+    is_cumlaude = formasi == "Cum Laude"
+
+    missing_parts: list[str] = []
+    if akred_info.get("has_pt") and akred_info.get("pt_validity") == "unverified":
+        missing_parts.append("PT")
+    if akred_info.get("has_prodi") and akred_info.get("prodi_validity") == "unverified":
+        missing_parts.append("Prodi")
+    part_hint = f" ({' & '.join(missing_parts)})" if missing_parts else ""
+
+    if v_status == "same_year":
+        base_title = f"Masa Berlaku Akreditasi Hanya Sama Tahun — Cek Visual / Web ({grad_lbl})"
+        base_detail = (
+            f"Rentang terbaca ({ranges_lbl}) hanya berada pada tahun yang sama dan tidak mencakup tanggal kelulusan {grad_lbl} "
+            "(toleransi tahun yang sama sudah dihapus pada Juknis 9 Des 2026)."
+        )
+        reason_short = "hanya sama tahun dan tidak mencakup"
+    elif v_status == "expired_or_mismatch":
+        base_title = f"Masa Berlaku Akreditasi Perlu Dicek vs Kelulusan ({grad_lbl})"
+        base_detail = f"Rentang terbaca ({ranges_lbl}) tidak mencakup tahun/tanggal {grad_lbl}."
+        reason_short = "tidak mencakup"
+    else:
+        base_title = f"Masa Berlaku Akreditasi{part_hint} Tidak Terbaca Otomatis (Lulus: {grad_lbl})"
+        base_detail = "Tanggal mulai & berakhir akreditasi PT/Prodi pada berkas terlampir tidak terbaca otomatis."
+        reason_short = "belum terbaca otomatis untuk"
+
+    default_links = build_portal_links(eff_prodi, eff_pt)
+    out: dict[str, Any] = {
+        "finding": {
+            "severity": "WARN",
+            "title": base_title,
+            "detail": f"{base_detail} Cek visual apakah termasuk jeda akreditasi atau TMS 4b!",
+            "tms_id": ak_warn_4b,
+            "links": default_links,
+        },
+        "akred_ptn_ms": False,
+        "akred_lookup_used": False,
+        "akred_lookup_status": "",
+        "akred_lookup_ms": False,
+        "akred_lookup_source": "",
+        "akred_lookup_detail": "",
+        "akred_lookup_links": default_links,
+        "akred_lookup_pt_rows": [],
+        "akred_lookup_prodi_rows": [],
+        "promoted_pt_info": None,
+    }
+
+    # 1. Local official PTN registry check (<1ms, non-Cum Laude only)
+    if (
+        not is_cumlaude
+        and not is_ptln
+        and not has_negation
+        and not ref_mismatch
+        and pt_info
+        and pt_info.get("status") == "ptn"
+    ):
+        pt_cat = pt_info.get("category") or "PTN"
+        pt_name_lbl = pt_info.get("matched_name") or pt_info.get("input_pt") or eff_pt or "Perguruan Tinggi Negeri"
+        kode_hint = f", kode {pt_info['kode_pt']}" if pt_info.get("kode_pt") else ""
+        out["akred_ptn_ms"] = True
+        out["finding"] = {
+            "severity": "MS",
+            "title": f"Perguruan Tinggi Negeri ({pt_cat}: {pt_name_lbl}) — MS Akreditasi",
+            "detail": (
+                f"Rentang pada berkas terlampir ({ranges_lbl}) {reason_short} {grad_lbl}, "
+                f"namun kampus terverifikasi sebagai {pt_cat} resmi ({pt_name_lbl}{kode_hint}) sehingga dinyatakan MS."
+            ),
+            "tms_id": "",
+            "links": default_links,
+        }
+        return out
+
+    # 2. Online BAN-PT Bianglala & LAM re-check when campus + graduation date/year are known
+    if is_ptln or not eff_pt or (not eff_grad_iso and not eff_tahun) or akred_lookup_fn is None:
+        return out
+
+    out["akred_lookup_used"] = True
+    try:
+        lookup_res = akred_lookup_fn(
+            pt_name=eff_pt,
+            prodi_name=eff_prodi,
+            tgl_lulus=eff_grad_iso,
+            tahun_lulus=eff_tahun,
+        )
+    except Exception as exc:
+        lookup_res = {
+            "status": "error",
+            "source": "BAN-PT Bianglala",
+            "detail": f"Gagal menghubungi BAN-PT/LAM ({type(exc).__name__}). Cek manual di portal resmi.",
+            "links": default_links,
+            "pt_rows": [],
+            "prodi_rows": [],
+        }
+
+    status = str(lookup_res.get("status") or "")
+    source = str(lookup_res.get("source") or "BAN-PT Bianglala")
+    detail = str(lookup_res.get("detail") or "").strip()
+    links = list(lookup_res.get("links") or default_links)
+    out["akred_lookup_status"] = status
+    out["akred_lookup_source"] = source
+    out["akred_lookup_detail"] = detail
+    out["akred_lookup_links"] = links
+    out["akred_lookup_pt_rows"] = list(lookup_res.get("pt_rows") or [])
+    out["akred_lookup_prodi_rows"] = list(lookup_res.get("prodi_rows") or [])
+
+    if status == "verified_ptn" and not is_cumlaude and not has_negation:
+        matched_pt_lbl = str(lookup_res.get("matched_pt") or eff_pt).strip()
+        out["promoted_pt_info"] = {
+            "status": "ptn",
+            "matched_name": matched_pt_lbl,
+            "kode_pt": str(lookup_res.get("kode_pt") or ""),
+            "category": "PTN",
+        }
+        if not ref_mismatch:
+            out["akred_ptn_ms"] = True
+            out["finding"] = {
+                "severity": "MS",
+                "title": f"Perguruan Tinggi Negeri ({matched_pt_lbl}) — MS Akreditasi",
+                "detail": (
+                    f"Rentang pada berkas terlampir ({ranges_lbl}) {reason_short} {grad_lbl}, "
+                    f"namun {detail}"
+                ),
+                "tms_id": "",
+                "links": links,
+            }
+            return out
+
+    elif status == "verified_ms" and not is_cumlaude:
+        if not ref_mismatch:
+            out["akred_lookup_ms"] = True
+            out["finding"] = {
+                "severity": "MS",
+                "title": f"Akreditasi Valid via Cek Online — {source} ({grad_lbl})",
+                "detail": (
+                    f"Rentang pada berkas terlampir ({ranges_lbl}) {reason_short} {grad_lbl}, "
+                    f"namun cek ulang resmi menemukan data valid: {detail}"
+                ),
+                "tms_id": "",
+                "links": links,
+            }
+            return out
+
+    elif status == "unaccredited_tms" and not is_cumlaude:
+        out["finding"] = {
+            "severity": "TMS",
+            "title": f"Akreditasi Tidak Terpenuhi via Cek Online BAN-PT ({grad_lbl})",
+            "detail": f"{base_detail} {detail}".strip(),
+            "tms_id": "4b",
+            "links": links,
+        }
+        return out
+
+    # Fallback: WARN with exact online lookup summary + clickable BAN-PT / LAM / PDDIKTI links
+    cumlaude_note = (
+        " Khusus Formasi Cum Laude, wajib PT & Prodi KEDUANYA A/Unggul — cek manual hasil resmi."
+        if is_cumlaude
+        else " Cek apakah termasuk jeda akreditasi atau TMS 4b!"
+    )
+    mismatch_note = (
+        " (Catatan: berkas terlampir juga terindikasi berbeda kampus/prodi dengan SSCASN — cek 4a/4d.)"
+        if ref_mismatch and status in ("verified_ms", "verified_ptn")
+        else ""
+    )
+    warn_title = (
+        f"Masa Berlaku Akreditasi Hanya Sama Tahun — Cek Web Resmi ({grad_lbl})"
+        if v_status == "same_year"
+        else base_title
+    )
+    lookup_note = f" Hasil cek online: {detail}" if detail else ""
+    out["finding"] = {
+        "severity": "WARN",
+        "title": warn_title,
+        "detail": f"{base_detail}{lookup_note}{mismatch_note}{cumlaude_note}".strip(),
+        "tms_id": ak_warn_4b,
+        "links": links,
+    }
+    return out
+
+
 _CAP_BASAH_EXEMPT_PT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Universitas Trisakti", re.compile(r"\b(?:universitas\s+trisakti|trisakti\s+university)\b", re.IGNORECASE)),
     ("Universitas Simalungun", re.compile(r"\buniversitas\s+simalungun\b", re.IGNORECASE)),
@@ -2598,16 +2818,6 @@ def evaluate_s1_transkrip_document(
                     "detail": f"Rentang terbaca: {ranges_lbl}.",
                     "tms_id": "",
                 })
-            elif v_status == "same_year":
-                findings.append({
-                    "severity": "WARN",
-                    "title": f"Masa Berlaku Akreditasi Hanya Sama Tahun — Cek Visual ({grad_lbl})",
-                    "detail": (
-                        f"Rentang terbaca ({ranges_lbl}) hanya berada pada tahun yang sama dan tidak mencakup tanggal kelulusan {grad_lbl} "
-                        "(toleransi tahun yang sama sudah dihapus pada Juknis 9 Des 2026). Cek visual apakah termasuk jeda akreditasi atau TMS 4b!"
-                    ),
-                    "tms_id": ak_warn_4b,
-                })
             elif v_status == "jeda":
                 findings.append({
                     "severity": "MS",
@@ -2615,26 +2825,40 @@ def evaluate_s1_transkrip_document(
                     "detail": f"Tanggal lulus berada pada masa jeda antar SK akreditasi ({ranges_lbl}) — diperbolehkan sesuai Juknis & Slide 12.",
                     "tms_id": "",
                 })
-            elif v_status == "expired_or_mismatch":
-                findings.append({
-                    "severity": "WARN",
-                    "title": f"Masa Berlaku Akreditasi Perlu Dicek vs Kelulusan ({grad_lbl})",
-                    "detail": f"Rentang terbaca ({ranges_lbl}) tidak mencakup tahun/tanggal {grad_lbl}. Cek visual apakah termasuk masa jeda akreditasi atau TMS 4b!",
-                    "tms_id": ak_warn_4b,
-                })
             else:
-                missing_parts = []
-                if akred_info["has_pt"] and pt_val == "unverified":
-                    missing_parts.append("PT")
-                if akred_info["has_prodi"] and prodi_val == "unverified":
-                    missing_parts.append("Prodi")
-                part_hint = f" ({' & '.join(missing_parts)})" if missing_parts else ""
-                findings.append({
-                    "severity": "WARN",
-                    "title": f"Masa Berlaku Akreditasi{part_hint} Tidak Terbaca Otomatis (Lulus: {grad_lbl})",
-                    "detail": "Cek visual tanggal mulai & berakhir akreditasi PT/Prodi mencakup tanggal kelulusan (ingat toleransi jeda akreditasi).",
-                    "tms_id": ak_warn_4b,
-                })
+                recheck = recheck_accreditation_validity_online(
+                    v_status=v_status,
+                    akred_info=akred_info,
+                    pt_info=pt_info,
+                    pt_name=pt_info.get("input_pt") or ref_pt,
+                    prodi_name=ref_prodi or prodi_found,
+                    tgl_lulus=eff_tgl_lulus,
+                    tahun_lulus=eff_tahun_lulus,
+                    formasi=formasi,
+                    is_ptln=bool(ptln_info["is_ptln"]),
+                    has_negation=bool(not transkrip_missing and has_explicit_inline_akred_negation(tr_text)),
+                    ak_warn_4b=ak_warn_4b,
+                    akred_lookup_fn=None if transkrip_missing else akred_lookup_fn,
+                )
+                if recheck["promoted_pt_info"]:
+                    pt_info["status"] = recheck["promoted_pt_info"]["status"]
+                    pt_info["matched_name"] = recheck["promoted_pt_info"]["matched_name"]
+                    pt_info["kode_pt"] = recheck["promoted_pt_info"]["kode_pt"]
+                    pt_info["category"] = recheck["promoted_pt_info"]["category"]
+                if recheck["akred_ptn_ms"]:
+                    akred_ptn_ms = True
+                if recheck["akred_lookup_used"]:
+                    akred_lookup_used = True
+                    akred_lookup_status = recheck["akred_lookup_status"]
+                    akred_lookup_ms = recheck["akred_lookup_ms"]
+                    akred_lookup_source = recheck["akred_lookup_source"]
+                    akred_lookup_detail = recheck["akred_lookup_detail"]
+                    akred_lookup_links = recheck["akred_lookup_links"]
+                    akred_lookup_pt_rows = recheck["akred_lookup_pt_rows"]
+                    akred_lookup_prodi_rows = recheck["akred_lookup_prodi_rows"]
+                elif recheck["akred_lookup_links"] and not akred_lookup_links:
+                    akred_lookup_links = recheck["akred_lookup_links"]
+                findings.append(recheck["finding"])
 
     checks: dict[str, Any] = {
         "transkrip_missing": transkrip_missing,

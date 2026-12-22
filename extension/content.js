@@ -510,7 +510,7 @@
     });
   }
 
-  const STYLE_VERSION = "2026-12-22-slta-sbs-v11";
+  const STYLE_VERSION = "2026-12-22-slta-sbs-v12";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -1967,6 +1967,22 @@
       }
       #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-status.is-invalid .verdok-sbs-switch-thumb {
         transform: translateX(0);
+      }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-switch-key {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 15px;
+        height: 15px;
+        padding: 0 3px;
+        border-radius: 4px;
+        font-size: 9.5px;
+        font-weight: 800;
+        line-height: 1;
+        background: rgba(15, 23, 42, 0.08);
+        color: currentColor;
+        border: 1px solid currentColor;
+        opacity: 0.72;
       }
       #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-pane-actions {
         display: inline-flex;
@@ -4897,6 +4913,7 @@
       },
       true
     );
+    document.addEventListener("keydown", handleActionShortcutKeydown);
   }
 
   function setDocumentValidBlockedCheck(cardKind = "transkrip") {
@@ -10038,48 +10055,59 @@
     return null;
   }
 
-  async function toggleRealCardValidSwitchFromSbs(kind) {
-    const info = getSltaSbsApplicantInfo();
-    const btn = kind === "transkrip" ? info.transkripBtn : info.lamaranBtn;
-    const viewer = kind === "transkrip" ? info.transkripViewer : info.lamaranViewer;
-    const scope = findRealCardScopeForSbsKind(kind, btn, viewer);
-    const toggle = getRealCardToggleEl(scope);
-    const docLabel = kind === "transkrip" ? "Transkrip" : "Surat Lamaran";
-    if (!toggle || toggle.disabled) {
-      scheduleSltaSbsSync(20);
-      showSbsToast(`⚠ Toggle ${docLabel} tidak tersedia atau sedang disabled`, "warn");
-      return { ok: false, reason: "Toggle kartu tidak tersedia atau sedang disabled." };
+  const sbsToggleInFlightKinds = new Set();
+
+  async function toggleRealCardValidSwitchFromSbs(kind, { viaShortcut = false } = {}) {
+    if (sbsToggleInFlightKinds.has(kind)) {
+      return { ok: false, busy: true };
     }
-    const prevValid = toggle.valid;
-    toggle.el.click?.();
-    await sleep(60);
-    const afterState = isCardToggleCurrentlyValid(scope);
-    const ageGuardOpen = Boolean(document.getElementById?.(AGE_GUARD_MODAL_ID));
-    if (!ageGuardOpen && afterState.ok && afterState.valid === prevValid) {
-      const wrapper = toggle.el.closest?.('label, [role="switch"], .MuiSwitch-root');
-      if (wrapper && wrapper !== toggle.el) {
-        wrapper.click?.();
-        await sleep(60);
+    sbsToggleInFlightKinds.add(kind);
+    try {
+      const info = getSltaSbsApplicantInfo();
+      const btn = kind === "transkrip" ? info.transkripBtn : info.lamaranBtn;
+      const viewer = kind === "transkrip" ? info.transkripViewer : info.lamaranViewer;
+      const scope = findRealCardScopeForSbsKind(kind, btn, viewer);
+      const toggle = getRealCardToggleEl(scope);
+      const docLabel = kind === "transkrip" ? "Transkrip" : "Surat Lamaran";
+      const keySuffix = viaShortcut ? ` (${kind === "transkrip" ? "1" : "2"})` : "";
+      if (!toggle || toggle.disabled) {
+        scheduleSltaSbsSync(20);
+        showSbsToast(`⚠ Toggle ${docLabel} tidak tersedia atau sedang disabled${keySuffix}`, "warn");
+        return { ok: false, reason: "Toggle kartu tidak tersedia atau sedang disabled." };
       }
+      const prevValid = toggle.valid;
+      toggle.el.click?.();
+      await sleep(60);
+      const afterState = isCardToggleCurrentlyValid(scope);
+      const ageGuardOpen = Boolean(document.getElementById?.(AGE_GUARD_MODAL_ID));
+      if (!ageGuardOpen && afterState.ok && afterState.valid === prevValid) {
+        const wrapper = toggle.el.closest?.('label, [role="switch"], .MuiSwitch-root');
+        if (wrapper && wrapper !== toggle.el) {
+          wrapper.click?.();
+          await sleep(60);
+        }
+      }
+      scheduleSltaSbsSync(20);
+      const finalState = isCardToggleCurrentlyValid(scope);
+      const changed = finalState.ok && finalState.valid !== prevValid;
+      if (ageGuardOpen) {
+        showSbsToast(`⛔ ${docLabel} ditahan oleh Guard — periksa peringatan!${keySuffix}`, "error");
+      } else if (changed && finalState.valid) {
+        showSbsToast(`✓ ${docLabel} diset Valid${keySuffix}`, "success");
+      } else if (changed && !finalState.valid) {
+        showSbsToast(`✗ ${docLabel} diset Tidak Valid${keySuffix}`, "warn");
+      } else if (!changed) {
+        showSbsToast(`⚠ Status ${docLabel} tidak berubah${keySuffix}`, "warn");
+      }
+      return {
+        ok: finalState.ok,
+        valid: finalState.valid,
+        changed,
+        blockedByGuard: ageGuardOpen,
+      };
+    } finally {
+      sbsToggleInFlightKinds.delete(kind);
     }
-    scheduleSltaSbsSync(20);
-    const finalState = isCardToggleCurrentlyValid(scope);
-    const changed = finalState.ok && finalState.valid !== prevValid;
-    if (ageGuardOpen) {
-      showSbsToast(`⛔ ${docLabel} ditahan oleh Guard — periksa peringatan!`, "error");
-    } else if (changed && finalState.valid) {
-      showSbsToast(`✓ ${docLabel} diset Valid`, "success");
-    } else if (changed && !finalState.valid) {
-      showSbsToast(`✗ ${docLabel} diset Tidak Valid`, "warn");
-    } else if (!changed) {
-      showSbsToast(`⚠ Status ${docLabel} tidak berubah`, "warn");
-    }
-    return {
-      ok: finalState.ok,
-      valid: finalState.valid,
-      changed,
-      blockedByGuard: ageGuardOpen,
-    };
   }
 
   function findRealTmsTextareaEl() {
@@ -10100,6 +10128,204 @@
       if (txt && re.test(txt)) return b;
     }
     return null;
+  }
+
+  const CONFIRM_AGREE_PRIMARY_RE = /\bsetuju(?:i)?\b/i;
+  const CONFIRM_AGREE_EXACT_RE = /\bkonfirm(?:asi)?\s+setuju\b/i;
+  const CONFIRM_AGREE_SECONDARY_RE = /\b(?:konfirmasi|konfirm|confirm)\b/i;
+  const CONFIRM_DIALOG_DENY_RE =
+    /\b(?:batal|tidak|cancel|no|tolak|kembali|tutup|close|draf|draft|hapus|delete|buka\s+kunci|lepas\s+kunci|change\s+password|keluar|logout|sign\s+out)\b/i;
+
+  function isEditableKeyTarget(target) {
+    if (!target) return false;
+    const tag = String(target.tagName || "").toUpperCase();
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      Boolean(target.isContentEditable)
+    );
+  }
+
+  function hasOpenExternalPopupForShortcut() {
+    if (document.getElementById?.(AGE_GUARD_MODAL_ID)) return true;
+    const candidates = Array.from(
+      document.querySelectorAll?.(
+        '.cdk-overlay-pane, .modal.show, .swal2-container, [role="dialog"], [role="alertdialog"]'
+      ) || []
+    );
+    return candidates.some((el) => {
+      if (!el || isInsideSltaSbsOverlay(el)) return false;
+      const id = String(el.id || "");
+      const cls = String(el.className || "");
+      if (id.startsWith("verdok") || cls.includes("verdok-")) return false;
+      if (/\b(?:tooltip|snack-?bar|toast)\b/i.test(cls)) return false;
+      if (
+        typeof el.closest === "function" &&
+        (el.closest(`#${AGE_GUARD_MODAL_ID}`) ||
+          el.closest(`#${AGE_GUARD_BANNER_ID}`) ||
+          el.closest(`#${FLOATING_INSPECTOR_ID}`))
+      ) {
+        return false;
+      }
+      if (!isElementVisibleForAction(el)) return false;
+      if (hasViewerMediaInside(el)) return false;
+      if (el.classList?.contains?.("cdk-overlay-pane")) {
+        if (el.children && el.children.length === 0) return false;
+        if (
+          typeof el.querySelector === "function" &&
+          el.querySelector(
+            ".mat-tooltip, .mat-mdc-tooltip, .mat-snack-bar-container, .mat-mdc-snack-bar-container"
+          ) &&
+          !el.querySelector(
+            '.mat-dialog-container, .mat-mdc-dialog-container, [role="dialog"], [role="alertdialog"], .mat-select-panel, .mat-mdc-select-panel, [role="listbox"]'
+          )
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  function findEnclosingConfirmDialog(el) {
+    const dlg = findEnclosingDialog(el);
+    if (dlg) return dlg;
+    if (typeof el?.closest !== "function") return null;
+    const pane = el.closest(".cdk-overlay-pane, .modal.show, .swal2-container");
+    if (!pane) return null;
+    if (
+      pane.classList?.contains?.("mat-select-panel") ||
+      pane.classList?.contains?.("mat-mdc-select-panel") ||
+      pane.getAttribute?.("role") === "listbox" ||
+      pane.querySelector?.('.mat-select-panel, .mat-mdc-select-panel, [role="listbox"]')
+    ) {
+      return null;
+    }
+    return pane;
+  }
+
+  function findConfirmAgreeButton() {
+    if (document.getElementById?.(AGE_GUARD_MODAL_ID)) return null;
+    const buttons = Array.from(document.querySelectorAll?.('button, [role="button"], a') || []);
+    let primary = null;
+    let secondary = null;
+    let fallback = null;
+    let exactStandalone = null;
+    for (let i = buttons.length - 1; i >= 0; i--) {
+      const btn = buttons[i];
+      if (!btn || !isElementVisibleForAction(btn)) continue;
+      if (btn.disabled || btn.getAttribute?.("aria-disabled") === "true") continue;
+      if (isInsideSltaSbsOverlay(btn) || isInsideHighlightBar(btn)) continue;
+      if (
+        typeof btn.closest === "function" &&
+        (btn.closest(`#${AGE_GUARD_MODAL_ID}`) ||
+          btn.closest(`#${AGE_GUARD_BANNER_ID}`) ||
+          btn.closest(`#${FLOATING_INSPECTOR_ID}`))
+      ) {
+        continue;
+      }
+      const cls = String(btn.className || "");
+      const id = String(btn.id || "");
+      if (cls.includes("verdok-") || id.startsWith("verdok")) continue;
+
+      const label = (getActionButtonVisibleText(btn) || btn.innerText || btn.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!label) continue;
+      if (CONFIRM_DIALOG_DENY_RE.test(label) || CANCEL_SUBMIT_LABEL_RE.test(label)) continue;
+
+      const dialog = findEnclosingConfirmDialog(btn);
+      if (!dialog) {
+        if (!exactStandalone && CONFIRM_AGREE_EXACT_RE.test(label)) {
+          exactStandalone = btn;
+        }
+        continue;
+      }
+      if (
+        dialog.id === AGE_GUARD_MODAL_ID ||
+        String(dialog.id || "").startsWith("verdok") ||
+        String(dialog.className || "").includes("verdok-")
+      ) {
+        continue;
+      }
+      if (!isElementVisibleForAction(dialog)) continue;
+      if (hasViewerMediaInside(dialog)) continue;
+
+      if (CONFIRM_AGREE_PRIMARY_RE.test(label)) {
+        primary = btn;
+        break;
+      }
+      if (!secondary && CONFIRM_AGREE_SECONDARY_RE.test(label)) {
+        secondary = btn;
+      } else if (!fallback && CONFIRM_SUBMIT_LABEL_RE.test(label)) {
+        fallback = btn;
+      }
+    }
+    return primary || secondary || fallback || exactStandalone;
+  }
+
+  function triggerSubmitVerifikasi({ viaShortcut = false } = {}) {
+    const realBtn = findRealFooterActionBtn("submit");
+    const overlayVisible = isSltaSbsOverlayVisible();
+    if (!realBtn || realBtn.disabled || realBtn.getAttribute?.("aria-disabled") === "true") {
+      if (overlayVisible) {
+        showSbsToast("⚠ Tombol Submit Verifikasi SSCASN tidak tersedia / disabled", "warn");
+      }
+      return { ok: false, reason: "Tombol Submit Verifikasi tidak tersedia / disabled." };
+    }
+    if (overlayVisible) {
+      showSbsToast(
+        viaShortcut ? "📤 Memproses Submit Verifikasi... (S)" : "📤 Memproses Submit Verifikasi...",
+        "info"
+      );
+    }
+    realBtn.click?.();
+    // Keep 2-PDF mode open so cancelling the confirmation dialog leaves the user right here;
+    // confirmation dialogs (.cdk-overlay-container / .modal / .swal2-container) render on top.
+    return { ok: true };
+  }
+
+  function handleActionShortcutKeydown(ev) {
+    if (!ev || ev.defaultPrevented || ev.isTrusted === false || ev.repeat) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (!isDetailPageUrl()) return;
+    const key = String(ev.key || "").toLowerCase();
+    if (key !== "s" && key !== "f" && key !== "1" && key !== "2") return;
+    if (isEditableKeyTarget(ev.target)) return;
+
+    if (key === "1" || key === "2") {
+      if (sbsLoadingOptionsKinds.size > 0) return;
+      if (hasOpenExternalPopupForShortcut() || findConfirmAgreeButton()) return;
+      const kind = key === "1" ? "transkrip" : "surat_lamaran";
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      void toggleRealCardValidSwitchFromSbs(kind, { viaShortcut: true });
+      return;
+    }
+
+    if (key === "s") {
+      if (sbsLoadingOptionsKinds.size > 0) return;
+      if (hasOpenExternalPopupForShortcut() || findConfirmAgreeButton()) return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      triggerSubmitVerifikasi({ viaShortcut: true });
+      return;
+    }
+
+    if (key === "f") {
+      const confirmBtn = findConfirmAgreeButton();
+      if (!confirmBtn) return;
+      const label = (getActionButtonVisibleText(confirmBtn) || confirmBtn.innerText || confirmBtn.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      if (isSltaSbsOverlayVisible()) {
+        showSbsToast(`✓ Konfirmasi ${label || "Setuju"}... (F)`, "success");
+      }
+      confirmBtn.click?.();
+    }
   }
 
   function findRealTmsSelectForSbsCard(scope) {
@@ -10413,7 +10639,8 @@
     status.className = "verdok-sbs-status";
     status.setAttribute("data-verdok-sbs-status", kind);
     status.setAttribute("data-verdok-sbs-switch", kind);
-    status.setAttribute("title", `Switch Valid / Tidak Valid untuk ${titleText}`);
+    const shortcutKey = kind === "transkrip" ? "1" : "2";
+    status.setAttribute("title", `Switch Valid / Tidak Valid untuk ${titleText} (Shortcut: ${shortcutKey})`);
     const track = document.createElement("span");
     track.className = "verdok-sbs-switch-track";
     const thumb = document.createElement("span");
@@ -10423,8 +10650,14 @@
     labelEl.className = "verdok-sbs-switch-label";
     labelEl.setAttribute("data-verdok-sbs-switch-label", kind);
     labelEl.textContent = "—";
+    const keyEl = document.createElement("span");
+    keyEl.className = "verdok-sbs-switch-key";
+    keyEl.setAttribute("data-verdok-sbs-switch-key", kind);
+    keyEl.setAttribute("aria-hidden", "true");
+    keyEl.textContent = shortcutKey;
     status.appendChild(track);
     status.appendChild(labelEl);
+    status.appendChild(keyEl);
     status.addEventListener("click", (ev) => {
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
@@ -10689,19 +10922,12 @@
     submitBtn.setAttribute("type", "button");
     submitBtn.className = "verdok-sbs-action-btn is-submit";
     submitBtn.setAttribute("data-verdok-sbs-submit", "1");
-    submitBtn.textContent = "Submit Verifikasi";
+    submitBtn.setAttribute("title", "Submit Verifikasi (Shortcut: S)");
+    submitBtn.textContent = "Submit Verifikasi (S)";
     submitBtn.addEventListener("click", (ev) => {
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
-      const realBtn = findRealFooterActionBtn("submit");
-      if (!realBtn || realBtn.disabled) {
-        showSbsToast("⚠ Tombol Submit Verifikasi SSCASN tidak tersedia / disabled", "warn");
-        return;
-      }
-      showSbsToast("📤 Memproses Submit Verifikasi...", "info");
-      realBtn.click?.();
-      // Keep 2-PDF mode open so cancelling the confirmation dialog leaves the user right here;
-      // confirmation dialogs (.cdk-overlay-container / .modal / .swal2-container) render on top.
+      triggerSubmitVerifikasi({ viaShortcut: false });
     });
     actionBtns.appendChild(draftBtn);
     actionBtns.appendChild(submitBtn);

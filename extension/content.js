@@ -957,6 +957,7 @@
         border-radius: 999px;
       }
       #verdok-pdf-inspector .verdok-fi-head {
+        flex-shrink: 0;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1017,6 +1018,7 @@
         background: rgba(255, 255, 255, 0.24);
       }
       #verdok-pdf-inspector .verdok-fi-applicant {
+        flex-shrink: 0;
         display: grid;
         grid-template-columns: auto 1fr;
         align-items: baseline;
@@ -1050,6 +1052,7 @@
         font-weight: 700;
       }
       #verdok-pdf-inspector .verdok-fi-docs {
+        flex-shrink: 0;
         display: flex;
         flex-wrap: wrap;
         gap: 4px;
@@ -1087,6 +1090,7 @@
       #verdok-pdf-inspector .verdok-fi-dot-warn { background: #f59e0b; }
       #verdok-pdf-inspector .verdok-fi-dot-ok { background: #16a34a; }
       #verdok-pdf-inspector .verdok-fi-tabs {
+        flex-shrink: 0;
         display: flex;
         background: #f8fafc;
         border-bottom: 1px solid #e2e8f0;
@@ -1110,8 +1114,10 @@
         background: #ffffff;
       }
       #verdok-pdf-inspector .verdok-fi-body {
-        flex: 1;
+        flex: 1 1 auto;
+        min-height: 0;
         overflow-y: auto;
+        overscroll-behavior: contain;
         padding: 8px;
         display: flex;
         flex-direction: column;
@@ -1120,6 +1126,7 @@
         max-height: calc(100vh - 230px);
       }
       #verdok-pdf-inspector .verdok-fi-group {
+        flex-shrink: 0;
         border-radius: 8px;
         border: 1px solid #e2e8f0;
         background: #ffffff;
@@ -1246,6 +1253,7 @@
         background: #b45309;
       }
       #verdok-pdf-inspector .verdok-fi-search-wrap {
+        flex-shrink: 0;
         display: flex;
         flex-direction: column;
         gap: 5px;
@@ -1265,6 +1273,7 @@
         border-color: #0f3d7a;
       }
       #verdok-pdf-inspector .verdok-fi-prodi-box {
+        flex-shrink: 0;
         display: flex;
         flex-direction: column;
         gap: 5px;
@@ -1406,11 +1415,13 @@
         border-color: #0f3d7a;
       }
       #verdok-pdf-inspector .verdok-fi-tpl-list {
+        flex-shrink: 0;
         display: flex;
         flex-direction: column;
         gap: 5px;
       }
       #verdok-pdf-inspector .verdok-fi-tpl-card {
+        flex-shrink: 0;
         display: flex;
         align-items: flex-start;
         gap: 6px;
@@ -1454,6 +1465,7 @@
         padding: 14px 8px;
       }
       #verdok-pdf-inspector .verdok-fi-toast {
+        flex-shrink: 0;
         padding: 6px 10px;
         font-size: 11px;
         font-weight: 700;
@@ -1673,6 +1685,9 @@
       }
       #verdok-pdf-inspector.is-sbs-docked .verdok-fi-grip {
         display: none !important;
+      }
+      #verdok-pdf-inspector.is-sbs-docked .verdok-fi-body {
+        max-height: none;
       }
       #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-pane {
         display: flex;

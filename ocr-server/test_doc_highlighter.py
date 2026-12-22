@@ -305,6 +305,47 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         for req_cat in ("judul", "nama", "ttl", "prodi", "ipk", "tgl_lulus", "cap_stempel", "akred_source", "akred_validity"):
             self.assertIn(req_cat, cats, f"Missing {req_cat} in {cats}")
 
+    def test_s1_transkrip_prodi_highlight_prefers_program_studi_and_clips_column(self):
+        from doc_highlighter import build_document_highlights
+
+        def _box(x0, y0, x1, y1):
+            return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+        bgr = np.full((1400, 1000, 3), 255, dtype=np.uint8)
+        entries = [
+            (_box(420, 140, 580, 165), "TRANSKRIP", 0.99),
+            (_box(90, 200, 210, 222), "JURUSAN", 0.99),
+            (_box(240, 200, 440, 222), ": ILMU KOMPUTER", 0.99),
+            (_box(540, 200, 850, 222), "NIM : 212410102050", 0.99),
+            (_box(90, 232, 230, 254), "PROGRAM STUDI", 0.99),
+            (_box(240, 232, 470, 254), ": TEKNOLOGI INFORMASI", 0.99),
+            (_box(540, 232, 760, 254), "TAHUN MASUK : 2021", 0.99),
+        ]
+        hls, _alert_pages, _target_page = build_document_highlights(
+            doc_type="transkrip",
+            formasi="Umum",
+            pages_info=[{"bgr": bgr, "quality": {"is_color": True}, "ocr_entries": entries}],
+            page_texts=["TRANSKRIP\nJURUSAN : ILMU KOMPUTER\nPROGRAM STUDI : TEKNOLOGI INFORMASI"],
+            checks={
+                "transkrip_pages": [0],
+                "prodi_matches_ref": True,
+                "prodi_found": "TEKNOLOGI INFORMASI",
+            },
+            findings=[],
+            identity={},
+            cross_check={},
+            surat_lamaran_auth=None,
+        )
+        prodi_hls = [h for h in hls if h["category"] == "prodi"]
+        self.assertEqual(len(prodi_hls), 1)
+        h = prodi_hls[0]
+        self.assertEqual(h["severity"], "MS")
+        self.assertEqual(h["text"], "TEKNOLOGI INFORMASI")
+        # Must stay strictly in left column (x1 < 0.50), NOT stretch across TAHUN MASUK : 2021
+        self.assertLess(h["bbox_norm"][2], 0.50)
+        # Must highlight PROGRAM STUDI row (~y=232/1400=0.166), NOT JURUSAN row (~y=200/1400=0.143)
+        self.assertGreater(h["bbox_norm"][1], 0.16)
+
     def test_ktp_image_returns_normalized_highlights_without_pdf_token(self):
         img = np.full((420, 680, 3), 245, dtype=np.uint8)
         lines = [

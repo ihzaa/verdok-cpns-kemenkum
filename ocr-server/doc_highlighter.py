@@ -12,7 +12,11 @@ from typing import Any
 import pymupdf
 
 from ocr_layout import clip_row_y_to_x_span, entries_to_rows
-from s1_transkrip import detect_inline_accreditation, detect_inline_accreditation_strength
+from s1_transkrip import (
+    detect_inline_accreditation,
+    detect_inline_accreditation_strength,
+    locate_prodi_in_ocr_entries,
+)
 
 # RGB tuples in [0.0 .. 1.0] for PyMuPDF shapes
 _SEVERITY_STYLES: dict[str, dict[str, Any]] = {
@@ -298,8 +302,16 @@ _IPK_ROW_RE = re.compile(
     r"[il1]\.?p\.?\s+k(?:um|urn)ul[a4]t[il1ft]{1,2}f?\b|\bipk\b|\bcgpa\b|\bgpa\b)",
     re.IGNORECASE,
 )
+_PRODI_PRIMARY_ROW_RE = re.compile(
+    r"^\s*(?:program\s+studi|prog\.?\s*studi|prodi|study\s+program|jurusan\s*/\s*program\s+studi)\b",
+    re.IGNORECASE,
+)
+_PRODI_SECONDARY_ROW_RE = re.compile(
+    r"^\s*(?:jurusan|bidang\s+studi)\b",
+    re.IGNORECASE,
+)
 _PRODI_ROW_RE = re.compile(
-    r"^\s*(?:program\s+studi|prodi|jurusan|study\s+program|bidang\s+studi)\b",
+    r"^\s*(?:program\s+studi|prog\.?\s*studi|prodi|jurusan|study\s+program|bidang\s+studi)\b",
     re.IGNORECASE,
 )
 _GRAD_ROW_RE = re.compile(
@@ -1111,15 +1123,31 @@ def build_document_highlights(
                 if r_leg:
                     _add(p_idx, r_leg["bbox_norm"], "WARN", "legalisir", "CEK Legalisir (3d)", r_leg["text"])
             if not done_prodi:
-                r_pr = _find_first_row(rows, _PRODI_ROW_RE)
-                if r_pr:
+                pr_box: list[float] | None = None
+                pr_txt = ""
+                p_info = pages_info[p_idx] if p_idx < len(pages_info) else {}
+                bgr_p = p_info.get("bgr")
+                if bgr_p is not None and getattr(bgr_p, "size", 0) > 0 and p_info.get("ocr_entries"):
+                    loc_pr = locate_prodi_in_ocr_entries(p_info["ocr_entries"])
+                    if loc_pr and loc_pr.get("bbox"):
+                        ph, pw = bgr_p.shape[:2]
+                        if pw > 0 and ph > 0:
+                            bx0, by0, bx1, by1 = loc_pr["bbox"]
+                            pr_box = _clamp_norm_box([bx0 / float(pw), by0 / float(ph), bx1 / float(pw), by1 / float(ph)])
+                            pr_txt = loc_pr.get("value") or ""
+                if not pr_box:
+                    r_pr = _find_first_row(rows, _PRODI_PRIMARY_ROW_RE) or _find_first_row(rows, _PRODI_SECONDARY_ROW_RE)
+                    if r_pr:
+                        pr_box = r_pr["bbox_norm"]
+                        pr_txt = r_pr["text"]
+                if pr_box:
                     pm = chk.get("prodi_matches_ref")
                     if pm is False:
-                        _add(p_idx, r_pr["bbox_norm"], "WARN", "prodi", "BEDA Prodi (3m)", r_pr["text"])
+                        _add(p_idx, pr_box, "WARN", "prodi", "BEDA Prodi (3m)", pr_txt)
                     elif pm is True:
-                        _add(p_idx, r_pr["bbox_norm"], "MS", "prodi", "OK Prodi", r_pr["text"])
+                        _add(p_idx, pr_box, "MS", "prodi", "OK Prodi", pr_txt)
                     else:
-                        _add(p_idx, r_pr["bbox_norm"], "INFO", "prodi", "INFO Prodi", r_pr["text"])
+                        _add(p_idx, pr_box, "INFO", "prodi", "INFO Prodi", pr_txt)
                     done_prodi = True
             if not done_ipk:
                 r_ipk = _find_first_row(rows, _IPK_ROW_RE)

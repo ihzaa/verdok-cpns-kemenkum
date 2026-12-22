@@ -15,6 +15,7 @@ from difflib import SequenceMatcher
 from typing import Any, Callable
 
 from akred_lookup import build_portal_links
+from ocr_layout import entries_to_rows
 from ptn_registry import classify_pt_status
 
 _BULAN_ALL = {
@@ -95,20 +96,31 @@ _IPK_COMPETING_LABEL_RE = re.compile(
 )
 _IPK_COURSE_ROW_RE = re.compile(r"^\s*\d{1,3}\s*[.)]\s+[A-Za-z0-9]", re.IGNORECASE)
 
-_PRODI_LABEL_RE = re.compile(
-    r"^(?:progr[a4][mnl1i]{1,2}\s+stud[i1l](?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\b",
-    re.IGNORECASE,
+_PRODI_PRIMARY_CORE = (
+    r"(?:"
+    r"pr[o0][gc]r[a4][mnl1ir]{1,2}\s*(?:stud[i1l!]|stu[o0][i1l!])(?:\s*/\s*(?:study\s+program|prodi|jurusan))?"
+    r"|prog\.?\s*stud[i1l!](?:\s*/\s*(?:study\s+program|prodi|jurusan))?"
+    r"|[ji1]uru[s5][a4]n\s*/\s*pr[o0][gc]r[a4][mnl1ir]{1,2}\s*stud[i1l!]"
+    r"|prodi(?:\s*/\s*(?:study\s+program|jurusan))?"
+    r"|study\s+program"
+    r")"
 )
+_PRODI_SECONDARY_CORE = r"(?:[ji1]uru[s5][a4]n|bidang\s+studi)"
+_PRODI_PRIMARY_LABEL_RE = re.compile(rf"^{_PRODI_PRIMARY_CORE}\b", re.IGNORECASE)
+_PRODI_SECONDARY_LABEL_RE = re.compile(rf"^{_PRODI_SECONDARY_CORE}\b", re.IGNORECASE)
+_PRODI_PRIMARY_MIDLINE_RE = re.compile(rf"\b{_PRODI_PRIMARY_CORE}\s*[:=]\s*", re.IGNORECASE)
+_PRODI_SECONDARY_MIDLINE_RE = re.compile(rf"\b{_PRODI_SECONDARY_CORE}\s*[:=]\s*", re.IGNORECASE)
+_PRODI_LABEL_RE = re.compile(rf"^(?:{_PRODI_PRIMARY_CORE}|{_PRODI_SECONDARY_CORE})\b", re.IGNORECASE)
 _PRODI_MIDLINE_LABEL_RE = re.compile(
-    r"\b(?:progr[a4][mnl1i]{1,2}\s+stud[i1l](?:\s*/\s*study\s+program)?|prodi|jurusan(?:\s*/\s*program\s+studi)?|study\s+program|bidang\s+studi)\s*[:=]\s*",
+    rf"\b(?:{_PRODI_PRIMARY_CORE}|{_PRODI_SECONDARY_CORE})\s*[:=]\s*",
     re.IGNORECASE,
 )
 _PRODI_MIDLINE_NOCOLON_RE = re.compile(
-    r"\bprogr[a4][mnl1i]{1,2}\s+stud[i1l](?:\s*/\s*study\s+program)?\s+",
+    r"\b(?:pr[o0][gc]r[a4][mnl1ir]{1,2}\s*(?:stud[i1l!]|stu[o0][i1l!])|prog\.?\s*stud[i1l!])(?:\s*/\s*study\s+program)?\s+",
     re.IGNORECASE,
 )
 _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE = re.compile(
-    r"\b(?:ketua|kepala|koordinator|sekretaris|kaprodi|akreditasi|terakreditasi|sertifikat|sk|peringkat|status|fakultas|lulusan|mahasiswa|kurikulum|nomor|no\.?)\s*$",
+    r"\b(?:ketua|kepala|koordinator|sekretaris|kaprodi|akreditasi|terakreditasi|sertifikat|sk|peringkat|status|fakultas|lulusan|mahasiswa|kurikulum|nomor|no\.?|kode|ban[\s\-]*pt)\s*$",
     re.IGNORECASE,
 )
 _PRODI_NOCOLON_BAD_CONT_RE = re.compile(
@@ -142,12 +154,41 @@ _FAKULTAS_SYARIAH_RE = re.compile(
 )
 _NON_SYARIAH_HUKUM_REF_RE = re.compile(r"^(?:ilmu\s+)?hukum$", re.IGNORECASE)
 _PRODI_BLEED_RE = re.compile(
-    r"\b(?:fakultas|faculty|jenjang|strata|nim|npm|nomor\s+induk|no\.?\s*ijazah|tanggal\s+lulus|"
-    r"tahun\s+lulus|akreditasi|terakreditasi|peminatan|konsentrasi|tempat|ttl|ipk)\b",
+    r"\b(?:fakultas|faculty|jenjang|strata|program\s+pendidikan|nama|nim|npm|nrp|nirm|nrm|stambuk|nobp|nik|"
+    r"nomor\s+induk|no\.?\s*induk|nomor\s+pokok|no\.?\s*pokok|nomor\s+seri|no\.?\s*seri|"
+    r"nomor\s+ijaz?ah|no\.?\s*ijaz?ah|nomor\s+ijasah|no\.?\s*ijasah|nomor\s+sk|no\.?\s*sk|"
+    r"nomor\s+transkrip|no\.?\s*transkrip|tanggal\s+lulus|tgl\.?\s*lulus|tanggal\s+lahir|tgl\.?\s*lahir|"
+    r"tahun\s+masuk|thn\.?\s*masuk|tahun\s+lulus|thn\.?\s*lulus|angkatan|yudisium|wisuda|"
+    r"akreditasi|terakreditasi|peminatan|konsentrasi|tempat(?:\s*,?\s*t(?:g[l!1i]|anggal))?|ttl|ipk|gpa|cgpa|"
+    r"date\s+of|place\s+of|student\s+(?:id|no|number)|year\s+of|entry\s+year|graduation|"
+    r"program\s+studi|prodi|jurusan)\b",
     re.IGNORECASE,
 )
 _PRODI_STOP_LINE_RE = re.compile(
-    r"^(?:nama|nik|nim|npm|tempat|t(?:g[l!1i]|anggal)|fakultas|jenjang|strata|nomor|no\.|ipk|sks|mata\s+kuliah)\b",
+    r"^(?:nama|nik|nim|npm|nrp|nirm|nrm|stambuk|nobp|tempat|ttl|"
+    r"t(?:g[l!1i]|anggal)\b|tahun\b|thn\.?\b|angkatan\b|masuk\b|lulus\b|yudisium\b|wisuda\b|"
+    r"fakultas|faculty|jenjang|strata|program\s+(?:pendidikan|studi|sarjana|diploma|magister)|prodi|jurusan|"
+    r"nomor|no\.(?:\s|$)|no\s+(?:induk|pokok|seri|ijaz?ah|ijasah|sk|transkrip|peserta|reg|ujian)|"
+    r"seri\b|ijaz?ah\b|ijasah\b|pin\b|nina\b|ipk\b|sks\b|gpa\b|cgpa\b|predikat\b|status\b|"
+    r"akreditasi|terakreditasi|jenis\s+kelamin|agama\b|alamat\b|kewarganegaraan|kurikulum|semester|"
+    r"mata\s+kuliah|kode\s+mk|judul\b|nilai\b|masa\s+studi|lama\s+studi|kelas\b|jalur\b|"
+    r"birth|place\s+of|date\s+of|student\s+(?:id|no|number)|year\s+of|entry|graduation|name\b|"
+    r"universitas|institut|politeknik|sekolah\s+tinggi|akademi|kementerian|transkrip|transcript)\b",
+    re.IGNORECASE,
+)
+_PRODI_VALUE_META_KV_LEFT_RE = re.compile(
+    r"\b(?:tahun|thn|periode|angkatan|masuk|lulus|tanggal|tgl|nomor|no|seri|ijaz?ah|ijasah|"
+    r"nim|npm|nrp|nik|nama|tempat|lahir|kelas|jalur|status|predikat|masa|lama|sk|kode|reg|"
+    r"registrasi|pin|nina|ipk|sks|gpa|cgpa|jenis|kelamin|agama|alamat|yudisium|wisuda|"
+    r"jenjang|strata|fakultas|semester|kurikulum|cetak|terbit|entry|year|date|place|student|serial)\b",
+    re.IGNORECASE,
+)
+_PRODI_VALUE_BOILERPLATE_RE = re.compile(
+    r"^(?:sarjana|strata\s*(?:1|2|satu|dua|i|ii)|s[\-\s]*[123]|d[\-\s]*(?:3|4|iii|iv)|"
+    r"diploma\s*(?:3|4|iii|iv|tiga|empat)|reguler|non[\-\s]*reguler|pagi|malam|sore|karyawan|"
+    r"aktif|lulus|cum\s*laude|dengan\s+pujian|sangat\s+memuaskan|memuaskan|"
+    r"unggul|baik\s+sekali|baik|terakreditasi|indonesia|laki[\-\s]*laki|perempuan|"
+    r"islam|kristen|katolik|protestan|hindu|buddha|konghucu)$",
     re.IGNORECASE,
 )
 
@@ -630,92 +671,438 @@ def _clean_field(val: str) -> str:
     return val
 
 
-def extract_prodi_from_transkrip(text: str) -> str:
-    """Extract Program Studi name from PT transcript text, stripping bilingual/two-column bleed."""
-    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
-    raw = ""
+def _is_metadata_kv_text(s: str) -> bool:
+    """Return True if text looks like a right-column 'LABEL : VALUE' metadata pair (e.g. 'TAHUN MASUK : 2021')."""
+    if not s:
+        return False
+    m = re.match(r"^([^:=]{2,36}?)\s*[:=：]\s*(.+)$", s.strip())
+    if not m:
+        return False
+    left, right = m.group(1).strip(), m.group(2).strip()
+    if _PRODI_VALUE_META_KV_LEFT_RE.search(left):
+        return True
+    if _DATE_TOKEN_RE.search(right) or re.fullmatch(r"[\d.\-/()\s]+", right):
+        return True
+    return False
+
+
+def _sanitize_prodi_candidate(raw: str) -> str:
+    """Clean right-column bleed, bilingual mirrors, degree suffixes, and reject metadata garbage."""
+    s = _clean_field(raw)
+    if not s:
+        return ""
+    # Strip right-column bleed (e.g. "Ilmu Hukum  Fakultas : Hukum", "Teknologi Informasi  Tahun Masuk : 2021")
+    s = _PRODI_BLEED_RE.split(s)[0]
+    # Strip trailing ': 2021' / ': 212410102050' / ': 17 JULI 2025' bleed while rejecting 'TAHUN MASUK : 2021'
+    if re.search(r"[:=：]", s):
+        parts = re.split(r"\s*[:=：]\s*", s, maxsplit=1)
+        if len(parts) == 2:
+            left, right = parts[0].strip(), parts[1].strip()
+            if _PRODI_VALUE_META_KV_LEFT_RE.search(left):
+                return ""
+            if not right or _DATE_TOKEN_RE.search(right) or re.fullmatch(r"[\d.\-/()\s]+", right):
+                s = left
+            else:
+                return ""
+        elif _is_metadata_kv_text(s):
+            return ""
+    # Reject SK / BAN-PT / LAM decision strings
+    if re.search(r"/sk/|ban[\s\-]*pt|\blam[\s\-]*(?:pt|infokom|teknik|dik|emba|sama|hukum)", s, re.IGNORECASE):
+        return ""
+    # Strip English bilingual mirror after "/" (e.g. "Teknik Informatika / Informatics Engineering")
+    if "/" in s:
+        left = s.split("/", 1)[0].strip()
+        if len(re.findall(r"[A-Za-z]", left)) >= 3:
+            s = left
+    # Strip parenthetical degree/strata suffix like "(S-1)" or "(Strata 1)"
+    s = re.sub(r"\(\s*(?:s-?1|strata\s*1|sarjana|d-?iv|s-?2)[^)]*\)", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[\s:;,\-–—.|：]+$", "", s).strip()
+    if len(re.findall(r"[A-Za-z]", s)) < 3:
+        return ""
+    if _PRODI_STOP_LINE_RE.match(s) or _PRODI_NOCOLON_BAD_CONT_RE.match(s):
+        return ""
+    if _PRODI_VALUE_BOILERPLATE_RE.match(s):
+        return ""
+    # Reject pure dates or strings dominated by digits (years, NIM, serial numbers)
+    if _DATE_TOKEN_RE.fullmatch(s):
+        return ""
+    alpha_cnt = len(re.findall(r"[A-Za-z]", s))
+    digit_cnt = len(re.findall(r"\d", s))
+    if digit_cnt > 0 and digit_cnt >= alpha_cnt:
+        return ""
+    if re.search(r"\b(?:19|20)\d{2}\b", s):
+        return ""
+    return s
+
+
+def _extract_prodi_from_lines_for_pats(
+    lines: list[str],
+    start_re: re.Pattern[str],
+    midline_re: re.Pattern[str],
+    nocolon_re: re.Pattern[str] | None = None,
+) -> str:
+    """Run start-of-line, mid-line (colon), and optional no-colon passes for a label priority tier."""
+    # Pass A: start-of-line label (with up to 2-line lookahead for ':' / value on next line)
     for idx, line in enumerate(lines):
-        m = _PRODI_LABEL_RE.search(line)
+        m = start_re.search(line)
         if not m:
             continue
         rest = _clean_field(line[m.end() :])
-        if rest and not _PRODI_STOP_LINE_RE.match(rest):
-            raw = rest
-            break
+        if rest and not _PRODI_STOP_LINE_RE.match(rest) and not _PRODI_NOCOLON_BAD_CONT_RE.match(rest):
+            cand = _sanitize_prodi_candidate(rest)
+            if cand:
+                return cand
+            continue
+        if rest and _PRODI_STOP_LINE_RE.match(rest):
+            continue
         for look in range(1, 3):
             if idx + look >= len(lines):
                 break
             nxt = _clean_field(lines[idx + look])
             if not nxt:
                 continue
-            if _PRODI_STOP_LINE_RE.match(nxt):
+            if _PRODI_STOP_LINE_RE.match(nxt) or _is_metadata_kv_text(nxt):
                 break
-            raw = nxt
-            break
-        if raw:
+            cand = _sanitize_prodi_candidate(nxt)
+            if cand:
+                return cand
             break
 
-    if not raw:
-        # Pass 2: 2-column transcript lines where Prodi label appears mid-line with explicit ':'/'='
-        # (e.g. "NIM : 201900123   Program Studi : Ilmu Hukum"), excluding headers like "Ketua/Akreditasi Program Studi :".
-        for line in lines:
-            for m in _PRODI_MIDLINE_LABEL_RE.finditer(line):
-                prefix = line[: m.start()]
-                if _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE.search(prefix):
-                    continue
-                rest = _clean_field(line[m.end() :])
-                if rest and not _PRODI_STOP_LINE_RE.match(rest):
-                    raw = rest
-                    break
-            if raw:
-                break
+    # Pass B: 2-column transcript lines where label appears mid-line with explicit ':'/'='
+    # (e.g. "NIM : 201900123   Program Studi : Ilmu Hukum"), excluding "Ketua/Akreditasi Program Studi :".
+    for line in lines:
+        for m in midline_re.finditer(line):
+            prefix = line[: m.start()]
+            if _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE.search(prefix):
+                continue
+            rest = _clean_field(line[m.end() :])
+            if rest and not _PRODI_STOP_LINE_RE.match(rest):
+                cand = _sanitize_prodi_candidate(rest)
+                if cand:
+                    return cand
 
-    if not raw:
-        # Pass 2b: 2-column transcript lines where OCR dropped the faint ':' after "Program Studi"
-        # (e.g. "NIM 201900123   PROGRAM STUDI HUKUM EKONOMI SYAR'AH (MUAMALAH)")
+    # Pass C: 2-column transcript lines where OCR dropped the faint ':' after "Program Studi"
+    if nocolon_re is not None:
         for line in lines:
-            for m in _PRODI_MIDLINE_NOCOLON_RE.finditer(line):
+            for m in nocolon_re.finditer(line):
                 prefix = line[: m.start()]
                 if _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE.search(prefix):
                     continue
                 rest = _clean_field(line[m.end() :])
                 if rest and not _PRODI_STOP_LINE_RE.match(rest) and not _PRODI_NOCOLON_BAD_CONT_RE.match(rest):
-                    raw = rest
+                    cand = _sanitize_prodi_candidate(rest)
+                    if cand:
+                        return cand
+    return ""
+
+
+def extract_prodi_from_transkrip_with_kind(text: str) -> tuple[str, str]:
+    """Extract Program Studi from PT transcript text, returning (value, kind).
+
+    Prioritizes explicit 'Program Studi' / 'Prodi' / 'Study Program' over broader 'Jurusan' / 'Bidang Studi'.
+    `kind` is one of: 'primary', 'secondary', 'fallback', or ''.
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return "", ""
+
+    val = _extract_prodi_from_lines_for_pats(
+        lines,
+        _PRODI_PRIMARY_LABEL_RE,
+        _PRODI_PRIMARY_MIDLINE_RE,
+        _PRODI_MIDLINE_NOCOLON_RE,
+    )
+    if val:
+        return val, "primary"
+
+    val = _extract_prodi_from_lines_for_pats(
+        lines,
+        _PRODI_SECONDARY_LABEL_RE,
+        _PRODI_SECONDARY_MIDLINE_RE,
+        None,
+    )
+    if val:
+        return val, "secondary"
+
+    # Pass 3: Header fallback for unmistakable Hukum Islam/Syariah prodi names when OCR split
+    # label & value columns across lines or garbled the "Program Studi" label.
+    for line in lines[:25]:
+        if _PRODI_HEADER_END_RE.search(line):
+            break
+        if _PRODI_COURSE_ROW_RE.match(line):
+            continue
+        if re.match(r"^\s*fakultas\b", line, re.IGNORECASE):
+            continue
+        m_sy = _PRODI_SYARIAH_HEADER_FALLBACK_RE.search(line)
+        if m_sy:
+            cand = _sanitize_prodi_candidate(m_sy.group(1))
+            if cand:
+                return cand, "fallback"
+
+    return "", ""
+
+
+def extract_prodi_from_transkrip(text: str) -> str:
+    """Extract Program Studi name from PT transcript text, stripping bilingual/two-column bleed."""
+    return extract_prodi_from_transkrip_with_kind(text)[0]
+
+
+def _match_prodi_label_in_row_items(
+    items: list[dict[str, Any]],
+    label_re: re.Pattern[str],
+    row_h: float,
+    page_w: float,
+) -> tuple[int, int, re.Match[str], str] | None:
+    """Find label item (single or split 2-item like 'PROGRAM' + 'STUDI') on a deskewed OCR row."""
+    n = len(items)
+    for i in range(n):
+        it_txt = (items[i].get("text") or "").strip()
+        if not it_txt:
+            continue
+        # Check forbidden prefix from an immediately adjacent item in the same column
+        adj_prefix = ""
+        if i > 0:
+            gap_prev = items[i]["u0"] - items[i - 1]["u1"]
+            if gap_prev <= max(2.8 * row_h, 0.06 * page_w):
+                adj_prefix = (items[i - 1].get("text") or "").strip() + " "
+
+        candidates: list[tuple[int, str]] = [(i, it_txt)]
+        if i + 1 < n:
+            nxt_txt = (items[i + 1].get("text") or "").strip()
+            gap_pair = items[i + 1]["u0"] - items[i]["u1"]
+            if nxt_txt and gap_pair <= max(2.2 * row_h, 0.04 * page_w):
+                if re.match(r"^(?:program|prog\.?|study|bidang|jurusan)$", it_txt, re.IGNORECASE) and re.match(
+                    r"^(?:studi|stud[i1l!]|program)\b", nxt_txt, re.IGNORECASE
+                ):
+                    candidates.insert(0, (i + 1, f"{it_txt} {nxt_txt}"))
+
+        for end_i, probe_txt in candidates:
+            m = label_re.match(probe_txt)
+            if not m:
+                # Also handle merged box like "NIM : 123   PROGRAM STUDI : ILMU HUKUM"
+                m_in = re.search(rf"(?:^|[\s|]){label_re.pattern[1:]}", probe_txt, re.IGNORECASE)
+                if not m_in:
+                    continue
+                inner_prefix = adj_prefix + probe_txt[: m_in.start()]
+                if _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE.search(inner_prefix):
+                    continue
+                return i, end_i, m_in, probe_txt
+            if adj_prefix and _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE.search(adj_prefix):
+                continue
+            return i, end_i, m, probe_txt
+    return None
+
+
+def _is_pure_punct_token(s: str) -> bool:
+    return bool(s) and bool(re.fullmatch(r"[:;=|/\-–—.,：；·]+", s.strip()))
+
+
+def locate_prodi_in_ocr_entries(entries: list[Any] | None) -> dict[str, Any] | None:
+    """2D layout-aware Program Studi extractor using OCR bounding boxes.
+
+    Prevents right-column metadata bleed (e.g. 'TAHUN MASUK : 2021', 'NIM : ...') in 2-column
+    transcript headers and strictly prioritizes 'PROGRAM STUDI' / 'PRODI' over 'JURUSAN'.
+    Returns {'value': str, 'kind': 'primary'|'secondary', 'bbox': [x0, y0, x1, y1]} or None.
+    """
+    rows = entries_to_rows(entries)
+    if not rows:
+        return None
+    all_items = [it for r in rows for it in (r.get("items") or [])]
+    if not all_items:
+        return None
+    min_u = min(float(it["u0"]) for it in all_items)
+    max_u = max(float(it["u1"]) for it in all_items)
+    page_w = max(1.0, max_u - min_u)
+
+    header_rows: list[dict[str, Any]] = []
+    for r in rows[:40]:
+        if _PRODI_HEADER_END_RE.search(r.get("text") or ""):
+            break
+        header_rows.append(r)
+    if not header_rows:
+        return None
+
+    for kind, label_re in (
+        ("primary", _PRODI_PRIMARY_LABEL_RE),
+        ("secondary", _PRODI_SECONDARY_LABEL_RE),
+    ):
+        for r_idx, row in enumerate(header_rows):
+            items = row.get("items") or []
+            if not items:
+                continue
+            row_h = max(1.0, max(float(it["vh"]) for it in items))
+            hit = _match_prodi_label_in_row_items(items, label_re, row_h, page_w)
+            if hit is None:
+                continue
+            start_i, end_i, m, probe_txt = hit
+            lbl_item_start = items[start_i]
+            lbl_item_end = items[end_i]
+            inline_rest = _clean_field(probe_txt[m.end() :])
+
+            used_items: list[dict[str, Any]] = list(items[start_i : end_i + 1])
+            val_parts: list[str] = []
+            prev_u1 = float(lbl_item_end["u1"])
+            competing_u0: float | None = None
+            aborted_inline = False
+
+            if inline_rest:
+                if _PRODI_STOP_LINE_RE.match(inline_rest) or _PRODI_NOCOLON_BAD_CONT_RE.match(inline_rest):
+                    aborted_inline = True
+                elif _is_metadata_kv_text(inline_rest):
+                    aborted_inline = True
+                else:
+                    bleed_split = _PRODI_BLEED_RE.split(inline_rest, maxsplit=1)
+                    if len(bleed_split) > 1:
+                        if bleed_split[0].strip():
+                            val_parts.append(bleed_split[0].strip())
+                        aborted_inline = True
+                    else:
+                        val_parts.append(inline_rest)
+
+            if not aborted_inline:
+                for j in range(end_i + 1, len(items)):
+                    it = items[j]
+                    it_txt = (it.get("text") or "").strip()
+                    if not it_txt:
+                        continue
+                    gap = float(it["u0"]) - prev_u1
+                    if _is_pure_punct_token(it_txt):
+                        if val_parts:
+                            break
+                        used_items.append(it)
+                        prev_u1 = float(it["u1"])
+                        continue
+                    # Column gap check (stops right-column metadata bleed!)
+                    if val_parts and gap > max(2.4 * row_h, 0.055 * page_w):
+                        competing_u0 = float(it["u0"])
+                        break
+                    if not val_parts and gap > max(6.5 * row_h, 0.17 * page_w):
+                        competing_u0 = float(it["u0"])
+                        break
+                    # Competing field label check (e.g. NIM, TAHUN MASUK, TANGGAL LULUS, FAKULTAS)
+                    if (
+                        _PRODI_STOP_LINE_RE.match(it_txt)
+                        or _PRODI_PRIMARY_LABEL_RE.match(it_txt)
+                        or _PRODI_SECONDARY_LABEL_RE.match(it_txt)
+                        or _is_metadata_kv_text(it_txt)
+                    ):
+                        competing_u0 = float(it["u0"])
+                        break
+                    if val_parts and re.fullmatch(r"[\d.\-/]+", it_txt):
+                        competing_u0 = float(it["u0"])
+                        break
+                    if not val_parts and _PRODI_NOCOLON_BAD_CONT_RE.match(it_txt):
+                        competing_u0 = float(it["u0"])
+                        break
+                    bleed_split = _PRODI_BLEED_RE.split(it_txt, maxsplit=1)
+                    if len(bleed_split) > 1:
+                        if bleed_split[0].strip():
+                            val_parts.append(bleed_split[0].strip())
+                            used_items.append(it)
+                        competing_u0 = float(it["u0"])
+                        break
+                    val_parts.append(it_txt)
+                    used_items.append(it)
+                    prev_u1 = float(it["u1"])
+
+            cand = _sanitize_prodi_candidate(" ".join(val_parts)) if val_parts else ""
+            if cand:
+                bbox = [
+                    min(float(it["x0"]) for it in used_items),
+                    min(float(it["y0"]) for it in used_items),
+                    max(float(it["x1"]) for it in used_items),
+                    max(float(it["y1"]) for it in used_items),
+                ]
+                return {"value": cand, "kind": kind, "bbox": bbox}
+
+            # Fallback for vertically drifted / stacked value strictly inside the same column
+            label_u0 = float(lbl_item_start["u0"])
+            label_u1 = float(lbl_item_end["u1"])
+            col_x_min = label_u0 - 0.02 * page_w
+            if competing_u0 is not None:
+                col_x_max = competing_u0 - 0.008 * page_w
+            elif label_u0 < min_u + 0.45 * page_w:
+                col_x_max = min(max_u, max(label_u1 + 0.36 * page_w, min_u + 0.54 * page_w))
+            else:
+                col_x_max = max_u + 1.0
+
+            # Check next 1-2 rows in the same column (handles stacked label\n:\nvalue)
+            for look in (1, 2):
+                if r_idx + look >= len(header_rows):
                     break
-            if raw:
+                nxt_row = header_rows[r_idx + look]
+                nxt_items = [
+                    it
+                    for it in (nxt_row.get("items") or [])
+                    if float(it["u0"]) >= col_x_min and float(it["u0"]) < col_x_max
+                ]
+                if not nxt_items:
+                    continue
+                nxt_non_punct = [it for it in nxt_items if not _is_pure_punct_token(it.get("text") or "")]
+                if not nxt_non_punct:
+                    continue
+                nxt_txt = " ".join((it.get("text") or "").strip() for it in nxt_non_punct)
+                if (
+                    _PRODI_STOP_LINE_RE.match(nxt_txt)
+                    or _PRODI_PRIMARY_LABEL_RE.match(nxt_txt)
+                    or _PRODI_SECONDARY_LABEL_RE.match(nxt_txt)
+                    or _is_metadata_kv_text(nxt_txt)
+                ):
+                    break
+                # Only treat as vertical continuation if vertically close to label row
+                if abs(float(nxt_row["v_mid"]) - float(row["v_mid"])) > 3.2 * row_h:
+                    break
+                cand_nxt = _sanitize_prodi_candidate(nxt_txt)
+                if cand_nxt:
+                    grp = [lbl_item_start, lbl_item_end, *nxt_non_punct]
+                    bbox = [
+                        min(float(it["x0"]) for it in grp),
+                        min(float(it["y0"]) for it in grp),
+                        max(float(it["x1"]) for it in grp),
+                        max(float(it["y1"]) for it in grp),
+                    ]
+                    return {"value": cand_nxt, "kind": kind, "bbox": bbox}
                 break
 
-    if not raw:
-        # Pass 3: Header fallback for unmistakable Hukum Islam/Syariah prodi names when OCR split
-        # label & value columns across lines or garbled the "Program Studi" label.
-        for line in lines[:25]:
-            if _PRODI_HEADER_END_RE.search(line):
-                break
-            if _PRODI_COURSE_ROW_RE.match(line):
-                continue
-            if re.match(r"^\s*fakultas\b", line, re.IGNORECASE):
-                continue
-            m_sy = _PRODI_SYARIAH_HEADER_FALLBACK_RE.search(line)
-            if m_sy:
-                raw = _clean_field(m_sy.group(1))
-                break
+            # Check orphan drifted value item immediately above (only if no label sits left of it)
+            if r_idx > 0:
+                prev_row = header_rows[r_idx - 1]
+                if abs(float(row["v_mid"]) - float(prev_row["v_mid"])) <= 1.4 * row_h:
+                    prev_left = [
+                        it
+                        for it in (prev_row.get("items") or [])
+                        if float(it["u1"]) < label_u1 - 0.01 * page_w and not _is_pure_punct_token(it.get("text") or "")
+                    ]
+                    prev_cand_items = [
+                        it
+                        for it in (prev_row.get("items") or [])
+                        if float(it["u0"]) >= label_u1 - 0.01 * page_w
+                        and float(it["u0"]) < col_x_max
+                        and not _is_pure_punct_token(it.get("text") or "")
+                    ]
+                    if not prev_left and prev_cand_items:
+                        prev_txt = " ".join((it.get("text") or "").strip() for it in prev_cand_items)
+                        if (
+                            not _PRODI_STOP_LINE_RE.match(prev_txt)
+                            and not _is_metadata_kv_text(prev_txt)
+                        ):
+                            cand_prev = _sanitize_prodi_candidate(prev_txt)
+                            if cand_prev:
+                                grp = [lbl_item_start, lbl_item_end, *prev_cand_items]
+                                bbox = [
+                                    min(float(it["x0"]) for it in grp),
+                                    min(float(it["y0"]) for it in grp),
+                                    max(float(it["x1"]) for it in grp),
+                                    max(float(it["y1"]) for it in grp),
+                                ]
+                                return {"value": cand_prev, "kind": kind, "bbox": bbox}
+    return None
 
-    if not raw:
-        return ""
 
-    # Strip right-column bleed (e.g. "Ilmu Hukum  Fakultas : Hukum")
-    raw = _PRODI_BLEED_RE.split(raw)[0]
-    # Strip English bilingual mirror after "/" (e.g. "Teknik Informatika / Informatics Engineering")
-    if "/" in raw:
-        left = raw.split("/", 1)[0].strip()
-        if len(re.findall(r"[A-Za-z]", left)) >= 3:
-            raw = left
-    # Strip parenthetical degree/strata suffix like "(S-1)" or "(Strata 1)"
-    raw = re.sub(r"\(\s*(?:s-?1|strata\s*1|sarjana|d-?iv|s-?2)[^)]*\)", "", raw, flags=re.IGNORECASE)
-    raw = re.sub(r"[\s:;,\-–—.]+$", "", raw).strip()
-    if len(re.findall(r"[A-Za-z]", raw)) < 3:
-        return ""
-    return raw
+def extract_prodi_from_ocr_entries(entries: list[Any] | None) -> str:
+    """Return the extracted Program Studi string from OCR entries, or '' if not found."""
+    res = locate_prodi_in_ocr_entries(entries)
+    return res["value"] if res else ""
 
 
 def _norm_prodi_core(s: str) -> str:
@@ -2293,7 +2680,23 @@ def evaluate_s1_transkrip_document(
             })
 
         # 3. Prodi extraction & cross-check vs SSCASN Prodi
-        prodi_found = extract_prodi_from_transkrip(tr_text)
+        # Prefer 2D layout-aware extraction from OCR bounding boxes (avoids 2-column bleed like 'TAHUN MASUK : 2021')
+        # and strictly prefer primary 'Program Studi'/'Prodi' over secondary 'Jurusan'/'Bidang Studi'.
+        prodi_found = ""
+        prodi_label_kind = ""
+        for p_idx in tr_idxs:
+            if p_idx < len(pages_info) and pages_info[p_idx].get("ocr_entries"):
+                loc = locate_prodi_in_ocr_entries(pages_info[p_idx]["ocr_entries"])
+                if loc:
+                    if loc["kind"] == "primary":
+                        prodi_found, prodi_label_kind = loc["value"], "primary"
+                        break
+                    if not prodi_found:
+                        prodi_found, prodi_label_kind = loc["value"], loc["kind"]
+        if not prodi_found or prodi_label_kind != "primary":
+            txt_val, txt_kind = extract_prodi_from_transkrip_with_kind(tr_text)
+            if txt_val and (not prodi_found or txt_kind == "primary"):
+                prodi_found, prodi_label_kind = txt_val, txt_kind
         if prodi_found and ref_prodi:
             if prodi_matches(prodi_found, ref_prodi):
                 prodi_matches_ref = True

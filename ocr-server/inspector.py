@@ -4497,7 +4497,7 @@ def analyze_bytes(
                 base_findings, s1_checks, s1_ipk = evaluate_s1_transkrip_document(
                     full_text=full_text,
                     page_texts=page_texts,
-                    pages_info=pages_info,
+                    pages_info=active_pages_info,
                     page_count=page_count,
                     quality_summary=quality_summary,
                     formasi=formasi,

@@ -3807,6 +3807,7 @@ def _render_pdf_pages(
                 w_pt = max(1.0, float(page.rect.width))
                 dpi = max(base_dpi, min(220, int(round(1150.0 * 72.0 / w_pt)))) if w_pt < 450 else base_dpi
 
+            _preserve_signature_widget_appearances(doc, page)
             pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
             img_arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
             bgr = cv2.cvtColor(img_arr, cv2.COLOR_RGB2BGR)
@@ -4762,6 +4763,103 @@ def count_document_pages(
     })
 
 
+def _xref_has_ap_content(doc: pymupdf.Document, xref: int) -> bool:
+    if xref <= 0 or not doc.xref_is_stream(xref):
+        return False
+    try:
+        raw = doc.xref_stream(xref)
+        if raw and raw.strip():
+            return True
+        res = doc.xref_get_key(xref, "Resources/XObject")
+        return res[0] in ("dict", "xref")
+    except Exception:
+        return False
+
+
+def _resolve_ap_n_stream_xref(doc: pymupdf.Document, wx: int) -> tuple[int, bool]:
+    """Return (stream_xref, needs_direct_n_rewrite) for a widget's /AP /N entry."""
+    ap_n = doc.xref_get_key(wx, "AP/N")
+    kind, val = ap_n[0], str(ap_n[1] or "").strip()
+    if kind not in ("xref", "dict"):
+        return 0, False
+
+    as_kind, as_val = doc.xref_get_key(wx, "AS")
+    as_key = as_val.lstrip("/") if as_kind == "name" and as_val else ""
+
+    if kind == "xref":
+        m = re.match(r"(\d+)\s+\d+\s+R", val)
+        if not m:
+            return 0, False
+        n_xref = int(m.group(1))
+        if n_xref <= 0:
+            return 0, False
+        if doc.xref_is_stream(n_xref):
+            return (n_xref, False) if _xref_has_ap_content(doc, n_xref) else (0, False)
+        try:
+            keys = list(doc.xref_get_keys(n_xref) or ())
+        except Exception:
+            keys = []
+        if not keys:
+            return 0, False
+        if as_key and as_key in keys:
+            k_kind, k_val = doc.xref_get_key(n_xref, as_key)
+            km = re.match(r"(\d+)\s+\d+\s+R", str(k_val or "").strip()) if k_kind == "xref" else None
+            if km and _xref_has_ap_content(doc, int(km.group(1))):
+                return int(km.group(1)), False
+        for k in keys:
+            k_kind, k_val = doc.xref_get_key(n_xref, k)
+            km = re.match(r"(\d+)\s+\d+\s+R", str(k_val or "").strip()) if k_kind == "xref" else None
+            if km and _xref_has_ap_content(doc, int(km.group(1))):
+                return int(km.group(1)), True
+        return 0, False
+
+    pairs = re.findall(r"/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R", val)
+    if not pairs:
+        return 0, False
+    if as_key:
+        for k, x_str in pairs:
+            if k == as_key and _xref_has_ap_content(doc, int(x_str)):
+                return int(x_str), False
+    for _, x_str in pairs:
+        cand = int(x_str)
+        if _xref_has_ap_content(doc, cand):
+            return cand, True
+    return 0, False
+
+
+def _preserve_signature_widget_appearances(doc: pymupdf.Document, page: pymupdf.Page) -> None:
+    """Render existing /AP /N on signature widgets instead of MuPDF's orange SIGN flag.
+
+    MuPDF 1.28 ignores /AP /N and draws an orange 'SIGN' ribbon whenever a /FT /Sig widget
+    lacks a valid /V (or renders blank when /AP /N is a state subdict missing a matching /AS),
+    whereas Chrome/PDFium renders /AP /N directly. Mutates the in-memory Document copy only.
+    """
+    try:
+        widgets = list(page.widgets() or ())
+    except Exception:
+        return
+    sig_widgets: list[tuple[int, bool]] = []
+    for w in widgets:
+        try:
+            if w.field_type == pymupdf.PDF_WIDGET_TYPE_SIGNATURE:
+                wx = int(w.xref)
+                if wx > 0:
+                    sig_widgets.append((wx, bool(w.is_signed)))
+        except Exception:
+            continue
+    for wx, is_signed in sig_widgets:
+        try:
+            stream_xref, needs_n_rewrite = _resolve_ap_n_stream_xref(doc, wx)
+            if stream_xref <= 0:
+                continue
+            if needs_n_rewrite:
+                doc.xref_set_key(wx, "AP", f"<</N {stream_xref} 0 R>>")
+            if not is_signed:
+                doc.xref_set_key(wx, "Subtype", "/Stamp")
+        except Exception:
+            continue
+
+
 def render_pdf_pages_for_magnifier(
     data: bytes,
     filename: str = "",
@@ -4839,6 +4937,7 @@ def render_pdf_pages_for_magnifier(
                 pages: list[dict[str, Any]] = []
                 for idx in range(limit):
                     page = doc[idx]
+                    _preserve_signature_widget_appearances(doc, page)
                     pix = page.get_pixmap(dpi=eff_dpi, alpha=False)
                     jpg_bytes = pix.tobytes("jpeg", jpg_quality=82)
                     pages.append(

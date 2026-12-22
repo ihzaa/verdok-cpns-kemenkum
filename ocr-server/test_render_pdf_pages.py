@@ -133,6 +133,141 @@ class TestRenderPdfPagesForMagnifier(unittest.TestCase):
         self.assertEqual(r3["dpi"], 150)
         self.assertNotEqual(r1["pages"][0]["width"], r3["pages"][0]["width"])
 
+    def _make_sig_widget_pdf(
+        self,
+        *,
+        with_v: bool = False,
+        nested_form: bool = False,
+        split_parent: bool = False,
+        subdict_no_as: bool = False,
+        indirect_ap: bool = False,
+        empty_ap: bool = False,
+        no_ap: bool = False,
+    ) -> bytes:
+        doc = pymupdf.open()
+        try:
+            page = doc.new_page(width=400, height=250)
+            page.insert_text((195, 135), "#")
+            w = pymupdf.Widget()
+            w.field_type = pymupdf.PDF_WIDGET_TYPE_SIGNATURE
+            w.field_name = "sig1"
+            w.rect = pymupdf.Rect(150, 80, 250, 180)
+            page.add_widget(w)
+            wx = list(page.widgets())[0].xref
+
+            if not no_ap:
+                inner = doc.get_new_xref()
+                doc.update_object(inner, "<</Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources <<>>>>")
+                if empty_ap:
+                    doc.update_stream(inner, b"")
+                else:
+                    # Solid blue square covers '#' anchor text clearly
+                    doc.update_stream(inner, b"0 0 1 rg 0 0 100 100 re f")
+
+                ap_n_target = inner
+                if nested_form:
+                    outer = doc.get_new_xref()
+                    doc.update_object(
+                        outer,
+                        f"<</Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources <</XObject <</n2 {inner} 0 R>>>>>>",
+                    )
+                    doc.update_stream(outer, b"q /n2 Do Q")
+                    ap_n_target = outer
+
+                if subdict_no_as:
+                    sub = doc.get_new_xref()
+                    doc.update_object(sub, f"<</Default {ap_n_target} 0 R>>")
+                    n_entry = f"{sub} 0 R"
+                else:
+                    n_entry = f"{ap_n_target} 0 R"
+
+                if indirect_ap:
+                    ap_obj = doc.get_new_xref()
+                    doc.update_object(ap_obj, f"<</N {n_entry}>>")
+                    doc.xref_set_key(wx, "AP", f"{ap_obj} 0 R")
+                else:
+                    doc.xref_set_key(wx, "AP", f"<</N {n_entry}>>")
+
+            if split_parent:
+                px = doc.get_new_xref()
+                if with_v:
+                    vx = doc.get_new_xref()
+                    doc.update_object(
+                        vx,
+                        "<</Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1 2 3] /Contents <0000>>>",
+                    )
+                    doc.update_object(px, f"<</FT /Sig /T (sig1) /V {vx} 0 R /Kids [{wx} 0 R]>>")
+                else:
+                    doc.update_object(px, f"<</FT /Sig /T (sig1) /Kids [{wx} 0 R]>>")
+                doc.xref_set_key(wx, "Parent", f"{px} 0 R")
+                doc.xref_set_key(wx, "FT", "null")
+            elif with_v:
+                doc.xref_set_key(
+                    wx,
+                    "V",
+                    "<</Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1 2 3] /Contents <0000>>>",
+                )
+
+            return doc.tobytes()
+        finally:
+            doc.close()
+
+    def _decode_rendered_rgb(self, res: dict) -> np.ndarray:
+        raw = base64.b64decode(res["pages"][0]["base64"])
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+    def _count_orange_and_blue(self, rgb: np.ndarray) -> tuple[int, int]:
+        orange = int(((rgb[:, :, 0] > 190) & (rgb[:, :, 1] < 130) & (rgb[:, :, 2] < 80)).sum())
+        blue = int(((rgb[:, :, 2] > 190) & (rgb[:, :, 0] < 90) & (rgb[:, :, 1] < 90)).sum())
+        return orange, blue
+
+    def test_signature_widget_ap_preserved_instead_of_orange_sign_flag(self):
+        cases = [
+            ("unsigned direct /AP /N", dict(with_v=False)),
+            ("unsigned nested FRM/n2 /AP /N", dict(with_v=False, nested_form=True)),
+            ("unsigned split parent /FT /Sig", dict(with_v=False, split_parent=True)),
+            ("unsigned subdict /N without /AS (indirect /AP)", dict(with_v=False, subdict_no_as=True, indirect_ap=True)),
+            ("signed subdict /N without /AS", dict(with_v=True, subdict_no_as=True)),
+            ("signed direct /AP /N", dict(with_v=True)),
+        ]
+        for label, kw in cases:
+            with self.subTest(label):
+                pdf_bytes = self._make_sig_widget_pdf(**kw)
+                res = inspector.render_pdf_pages_for_magnifier(
+                    pdf_bytes, filename=f"{label}.pdf", content_type="application/pdf", dpi=150
+                )
+                self.assertTrue(res["ok"])
+                orange, blue = self._count_orange_and_blue(self._decode_rendered_rgb(res))
+                self.assertEqual(orange, 0, f"{label}: must NOT draw MuPDF orange SIGN flag")
+                self.assertGreater(blue, 20000, f"{label}: must render /AP /N appearance covering '#'")
+
+    def test_unsigned_signature_widget_without_ap_or_empty_ap_stays_untouched(self):
+        for label, kw in [
+            ("no /AP", dict(with_v=False, no_ap=True)),
+            ("empty /AP /N stream", dict(with_v=False, empty_ap=True)),
+        ]:
+            with self.subTest(label):
+                pdf_bytes = self._make_sig_widget_pdf(**kw)
+                res = inspector.render_pdf_pages_for_magnifier(
+                    pdf_bytes, filename=f"{label}.pdf", content_type="application/pdf", dpi=150
+                )
+                self.assertTrue(res["ok"])
+                orange, blue = self._count_orange_and_blue(self._decode_rendered_rgb(res))
+                self.assertGreater(orange, 1000, f"{label}: truly unsigned widget without AP content stays untouched")
+                self.assertEqual(blue, 0)
+
+    def test_pdf_ocr_render_also_preserves_signature_widget_ap(self):
+        pdf_bytes = self._make_sig_widget_pdf(with_v=False, nested_form=True)
+        _, pages_info = inspector._render_pdf_pages(
+            pdf_bytes, max_pages=2, base_dpi=150, doc_type="transkrip", check_quality=False
+        )
+        rgb = cv2.cvtColor(pages_info[0]["bgr"], cv2.COLOR_BGR2RGB)
+        orange, blue = self._count_orange_and_blue(rgb)
+        self.assertEqual(orange, 0)
+        self.assertGreater(blue, 20000)
+
 
 if __name__ == "__main__":
     unittest.main()

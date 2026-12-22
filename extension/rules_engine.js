@@ -119,6 +119,7 @@
       .replace(/\bdiploma\s*(?:iv|4|empat)\b/g, "d-iv")
       .replace(/&/g, " dan ")
       .replace(/\bsumber\s+daya\b/g, "sumberdaya")
+      .replace(/\bagro\s+teknologi\b/g, "agroteknologi")
       .replace(/[().,/"-]/g, " ")
       .replace(/\s+/g, " ")
       .trim();

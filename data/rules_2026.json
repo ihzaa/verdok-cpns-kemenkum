@@ -109,6 +109,7 @@
         "S-2 Politik dan Pemerintahan",
         "S-2 Psikologi",
         "S-2 Ilmu Informatika",
+        "S-2 Informatika",
         "S-2 Sistem Informasi Manajemen",
         "S-2 Manajemen Sistem Informasi",
         "S-2 Ilmu Komputer",
@@ -134,6 +135,9 @@
         ],
         "S-2 Ilmu Politik": [
           "S-2 Politik dan Pemerintahan"
+        ],
+        "S-2 Ilmu Informatika": [
+          "S-2 Informatika"
         ],
         "S-2 Sistem Informasi Manajemen": [
           "S-2 Manajemen Sistem Informasi"
@@ -168,6 +172,8 @@
         "S-1 Hukum Pidana Islam (Jinayah)",
         "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
         "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Hukum Adat",
+        "S-1 Hukum Agama Hindu",
         "S-1 Hukum Administrasi Negara"
       ],
       "prodi_ms_equivalents": {
@@ -176,6 +182,8 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
+          "S-1 Hukum Adat",
+          "S-1 Hukum Agama Hindu",
           "S-1 Hukum Administrasi Negara"
         ],
         "S-1 Hukum": [
@@ -183,12 +191,12 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
+          "S-1 Hukum Adat",
+          "S-1 Hukum Agama Hindu",
           "S-1 Hukum Administrasi Negara"
         ]
       },
-      "prodi_dibahas": [
-        "S-1 Hukum Agama Hindu"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "S-1 Ilmu Falak",
         "S-1 Perbandingan Mahzab",
@@ -205,6 +213,8 @@
         "S-1 Hukum Pidana Islam (Jinayah)",
         "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
         "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Hukum Agama Hindu",
+        "S-1 Hukum Adat",
         "S-1 Hukum Administrasi Negara"
       ],
       "prodi_ms_equivalents": {
@@ -213,6 +223,8 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
+          "S-1 Hukum Agama Hindu",
+          "S-1 Hukum Adat",
           "S-1 Hukum Administrasi Negara"
         ],
         "S-1 Hukum": [
@@ -220,12 +232,12 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara Siyasah Syariyyah / Hukum Tata Negara Islam",
+          "S-1 Hukum Agama Hindu",
+          "S-1 Hukum Adat",
           "S-1 Hukum Administrasi Negara"
         ]
       },
-      "prodi_dibahas": [
-        "S-1 Hukum Agama Hindu"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "S-1 Ilmu Falak",
         "S-1 Perbandingan Mahzab",
@@ -242,6 +254,8 @@
         "S-1 Hukum Pidana Islam (Jinayah)",
         "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
         "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Hukum Agama Hindu",
+        "S-1 Hukum Adat",
         "S-1 Hukum Administrasi Negara"
       ],
       "prodi_ms_equivalents": {
@@ -250,6 +264,8 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
+          "S-1 Hukum Agama Hindu",
+          "S-1 Hukum Adat",
           "S-1 Hukum Administrasi Negara"
         ],
         "S-1 Hukum": [
@@ -257,12 +273,12 @@
           "S-1 Hukum Pidana Islam (Jinayah)",
           "S-1 Hukum Ekonomi Syariah (Mu'amalah)",
           "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
+          "S-1 Hukum Agama Hindu",
+          "S-1 Hukum Adat",
           "S-1 Hukum Administrasi Negara"
         ]
       },
-      "prodi_dibahas": [
-        "S-1 Hukum Agama Hindu"
-      ],
+      "prodi_dibahas": [],
       "prodi_tms": [
         "S-1 Hukum Acara Peradilan dan Kekeluargaan",
         "S-1 Ilmu Falak",
@@ -277,6 +293,7 @@
         "S-1 Hukum",
         "S-1 Ilmu Hukum",
         "S-1 Teknik Mesin",
+        "S-1 Teknik Mesin dan Biosistem",
         "S-1 Teknik Perancangan dan Konstruksi Mesin",
         "S-1 Ekonomi Pembangunan",
         "S-1 Ilmu Ekonomi dan Studi Pembangunan",
@@ -320,6 +337,7 @@
           "S-1 Ilmu Hukum"
         ],
         "S-1 Teknik Mesin": [
+          "S-1 Teknik Mesin dan Biosistem",
           "S-1 Teknik Perancangan dan Konstruksi Mesin"
         ],
         "S-1 Ekonomi Pembangunan": [
@@ -367,16 +385,20 @@
           "S-1 Sastra dan Bahasa Inggris"
         ]
       },
-      "prodi_dibahas": [],
+      "prodi_dibahas": [
+        "S-1 Seni karawitan"
+      ],
       "prodi_tms": [
         "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
         "S-1 Hukum Pidana Islam (Jinayah)",
         "S-1 Hukum Ekonomi Syariah",
         "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
+        "S-1 Hukum Agama Hindu",
         "S-1 Ilmu Falak",
         "S-1 Hukum Administrasi Negara",
         "S-1 Pendidikan Vokasional Teknik Mesin",
         "D-IV Teknik Pembangkit Energi (Jurusan Teknik Mesin)",
+        "S-1 Manajemen Dakwah",
         "S-1 Manajemen Bisnis Syariah",
         "S-1 Manajemen Perusahaan",
         "S-1 Manajemen Bisnis",
@@ -396,6 +418,8 @@
         "S-1 Televisi dan Film",
         "S-1 Komunikasi & Penyiaran Islam (KPI)",
         "S-1 Komunikasi dan Pengembangan Masyarakat",
+        "S-1 Sendratasik",
+        "S-1 Etnomusikologi",
         "S-1 Farmasi Klinis dan Komunitas",
         "S-1 Farmasi Klinis",
         "S-1 Pendidikan Bahasa Inggris (S.Pd.)",
@@ -416,6 +440,7 @@
         "S-1 Hukum Keluarga Islam / Ahwal Syakhshiyah",
         "S-1 Hukum Pidana Islam (Jinayah)",
         "S-1 Hukum Ekonomi Syariah",
+        "S-1 Hukum Agama Hindu",
         "S-1 Hukum Tata Negara / Siyasah Syariyyah / Hukum Tata Negara Islam",
         "S-1 Ilmu Falak",
         "S-1 Hukum Administrasi Negara"
@@ -1003,6 +1028,13 @@
       "catatan": ""
     },
     {
+      "id": "2j2",
+      "group": "2",
+      "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN (TTD ELEKTRONIK)",
+      "alasan": "SURAT LAMARAN DAN SURAT PERNYATAAN: TANDA TANGAN ELEKTRONIK TIDAK VALID SETELAH DILAKUKAN PEMINDAIAN",
+      "catatan": ""
+    },
+    {
       "id": "2k",
       "group": "2",
       "dokumen": "SURAT LAMARAN DAN SURAT PERNYATAAN (METERAI)",
@@ -1059,6 +1091,13 @@
       "catatan": ""
     },
     {
+      "id": "3e2",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: TANDA TANGAN ELEKTRONIK TIDAK VALID SETELAH DILAKUKAN PEMINDAIAN",
+      "catatan": ""
+    },
+    {
       "id": "3f",
       "group": "3",
       "dokumen": "TRANSKRIP / DAFTAR NILAI",
@@ -1077,6 +1116,13 @@
       "group": "3",
       "dokumen": "TRANSKRIP / DAFTAR NILAI",
       "alasan": "TRANSKRIP / DAFTAR NILAI: TIDAK ADA PENGESAHAN / TIDAK ADA CAP BASAH",
+      "catatan": ""
+    },
+    {
+      "id": "3i2",
+      "group": "3",
+      "dokumen": "TRANSKRIP / DAFTAR NILAI",
+      "alasan": "TRANSKRIP / DAFTAR NILAI: DILAKUKAN PENGECEKAN SCAN TTD BARCODE HASILNYA TIDAK VALID",
       "catatan": ""
     },
     {

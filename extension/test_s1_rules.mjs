@@ -128,8 +128,12 @@ test("findJabatanRule and checkProdi match SSCASN short SPBE name and case-insen
   const trplMs = engine.checkProdi("Pranata Komputer Ahli Pertama", "D-IV Teknologi Rekayasa Perangkat Lunak", "D-IV", RULES);
   assert.equal(trplMs.severity, "MS");
 
-  // Analis Hukum + S-1 Hukum Agama Hindu (Col E DIBAHAS as of 18 Dec 2026) stays WARN PERLU KOMPULIR
-  const kompulirRes = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1", RULES);
+  // Analis Hukum + S-1 Hukum Agama Hindu (moved to MS as of 22 Dec 2026)
+  const hinduMs = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1", RULES);
+  assert.equal(hinduMs.severity, "MS");
+
+  // Analis Kekayaan Intelektual + S-1 Seni karawitan (Col E DIBAHAS as of 22 Dec 2026) stays WARN PERLU KOMPULIR
+  const kompulirRes = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Seni karawitan", "S-1", RULES);
   assert.equal(kompulirRes.severity, "WARN");
   assert.equal(kompulirRes.kompulir_status, "dibahas");
   assert.match(kompulirRes.title, /KOMPULIR/i);
@@ -630,16 +634,24 @@ test("KOMPULIR KUALDIK update (9 Dec 2026): decided MS (Col D), decided TMS (Col
     assert.equal(r.kompulir_status, "tms", `Expected explicit Col F kompulir_status='tms' for ${jab} / ${prodi}`);
   }
 
-  // 3. Remaining Col E (DIBAHAS) entries as of 18 Dec 2026 (D-IV Tekstil moved to TMS, D-IV TRPL moved to MS)
+  // 3. Remaining Col E (DIBAHAS) entries as of 22 Dec 2026 (Hukum Agama Hindu moved to MS on 3 Hukum jabatan)
   const mustBeDibahas = [
-    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
-    ["Analis Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
-    ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Seni karawitan", "S-1"],
   ];
   for (const [jab, prodi, jenj] of mustBeDibahas) {
     const r = engine.checkProdi(jab, prodi, jenj, RULES);
     assert.equal(r.severity, "WARN", `Expected WARN for ${jab} / ${prodi}`);
     assert.equal(r.kompulir_status, "dibahas");
+  }
+  for (const [jab, prodi, jenj] of [
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1"],
+    ["Perancang Peraturan Perundang-undangan Ahli Pertama", "S-1 Hukum Adat", "S-1"],
+    ["Analis Hukum Ahli Pertama", "S-1 Hukum Adat", "S-1"],
+    ["Penyuluh Hukum Ahli Pertama", "S-1 Hukum Adat", "S-1"],
+  ]) {
+    assert.equal(engine.checkProdi(jab, prodi, jenj, RULES).severity, "MS", `Expected MS for ${jab} / ${prodi}`);
   }
   for (const [jab, prodi, jenj] of [
     ["Pemeriksa Paten Ahli Pertama", "D-IV Teknik Tekstil", "D-IV"],
@@ -1046,7 +1058,7 @@ test("evaluateS1BiodataStrictMsPrecheck validates 0ms SSCASN strict MS readiness
   );
 
   // Rejects Kompulir WARN prodi & Prodi TMS
-  const kompulirProdi = engine.checkProdi("Analis Hukum Ahli Pertama", "S-1 Hukum Agama Hindu", "S-1", RULES);
+  const kompulirProdi = engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Seni karawitan", "S-1", RULES);
   assert.equal(kompulirProdi.severity, "WARN");
   assert.equal(kompulirProdi.kompulir_status, "dibahas");
   assert.equal(
@@ -1056,8 +1068,8 @@ test("evaluateS1BiodataStrictMsPrecheck validates 0ms SSCASN strict MS readiness
       ipkCheck: msIpk,
       tglKtp: "1999-10-19",
       tglIjazah: "1999-10-19",
-      jabatan: "Analis Hukum Ahli Pertama",
-      prodi: "S-1 Hukum Agama Hindu",
+      jabatan: "Analis Kekayaan Intelektual Ahli Pertama",
+      prodi: "S-1 Seni karawitan",
       ipk: "3.52",
     }).ok,
     false
@@ -1787,10 +1799,40 @@ test("18 Dec 2026 KOMPULIR KUALDIK sync: newly decided MS, TMS, typo variants, S
     assert.equal(r.kompulir_status, "tms", `Expected kompulir_status='tms' for ${jab} / ${prodi}`);
   }
 
-  // 3. Only S-1 Hukum Agama Hindu remains in prodi_dibahas (on 3 Hukum jabatan)
+  // 3. Only S-1 Seni karawitan remains in prodi_dibahas (Analis KI) as of 22 Dec 2026
   const jabsWithDibahas = RULES.jabatan.filter((j) => Array.isArray(j.prodi_dibahas) && j.prodi_dibahas.length > 0);
-  assert.equal(jabsWithDibahas.length, 3);
-  for (const j of jabsWithDibahas) {
-    assert.deepEqual(j.prodi_dibahas, ["S-1 Hukum Agama Hindu"]);
+  assert.equal(jabsWithDibahas.length, 1);
+  assert.equal(jabsWithDibahas[0].jabatan, "Analis Kekayaan Intelektual Ahli Pertama");
+  assert.deepEqual(jabsWithDibahas[0].prodi_dibahas, ["S-1 Seni karawitan"]);
+
+  // 4. 22 Dec 2026 XLSX additions: clean IDs for blank-sub-letter TTD/barcode rows (no "2"/"3"/"32")
+  const tpl2j2 = RULES.tms_templates.find((t) => t.id === "2j2");
+  const tpl3e2 = RULES.tms_templates.find((t) => t.id === "3e2");
+  const tpl3i2 = RULES.tms_templates.find((t) => t.id === "3i2");
+  assert.equal(tpl2j2?.group, "2");
+  assert.equal(tpl2j2?.dokumen, "SURAT LAMARAN DAN SURAT PERNYATAAN (TTD ELEKTRONIK)");
+  assert.match(tpl2j2?.alasan || "", /TANDA TANGAN ELEKTRONIK TIDAK VALID/i);
+  assert.equal(tpl3e2?.group, "3");
+  assert.match(tpl3e2?.alasan || "", /TANDA TANGAN ELEKTRONIK TIDAK VALID/i);
+  assert.equal(tpl3i2?.group, "3");
+  assert.match(tpl3i2?.alasan || "", /SCAN TTD BARCODE.*TIDAK VALID/i);
+  for (const badId of ["2", "3", "32"]) {
+    assert.equal(RULES.tms_templates.some((t) => t.id === badId), false, `Must not emit ambiguous TMS ID ${badId}`);
+  }
+
+  // 5. 22 Dec 2026 KOMPULIR KUALDIK updates & Agro Teknologi dedup
+  assert.equal(engine.checkProdi("Widyaiswara Ahli Pertama", "S-2 Informatika", "S-2", RULES).severity, "MS");
+  assert.equal(engine.checkProdi("Analis Kekayaan Intelektual Ahli Pertama", "S-1 Teknik Mesin dan Biosistem", "S-1", RULES).severity, "MS");
+  assert.equal(engine.checkProdi("Pemeriksa Paten Ahli Pertama", "S-1 Agro Teknologi", "S-1", RULES).severity, "MS");
+  for (const [jab, prodi] of [
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Etnomusikologi"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Hukum Agama Hindu"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Manajemen Dakwah"],
+    ["Analis Kekayaan Intelektual Ahli Pertama", "S-1 Sendratasik"],
+    ["Pemeriksa Merek Ahli Pertama", "S-1 Hukum Agama Hindu"],
+  ]) {
+    const r = engine.checkProdi(jab, prodi, "S-1", RULES);
+    assert.equal(r.severity, "TMS", `Expected TMS for ${jab} / ${prodi}`);
+    assert.equal(r.kompulir_status, "tms");
   }
 });

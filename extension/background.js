@@ -759,7 +759,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       form.append("dpi", String(Number(msg.dpi) || 180));
       form.append("max_pages", String(Number(msg.maxPages) || 8));
 
-      const timeoutMs = Math.max(2000, Math.min(30000, Number(msg.timeoutMs) || 12000));
+      const timeoutMs = Math.max(2000, Math.min(30000, Number(msg.timeoutMs) || 20000));
       const controller = typeof AbortController === "function" ? new AbortController() : null;
       const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
       const fetchOpts = { method: "POST", body: form };
@@ -778,7 +778,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const isAbort = err?.name === "AbortError" || /abort/i.test(String(err || ""));
           sendResponse({
             ok: false,
-            error: isAbort ? "Timeout: server lokal sibuk (>12 dtk)" : String(err),
+            error: isAbort ? `Timeout: server lokal sibuk (>${Math.round(timeoutMs / 1000)} dtk)` : String(err),
           });
         })
         .finally(() => {

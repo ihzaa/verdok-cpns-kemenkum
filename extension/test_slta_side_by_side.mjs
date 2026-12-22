@@ -1128,3 +1128,76 @@ test("SLTA side-by-side hides & closes raw mat-select overlay panels (incl. fixe
   assert.equal(darkClicks, 0, "dark dialog backdrop must never be clicked when entering Mode 2 PDF");
   assert.ok(body.querySelector(".mat-dialog-container"), "open mat-dialog-container must remain intact");
 });
+
+test("Mode 2 PDF restarts in-flight auto-magnifier when highlights arrive during initial load", async () => {
+  const annotPdfB64 = Buffer.from("%PDF-1.4 ANNOT_SBS").toString("base64");
+  let resolveFirstTr = null;
+  let trOrigCalls = 0;
+  const { document, body, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: true },
+    runtimeSendMessage: async (msg) => {
+      if (msg?.type === "RENDER_PDF_PAGES") {
+        if (msg.base64 === annotPdfB64) {
+          return {
+            ok: true,
+            page_count: 1,
+            rendered_count: 1,
+            truncated: false,
+            pages: [{ page: 1, width: 800, height: 1100, mime: "image/jpeg", base64: "QU5OT1Q=" }],
+          };
+        }
+        trOrigCalls += 1;
+        if (trOrigCalls === 1) {
+          return new Promise((resolve) => {
+            resolveFirstTr = () =>
+              resolve({
+                ok: true,
+                page_count: 1,
+                rendered_count: 1,
+                truncated: false,
+                pages: [{ page: 1, width: 800, height: 1100, mime: "image/jpeg", base64: "T1JJRw==" }],
+              });
+          });
+        }
+        return {
+          ok: true,
+          page_count: 1,
+          rendered_count: 1,
+          truncated: false,
+          pages: [{ page: 1, width: 800, height: 1100, mime: "image/jpeg", base64: "U0w=" }],
+        };
+      }
+      return { ok: true };
+    },
+  });
+  buildSltaDetailDom(body, { openViewers: true });
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  await wait(80);
+  assert.ok(resolveFirstTr, "first pane magnifier render must be in-flight before highlight arrives");
+
+  // Highlight finishes for Transkrip while initial magnifier load is STILL in-flight (state.url === "")
+  const hlRes = await sendMessage({
+    type: "APPLY_PDF_HIGHLIGHTS",
+    buttonText: "Transkrip / Daftar Nilai",
+    sourceUrl: "blob:https://verifikasi-sscasn.bkn.go.id/tr-1",
+    docType: "transkrip",
+    annotatedBase64: annotPdfB64,
+    targetPage: 1,
+    alertPages: [],
+    highlightCount: 1,
+    alertCount: 0,
+  });
+  assert.equal(hlRes.ok, true);
+  await wait(120);
+  // Resolve stale first request AFTER highlight restarted magnifier
+  resolveFirstTr();
+  await wait(80);
+
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay, "Mode 2 PDF overlay must remain open");
+  const leftPane = overlay.querySelector('[data-verdok-sbs-pane="transkrip"]');
+  const img = leftPane.querySelector(".verdok-mag-page-img");
+  assert.ok(img, "left pane must render magnifier page image");
+  assert.equal(img.src, "data:image/jpeg;base64,QU5OT1Q=", "in-flight load must restart onto annotated PDF instead of showing stale original");
+  assert.equal(leftPane.querySelector('[data-verdok-mag-toggle="1"]')?.textContent, "✕ Zoom");
+});

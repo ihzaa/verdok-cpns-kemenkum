@@ -8797,8 +8797,11 @@
     }
     const prodi = extracted?.prodi || "";
     const jabatan = extracted?.jabatan || "";
+    const formasi = extracted?.formasi || "Umum";
     const jenjang = inferAgeGuardJenjang(prodi, jabatan);
     const isSlta = !jenjang || jenjang === "SLTA";
+    const isS1Umum = jenjang === "S-1" && (!formasi || formasi === "Umum");
+    const eligible = isSlta || isS1Umum;
     const key =
       extracted?.nik ||
       extracted?.noRegister ||
@@ -8808,9 +8811,12 @@
     const nama = extracted?.nama || lastDetailIdentity?.nama || "";
     return {
       isSlta,
+      isS1Umum,
+      eligible,
       key: String(key),
       nama: String(nama),
       jenjang: jenjang || "SLTA",
+      formasi: String(formasi || "Umum"),
       transkripBtn,
       lamaranBtn,
       transkripViewer,
@@ -9248,7 +9254,7 @@
         return;
       }
       const cur = getSltaSbsApplicantInfo();
-      if (!cur.isSlta || cur.key !== info.key) return;
+      if (!cur.eligible || cur.key !== info.key) return;
       let clickedAny = false;
       const safeClickDocBtn = (btn, kind) => {
         const k = `${cur.key}|${kind}`;
@@ -9432,7 +9438,7 @@
     overlay = document.createElement("div");
     overlay.id = SLTA_SBS_OVERLAY_ID;
     overlay.setAttribute("role", "region");
-    overlay.setAttribute("aria-label", "Mode 2 PDF Kiri-Kanan SLTA");
+    overlay.setAttribute("aria-label", "Mode 2 PDF Kiri-Kanan SLTA / S1 Umum");
 
     const topbar = document.createElement("div");
     topbar.className = "verdok-sbs-topbar";
@@ -9441,6 +9447,7 @@
     topLeft.className = "verdok-sbs-top-left";
     const topTitle = document.createElement("span");
     topTitle.className = "verdok-sbs-title";
+    topTitle.setAttribute("data-verdok-sbs-title", "1");
     topTitle.textContent = "📑 Mode 2 PDF SLTA";
     const topApplicant = document.createElement("span");
     topApplicant.className = "verdok-sbs-applicant";
@@ -9859,7 +9866,7 @@
       return { ok: true, active: false, reason: "disabled" };
     }
     const info = getSltaSbsApplicantInfo();
-    if (!info.isSlta) {
+    if (!info.eligible) {
       removeSltaSbsOverlay();
       return { ok: true, active: false, reason: "not_slta" };
     }
@@ -9877,6 +9884,10 @@
     const overlay = ensureSltaSbsOverlayEl();
     if (!overlay) {
       return { ok: false, active: false, reason: "no_body" };
+    }
+    const titleEl = overlay.querySelector?.('[data-verdok-sbs-title="1"]');
+    if (titleEl) {
+      titleEl.textContent = info.jenjang === "S-1" ? "📑 Mode 2 PDF S1 Umum" : "📑 Mode 2 PDF SLTA";
     }
     const applicantEl = overlay.querySelector?.('[data-verdok-sbs-applicant="1"]');
     if (applicantEl) {
@@ -9931,7 +9942,7 @@
     syncFloatingInspectorDockState();
     syncSltaSbsAlertBanner();
     scheduleAutoOpenSltaSbsDocs(info);
-    return { ok: true, active: true, key: info.key };
+    return { ok: true, active: true, key: info.key, jenjang: info.jenjang };
   }
 
   function scheduleSltaSbsSync(delayMs = 120) {
@@ -9960,7 +9971,13 @@
     }
     sbsDismissedApplicantKey = "";
     const syncRes = syncSltaSbsOverlay();
-    return { ok: true, enabled: true, active: Boolean(syncRes?.active), reason: syncRes?.reason || "" };
+    return {
+      ok: true,
+      enabled: true,
+      active: Boolean(syncRes?.active),
+      reason: syncRes?.reason || "",
+      jenjang: syncRes?.jenjang || "",
+    };
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

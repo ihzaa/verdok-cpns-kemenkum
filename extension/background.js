@@ -1310,6 +1310,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg?.type === "LOOKUP_BANPT_DATES") {
+    (async () => {
+      const perguruanTinggi = String(msg.perguruanTinggi || msg.perguruan_tinggi || "").trim();
+      if (!perguruanTinggi) {
+        sendResponse({ ok: false, error: "Nama Perguruan Tinggi kosong." });
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const resp = await fetch(`${LOCAL_SERVER}/lookup-akreditasi`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            perguruan_tinggi: perguruanTinggi,
+            prodi: String(msg.prodi || "").trim(),
+            tgl_lulus: String(msg.tglLulus || msg.tgl_lulus || "").trim(),
+            tahun_lulus: String(msg.tahunLulus || msg.tahun_lulus || "").trim(),
+            fetch_rows: true,
+          }),
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          sendResponse({ ok: false, error: `Server lokal HTTP ${resp.status}` });
+          return;
+        }
+        const data = await resp.json();
+        sendResponse({ ok: Boolean(data?.ok), pt_info: data?.pt_info || null, lookup: data?.lookup || null });
+      } catch (err) {
+        const msgErr = err?.name === "AbortError" ? "Timeout cek BAN-PT" : "Server OCR lokal tidak aktif";
+        sendResponse({ ok: false, error: msgErr });
+      } finally {
+        clearTimeout(timer);
+      }
+    })().catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
   if (msg?.type === "SSO_RELOGIN_SSO_BTN_MISSING") {
     (async () => {
       await ensureRuntimeLoaded();

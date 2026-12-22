@@ -197,6 +197,11 @@ _GRAD_LABEL_RE = re.compile(
     r"date\s+of\s+graduation|graduated\s+(?:on|date)|yudisium)\b",
     re.IGNORECASE,
 )
+_DOB_LABEL_RE = re.compile(
+    r"\b(?:t(?:g[l!1i]|anggal)\.?\s*lahir|tempat\s*[/,\s]*(?:dan\s*)?t(?:g[l!1i]|anggal)\.?\s*lahir|"
+    r"date\s+of\s+birth|place\s+(?:and\s+date\s+)?of\s+birth|d\.?o\.?b\.?|ttl|dilahirkan)\b",
+    re.IGNORECASE,
+)
 
 _AKRED_PAGE_STRONG_RE = re.compile(
     r"sertifikat\s+akreditasi|badan\s+akreditasi\s+nasional|keputusan\s+ban[\s\-]*pt|"
@@ -1142,18 +1147,58 @@ def prodi_matches(doc_prodi: str, ref_prodi: str) -> bool:
     return SequenceMatcher(None, sa, sb).ratio() >= 0.90
 
 
-def extract_graduation_date_from_transkrip(text: str) -> str:
-    """Extract Tanggal Lulus / Yudisium (YYYY-MM-DD) from Transkrip PT text."""
+def extract_graduation_date_from_transkrip(
+    text: str,
+    *,
+    birth_dates: set[str] | tuple[str, ...] | list[str] | None = None,
+) -> str:
+    """Extract Tanggal Lulus / Yudisium (YYYY-MM-DD) from Transkrip PT text.
+
+    Guards against grabbing an applicant's birth date (TTL / Tanggal Lahir) from
+    adjacent or merged 2-column OCR lines.
+    """
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    known_dobs: set[str] = {
+        str(d).strip()[:10]
+        for d in (birth_dates or ())
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", str(d).strip()[:10])
+    }
+    for idx, line in enumerate(lines):
+        m_dob = _DOB_LABEL_RE.search(line)
+        if not m_dob:
+            continue
+        seg = line[m_dob.end() :]
+        m_next_grad = _GRAD_LABEL_RE.search(seg)
+        if m_next_grad:
+            seg = seg[: m_next_grad.start()]
+        d_iso = _parse_date_iso(seg)
+        if not d_iso and idx + 1 < len(lines) and not _GRAD_LABEL_RE.search(lines[idx + 1]):
+            d_iso = _parse_date_iso(lines[idx + 1])
+        if d_iso and 1950 <= int(d_iso[:4]) <= 2020:
+            known_dobs.add(d_iso)
+
+    dob_years = [int(d[:4]) for d in known_dobs if re.match(r"^\d{4}-\d{2}-\d{2}$", d)]
+    min_grad_year = (max(dob_years) + 15) if dob_years else 1990
+
     for idx, line in enumerate(lines):
         m = _GRAD_LABEL_RE.search(line)
         if not m:
             continue
-        iso = _parse_date_iso(line[m.end() :])
-        if not iso and idx + 1 < len(lines):
+        tail = line[m.end() :]
+        m_next_dob = _DOB_LABEL_RE.search(tail)
+        if m_next_dob:
+            tail = tail[: m_next_dob.start()]
+        iso = _parse_date_iso(tail)
+        if not iso and idx + 1 < len(lines) and not _DOB_LABEL_RE.search(lines[idx + 1]):
             iso = _parse_date_iso(lines[idx + 1])
-        if iso and 1990 <= int(iso[:4]) <= 2027:
-            return iso
+        if not iso:
+            continue
+        yr = int(iso[:4])
+        if not (1990 <= yr <= 2027):
+            continue
+        if iso in known_dobs or yr < min_grad_year:
+            continue
+        return iso
     return ""
 
 
@@ -2878,7 +2923,16 @@ def evaluate_s1_transkrip_document(
             })
 
     # 6. Graduation date & Accreditation check (Formasi Umum / Disabilitas / OAP vs Cum Laude)
-    grad_date_found = extract_graduation_date_from_transkrip(tr_text)
+    ref_birth_dates = {
+        d
+        for d in (
+            (ref.get("tgl_lahir") or "").strip()[:10],
+            (ref.get("tgl_lahir_ijazah") or "").strip()[:10],
+            (ref.get("tgl_lahir_ktp") or "").strip()[:10],
+        )
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", d)
+    }
+    grad_date_found = extract_graduation_date_from_transkrip(tr_text, birth_dates=ref_birth_dates)
     eff_tgl_lulus = grad_date_found or (ref.get("tgl_lulus") or "").strip()
     eff_tahun_lulus = (ref.get("tahun_lulus") or "").strip() or (eff_tgl_lulus[:4] if len(eff_tgl_lulus) >= 4 else "")
 

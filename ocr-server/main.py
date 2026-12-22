@@ -463,13 +463,14 @@ class AkredLookupRequest(BaseModel):
     prodi: str = ""
     tgl_lulus: str = ""
     tahun_lulus: str = ""
+    fetch_rows: bool = False
 
 
 @app.post("/lookup-akreditasi")
 async def lookup_akreditasi_endpoint(req: AkredLookupRequest):
-    """Classify PTN vs PTS and, for PTS, query BAN-PT Bianglala (incl. LAM data)."""
+    """Classify PTN vs PTS and, for PTS (or when fetch_rows=True), query BAN-PT Bianglala (incl. LAM data)."""
     pt_info = classify_pt_status(ref_pt=req.perguruan_tinggi)
-    if pt_info["status"] == "ptn":
+    if pt_info["status"] == "ptn" and not req.fetch_rows:
         return {
             "ok": True,
             "pt_info": pt_info,
@@ -486,6 +487,7 @@ async def lookup_akreditasi_endpoint(req: AkredLookupRequest):
         prodi_name=req.prodi,
         tgl_lulus=req.tgl_lulus,
         tahun_lulus=req.tahun_lulus,
+        include_rows=req.fetch_rows,
     )
     return {
         "ok": True,

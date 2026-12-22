@@ -297,19 +297,43 @@ def _match_bianglala_pts(
     if not exact_matches:
         return "", "", []
 
-    # Group by kode_pt; pick the canonical kode_pt (prefer entries with exact full match & 6-digit kode)
+    # Group by kode_pt; prefer exact full-name matches (without city stripping), no comma suffix,
+    # and higher/newer kode_pt (e.g. migrated PTS kode_pt 043069 -> 043325 in Bianglala).
     exact_matches.sort(
         key=lambda t: (
             0 if normalize_pt_name(t[1]) == target_norm else 1,
             0 if "," not in t[1] else 1,
+            -(int(t[0]) if t[0].isdigit() else -1),
             t[0],
         )
     )
     primary_kode = exact_matches[0][0]
-    primary_name = exact_matches[0][1].split(",", 1)[0].strip()
+    primary_raw_name = exact_matches[0][1]
+    primary_name = primary_raw_name.split(",", 1)[0].strip()
+    primary_norm = normalize_pt_name(primary_raw_name)
+    primary_prefix = primary_kode[:2] if len(primary_kode) >= 2 and primary_kode[:2].isdigit() else ""
+    primary_city = normalize_pt_name(primary_raw_name.split(",", 1)[1]) if "," in primary_raw_name else ""
 
-    # Collect all Bianglala entries sharing primary_kode (e.g. "031016 - Univ X" & "031016 - Univ X, Jakarta")
-    entries = [item for kode, _, item in exact_matches if kode == primary_kode]
+    # Collect entries sharing primary_kode (e.g. "031016 - Univ X" & "031016 - Univ X, Jakarta"),
+    # PLUS alternate kode_pt entries that represent the SAME campus after a kode_pt migration/merger
+    # (exact same full normalized name, same 2-digit LLDIKTI prefix, and no conflicting city suffix).
+    entries: list[str] = []
+    seen_entries: set[str] = set()
+    for kode, raw_name, item in exact_matches:
+        if item in seen_entries:
+            continue
+        same_kode = kode == primary_kode
+        kode_prefix = kode[:2] if len(kode) >= 2 and kode[:2].isdigit() else ""
+        item_city = normalize_pt_name(raw_name.split(",", 1)[1]) if "," in raw_name else ""
+        same_campus_alt_kode = (
+            bool(primary_prefix)
+            and kode_prefix == primary_prefix
+            and normalize_pt_name(raw_name) == primary_norm
+            and (not primary_city or not item_city or item_city == primary_city)
+        )
+        if same_kode or same_campus_alt_kode:
+            seen_entries.add(item)
+            entries.append(item)
     return primary_kode, primary_name, entries[:4]
 
 
@@ -367,7 +391,16 @@ def _evaluate_rows_for_graduation(
     if not exact_date and not yr:
         return {"status": "no_grad_date", "matched_row": None, "detail": "Tanggal/tahun kelulusan kosong."}
 
-    pos_rows = [r for r in rows if r["grade_kind"] == "positive" and r["tgl_sk"] and r["kedaluwarsa"]]
+    # Exclude sentinel expiry dates (e.g. "9999-01-01") when row is no longer active so a
+    # superseded record cannot falsely cover later "Tidak Terakreditasi" periods.
+    pos_rows = [
+        r
+        for r in rows
+        if r["grade_kind"] == "positive"
+        and r["tgl_sk"]
+        and r["kedaluwarsa"]
+        and not (r["kedaluwarsa"] >= "9000-01-01" and r["aktif"].strip().lower() != "ya")
+    ]
     neg_rows = [r for r in rows if r["grade_kind"] == "negative"]
 
     # 1. Exact YYYY-MM-DD evaluation
@@ -380,21 +413,33 @@ def _evaluate_rows_for_graduation(
                     "detail": f"Peringkat {r['peringkat']} ({r['tgl_sk']} s.d. {r['kedaluwarsa']})",
                 }
 
-        # Check Jeda Akreditasi (strictly between two positive SK periods)
+        # Check Jeda Akreditasi (strictly between two positive SK periods, with no explicit
+        # negative SK interrupting the gap between max_end and nxt["tgl_sk"]).
         if len(pos_rows) >= 2:
             sorted_pos = sorted(pos_rows, key=lambda r: (r["tgl_sk"], r["kedaluwarsa"]))
             max_end = sorted_pos[0]["kedaluwarsa"]
             prev_row = sorted_pos[0]
             for nxt in sorted_pos[1:]:
                 if max_end < exact_date < nxt["tgl_sk"]:
-                    return {
-                        "status": "jeda",
-                        "matched_row": prev_row,
-                        "detail": (
-                            f"Jeda akreditasi sah antara SK {prev_row['peringkat']} (s.d. {max_end}) "
-                            f"dan SK {nxt['peringkat']} (mulai {nxt['tgl_sk']})"
-                        ),
-                    }
+                    has_neg_in_gap = any(
+                        (nr["tgl_sk"] and max_end < nr["tgl_sk"] < nxt["tgl_sk"])
+                        or (nr["kedaluwarsa"] and max_end < nr["kedaluwarsa"] < nxt["tgl_sk"])
+                        or (
+                            nr["tgl_sk"]
+                            and nr["tgl_sk"] <= exact_date
+                            and (not nr["kedaluwarsa"] or exact_date <= nr["kedaluwarsa"])
+                        )
+                        for nr in neg_rows
+                    )
+                    if not has_neg_in_gap:
+                        return {
+                            "status": "jeda",
+                            "matched_row": prev_row,
+                            "detail": (
+                                f"Jeda akreditasi sah antara SK {prev_row['peringkat']} (s.d. {max_end}) "
+                                f"dan SK {nxt['peringkat']} (mulai {nxt['tgl_sk']})"
+                            ),
+                        }
                 if nxt["kedaluwarsa"] > max_end:
                     max_end = nxt["kedaluwarsa"]
                     prev_row = nxt
@@ -458,11 +503,22 @@ def _evaluate_rows_for_graduation(
         prev_row = sorted_pos[0]
         for nxt in sorted_pos[1:]:
             if max_end < y_start and y_end < nxt["tgl_sk"]:
-                return {
-                    "status": "jeda_full_year",
-                    "matched_row": prev_row,
-                    "detail": f"Jeda akreditasi sah mencakup penuh tahun {yr} ({max_end} s.d. {nxt['tgl_sk']})",
-                }
+                has_neg_in_gap = any(
+                    (nr["tgl_sk"] and max_end < nr["tgl_sk"] < nxt["tgl_sk"])
+                    or (nr["kedaluwarsa"] and max_end < nr["kedaluwarsa"] < nxt["tgl_sk"])
+                    or (
+                        nr["tgl_sk"]
+                        and nr["tgl_sk"] <= y_end
+                        and (not nr["kedaluwarsa"] or y_start <= nr["kedaluwarsa"])
+                    )
+                    for nr in neg_rows
+                )
+                if not has_neg_in_gap:
+                    return {
+                        "status": "jeda_full_year",
+                        "matched_row": prev_row,
+                        "detail": f"Jeda akreditasi sah mencakup penuh tahun {yr} ({max_end} s.d. {nxt['tgl_sk']})",
+                    }
             if nxt["kedaluwarsa"] > max_end:
                 max_end = nxt["kedaluwarsa"]
                 prev_row = nxt
@@ -625,7 +681,9 @@ def lookup_banpt_lam(
         base_result["matched_pt"] = matched_pt
 
         # Bonus confirmation: if Bianglala's official PDDIKTI kode_pt proves this is a state PTN/PTKIN/PTKN/PTKL
-        if is_official_state_kode_pt(kode_pt, matched_pt):
+        # (only when every matched kode_pt agrees so a namesake PTS is never promoted to PTN).
+        matched_kodes = [e.split(" - ", 1)[0].strip() for e in pt_entries if " - " in e]
+        if matched_kodes and all(is_official_state_kode_pt(k, matched_pt) for k in matched_kodes):
             base_result["status"] = "verified_ptn"
             base_result["source"] = f"Kode PT Negeri BAN-PT ({kode_pt})"
             base_result["detail"] = (
@@ -718,9 +776,10 @@ def lookup_banpt_lam(
         elif not prodi_rows:
             notes.append(f"Prodi ({prodi_name or '-'}): belum muncul di Bianglala — cek LAM terkait")
         base_result["status"] = "manual_check"
+        notes_text = " | ".join(notes).rstrip(".")
         base_result["detail"] = (
             f"Cek otomatis BAN-PT Bianglala untuk {matched_pt} ({kode_pt}, lulus {grad_lbl}) belum mengonfirmasi MS/TMS secara pasti. "
-            f"{' | '.join(notes)}. Silakan cek langsung di BAN-PT / LAM."
+            f"{notes_text}. Silakan cek langsung di BAN-PT / LAM."
         )
         return base_result
 

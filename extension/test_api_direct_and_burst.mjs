@@ -1309,26 +1309,29 @@ test("api_hook.js prioritizes brand-new unseen applicant IDs ahead of previously
   assert.equal(hNoCooldown.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON")?.id, "id-brand-new");
 });
 
-test("api_hook.js raises MAX_LOCK_CONCURRENCY to 6, uses 6s race timeout, 900ms lock cooldown, and skips all-backend-locked gender slices", async () => {
-  assert.match(apiHookCode, /const\s+MAX_LOCK_CONCURRENCY\s*=\s*6\s*;/);
+test("api_hook.js raises MAX_LOCK_CONCURRENCY to 10, drains same /filter wave after first win, uses 6s race timeout, 900ms lock cooldown, and skips all-backend-locked gender slices", async () => {
+  assert.match(apiHookCode, /const\s+MAX_LOCK_CONCURRENCY\s*=\s*10\s*;/);
+  assert.match(apiHookCode, /const\s+POST_FIRST_WIN_DRAIN_MS\s*=\s*450\s*;/);
   assert.match(apiHookCode, /const\s+TAKE_DETAIL_RACE_TIMEOUT_MS\s*=\s*6000\s*;/);
   assert.match(apiHookCode, /const\s+LOCKED_ID_COOLDOWN_MS\s*=\s*900\s*;/);
   assert.match(apiHookCode, /const\s+COOLING_RETRY_SWEEPS\s*=\s*2\s*;/);
   assert.match(apiHookCode, /const\s+NO_ELIGIBLE_GENDER_COOLDOWN_MS\s*=\s*1500\s*;/);
 
-  // Verify up to 6 concurrent locks in PRELOCK_RUN when maxWins = 6
+  // Verify up to 10 concurrent locks AND draining remaining candidates on the same /filter wave after first win
   let inFlight = 0;
   let peakInFlight = 0;
+  let filterCalls = 0;
   const h = createApiHookHarness({
     href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
     fetchImpl: async (url) => {
       if (url.includes("/verifikator/filter")) {
+        filterCalls += 1;
         return {
           ok: true,
           status: 200,
           text: async () =>
             JSON.stringify(
-              Array.from({ length: 8 }, (_, idx) => ({
+              Array.from({ length: 12 }, (_, idx) => ({
                 id: `c-${idx + 1}`,
                 formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil",
                 noRegister: `960${idx + 1}`,
@@ -1339,8 +1342,18 @@ test("api_hook.js raises MAX_LOCK_CONCURRENCY to 6, uses 6s race timeout, 900ms 
       }
       inFlight += 1;
       if (inFlight > peakInFlight) peakInFlight = inFlight;
-      await new Promise((r) => setTimeout(r, 15));
+      // c-1 wins early; c-2..c-4 fail locked so c-11..c-12 must be drained from the SAME /filter wave
+      const isLocked = /\/take-detail\/c-(?:2|3|4)$/.test(url);
+      const delayMs = url.endsWith("/c-1") ? 5 : 20;
+      await new Promise((r) => setTimeout(r, delayMs));
       inFlight -= 1;
+      if (isLocked) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, FRANSISKUS" }),
+        };
+      }
       return {
         ok: true,
         status: 200,
@@ -1353,7 +1366,7 @@ test("api_hook.js raises MAX_LOCK_CONCURRENCY to 6, uses 6s race timeout, 900ms 
 
   h.sendContentMsg({
     type: "VERDOK_API_PRELOCK_RUN",
-    requestId: "req-par-6",
+    requestId: "req-par-10",
     filterReq: {
       url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
       bodyText: JSON.stringify({ byStatus: "BELUM_VERIFIKASI", byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
@@ -1364,15 +1377,18 @@ test("api_hook.js raises MAX_LOCK_CONCURRENCY to 6, uses 6s race timeout, 900ms 
     pickOrder: "top",
     genderFilter: "all",
     maxSweeps: 2,
-    maxWins: 6,
+    maxWins: 10,
     pollDelayMs: 5,
   });
 
-  await new Promise((r) => setTimeout(r, 80));
-  assert.equal(peakInFlight, 6, "Must launch up to MAX_LOCK_CONCURRENCY = 6 take-detail calls concurrently");
-  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-par-6");
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(peakInFlight, 10, "Must launch up to MAX_LOCK_CONCURRENCY = 10 take-detail calls concurrently");
+  assert.equal(filterCalls, 1, "Must drain remaining free cards (c-11, c-12) without a second /filter round-trip");
+  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-par-10");
   assert.equal(res?.ok, true);
-  assert.equal(res?.wins?.length, 6);
+  assert.equal(res?.wins?.length, 9, "Must win all 9 free cards (c-1, c-5..c-12) from the single /filter wave");
+  assert.ok(res.wins.some((w) => w.id === "c-11"));
+  assert.ok(res.wins.some((w) => w.id === "c-12"));
 
   // Verify auto-rotation skips a gender slice whose cards are all already backend-locked
   const seenGenders = [];
@@ -1562,4 +1578,94 @@ test("api_hook.js recognizes BKN HTTP 500 lock error, deduplicates concurrent /f
   await new Promise((r) => setTimeout(r, 340));
   assert.equal(wonBeforeFilterFinished, true, "Background re-probe must win released card BEFORE slow 600ms POST /filter resolves");
   assert.equal(hReprobe.postedMessages.find((m) => m.type === "VERDOK_API_LOCK_WON")?.id, "id-reprobe-1");
+});
+
+test("api_hook.js keeps rolling reprobe pool across gender slices and cools thin (1-2 item) gender slices", async () => {
+  assert.match(apiHookCode, /const\s+THIN_GENDER_THRESHOLD\s*=\s*2\s*;/);
+  assert.match(apiHookCode, /const\s+THIN_GENDER_COOLDOWN_MS\s*=\s*6000\s*;/);
+  assert.match(apiHookCode, /const\s+REPROBE_POOL_TTL_MS\s*=\s*30000\s*;/);
+
+  const filterGenders = [];
+  const reprobedIdsDuringSlowSlice = [];
+  let slowSliceActive = false;
+
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        const parsed = JSON.parse(init.body);
+        const g = parsed.byJenisKelamin || "";
+        filterGenders.push(g);
+        if (g === "") {
+          // Return 3 cards so '' is NOT thin
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                { id: "pool-a", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9901", pendaftarId: { nik: "3171010101000001", nama: "A" } },
+                { id: "pool-b", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9902", pendaftarId: { nik: "3171010101000002", nama: "B" } },
+                { id: "pool-c", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9903", pendaftarId: { nik: "3171010101000003", nama: "C" } },
+              ]),
+          };
+        }
+        if (g === "1") {
+          // Thin slice: only 1 card -> should be cooled for 6s after checking
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                { id: "male-only-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9904", pendaftarId: { nik: "3171010101000004", nama: "M1" } },
+              ]),
+          };
+        }
+        // Slice '2' is slow (350ms) so waitForFilterWithReprobe runs — must STILL reprobe pool-a..c, not just male-only-1!
+        slowSliceActive = true;
+        await new Promise((r) => setTimeout(r, 350));
+        slowSliceActive = false;
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "pool-a", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9901", pendaftarId: { nik: "3171010101000001", nama: "A" } },
+              { id: "pool-b", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9902", pendaftarId: { nik: "3171010101000002", nama: "B" } },
+              { id: "pool-c", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9903", pendaftarId: { nik: "3171010101000003", nama: "C" } },
+            ]),
+        };
+      }
+      const id = url.split("/").pop();
+      if (slowSliceActive) reprobedIdsDuringSlowSlice.push(id);
+      return {
+        ok: false,
+        status: 500,
+        text: async () => JSON.stringify({ success: false, message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, FRANSISKUS" }),
+      };
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-pool-1",
+    filterReq: {
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+      bodyText: JSON.stringify({ byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
+      contentType: "application/json",
+    },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    genderFilter: "auto",
+    maxSweeps: 5,
+    maxWins: 5,
+    pollDelayMs: 5,
+  });
+
+  await new Promise((r) => setTimeout(r, 900));
+  assert.ok(reprobedIdsDuringSlowSlice.includes("pool-a"), "Rolling reprobe pool must keep pool-a even after thin '1' slice");
+  assert.ok(reprobedIdsDuringSlowSlice.includes("male-only-1"), "Rolling reprobe pool must include male-only-1 too");
+  assert.equal(filterGenders.filter((g) => g === "1").length, 1, "Thin '1' gender slice must be cooled down instead of re-fetched across 5 sweeps");
 });

@@ -72,6 +72,7 @@
   let lastFilterResponseTemplate = ""; // compact JSON wrapper template with empty list []
   let itemById = Object.create(null); // id -> { id, nik, noRegister, nama }
   let seenApplicantIds = Object.create(null); // id -> lastSeenAt (prioritize brand-new arrivals)
+  let sharedReprobePool = new Map(); // id -> { item, mode, seenAt } (rolling across gender slices & runs)
   let recentLockedIds = Object.create(null); // id -> { at, until }
   let inFlightFilterFetches = new Map(); // `${url}\n${bodyText}` -> Promise<listRes>
   let emptyGenderUntil = Object.create(null); // "" | "1" | "2" -> until
@@ -104,12 +105,17 @@
   const DEFAULT_API_POLL_DELAY_MS = 60;
   const DEFAULT_MAX_API_LOOP_SWEEPS = 60;
   const DEFAULT_PRELOCK_MAX_SWEEPS = 25;
-  const MAX_LOCK_CONCURRENCY = 6;
+  const MAX_LOCK_CONCURRENCY = 10;
+  const POST_FIRST_WIN_DRAIN_MS = 450;
   const MAX_CONSECUTIVE_EMPTY_SWEEPS = 3;
   const LOCKED_ID_COOLDOWN_MS = 900;
   const COOLING_RETRY_SWEEPS = 2;
   const EMPTY_GENDER_COOLDOWN_MS = 3000;
   const NO_ELIGIBLE_GENDER_COOLDOWN_MS = 1500;
+  const THIN_GENDER_THRESHOLD = 2;
+  const THIN_GENDER_COOLDOWN_MS = 6000;
+  const REPROBE_POOL_TTL_MS = 30000;
+  const MAX_REPROBE_POOL_SIZE = 24;
   const SEEN_APPLICANT_TTL_MS = 5 * 60 * 1000;
   const MAX_SEEN_APPLICANTS = 600;
   const GENDER_ROTATION_ORDER = ["", "1", "2"];
@@ -402,6 +408,54 @@
     return unseen.length > 0 && seen.length > 0 ? unseen.concat(seen) : orderedItems;
   }
 
+  function recordReprobeItems(items, mode) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const now = Date.now();
+    const m = mode === "s1" ? "s1" : "slta";
+    for (const item of items) {
+      const id = getItemId(item);
+      if (!id) continue;
+      sharedReprobePool.set(id, { item, mode: m, seenAt: now });
+    }
+    for (const [id, entry] of sharedReprobePool.entries()) {
+      if (!entry || now - entry.seenAt >= REPROBE_POOL_TTL_MS) {
+        sharedReprobePool.delete(id);
+      }
+    }
+    if (sharedReprobePool.size > MAX_REPROBE_POOL_SIZE) {
+      const entries = Array.from(sharedReprobePool.entries()).sort((a, b) => a[1].seenAt - b[1].seenAt);
+      const dropCount = entries.length - MAX_REPROBE_POOL_SIZE;
+      for (let i = 0; i < dropCount; i += 1) {
+        sharedReprobePool.delete(entries[i][0]);
+      }
+    }
+  }
+
+  function getReprobeItemsSnapshot(cfg) {
+    const now = Date.now();
+    const m = cfg?.mode === "s1" ? "s1" : "slta";
+    const out = [];
+    for (const [id, entry] of sharedReprobePool.entries()) {
+      if (!entry || now - entry.seenAt >= REPROBE_POOL_TTL_MS) {
+        sharedReprobePool.delete(id);
+        continue;
+      }
+      if (entry.mode !== m) continue;
+      const nik = getItemNik(entry.item);
+      const noReg = getItemNoRegister(entry.item);
+      if (nik && cfg?.excludeNikSet?.has(nik)) continue;
+      if (noReg && cfg?.excludeRegSet?.has(noReg)) continue;
+      out.push(entry);
+    }
+    out.sort((a, b) => b.seenAt - a.seenAt);
+    return out.slice(0, MAX_REPROBE_POOL_SIZE).map((e) => e.item);
+  }
+
+  function removeReprobeItem(id) {
+    const cleanId = String(id || "").trim();
+    if (cleanId) sharedReprobePool.delete(cleanId);
+  }
+
   function partitionByRecentLock(items) {
     const fresh = [];
     const coolingEntries = [];
@@ -476,7 +530,21 @@
     if (typeof item.pendidikanNama === "string") parts.push(item.pendidikanNama);
     if (typeof item.namaPendidikan === "string") parts.push(item.namaPendidikan);
     if (typeof item.jenjang === "string") parts.push(item.jenjang);
+    if (typeof item.jenjangPendidikan === "string") parts.push(item.jenjangPendidikan);
     if (typeof item.tingkatPendidikan === "string") parts.push(item.tingkatPendidikan);
+    if (item.formasi && typeof item.formasi === "object") {
+      if (typeof item.formasi.pendidikan === "string") parts.push(item.formasi.pendidikan);
+      else if (item.formasi.pendidikan && typeof item.formasi.pendidikan === "object") {
+        parts.push(item.formasi.pendidikan.nama || "", item.formasi.pendidikan.pendidikanNama || "");
+      }
+      if (typeof item.formasi.pendidikanNama === "string") parts.push(item.formasi.pendidikanNama);
+    }
+    if (item.pendaftarId && typeof item.pendaftarId === "object") {
+      if (typeof item.pendaftarId.pendidikan === "string") parts.push(item.pendaftarId.pendidikan);
+      else if (item.pendaftarId.pendidikan && typeof item.pendaftarId.pendidikan === "object") {
+        parts.push(item.pendaftarId.pendidikan.nama || "", item.pendaftarId.pendidikan.pendidikanNama || "");
+      }
+    }
     return parts.filter(Boolean).join(" | ");
   }
 
@@ -1175,7 +1243,7 @@
       let lastError = "Semua kartu di halaman ini terkunci";
       let emptySweeps = 0;
       let coolingOnlySweeps = 0;
-      let lastEligibleForReprobe = [];
+      let lastEligibleForReprobe = getReprobeItemsSnapshot(cfgSnapshot);
       let lastFilterTemplateSnap = lastFilterResponseTemplate || "[]";
 
       let preLockStep = startGenderCursor;
@@ -1204,8 +1272,10 @@
             isActive: () => runId === activePreLockRunId,
             maxConcurrent: Math.min(MAX_LOCK_CONCURRENCY, maxWins),
             onWin: (res, item) => {
+              const wonId = getItemId(item);
+              removeReprobeItem(wonId);
               reprobeWins.push({
-                id: getItemId(item),
+                id: wonId,
                 nik: getItemNik(item),
                 noRegister: getItemNoRegister(item),
                 nama: getItemNama(item),
@@ -1273,11 +1343,13 @@
         if (genderFilter === "auto" && (targetGender === "1" || targetGender === "2")) {
           if (listRes.data.length === 0) markGenderEmpty(targetGender, EMPTY_GENDER_COOLDOWN_MS);
           else if (eligible.length === 0) markGenderEmpty(targetGender, NO_ELIGIBLE_GENDER_COOLDOWN_MS);
+          else if (eligible.length <= THIN_GENDER_THRESHOLD) markGenderEmpty(targetGender, THIN_GENDER_COOLDOWN_MS);
           else clearGenderEmpty(targetGender);
         }
 
         const ordered = prioritizeUnseenItems(orderItems(eligible, pickOrder), seenBeforeSweep);
-        lastEligibleForReprobe = ordered.slice();
+        recordReprobeItems(ordered, mode);
+        lastEligibleForReprobe = getReprobeItemsSnapshot(cfgSnapshot);
         lastFilterTemplateSnap = listRes.template || lastFilterResponseTemplate || "[]";
         let triedAnyCandidate = false;
 
@@ -1318,6 +1390,7 @@
             let nextIdx = 0;
             let inFlight = 0;
             let stopLaunching = false;
+            let firstWinAt = 0;
             const concurrencyLimit = Math.min(MAX_LOCK_CONCURRENCY, maxWins, candidates.length);
 
             await new Promise((resolveWave) => {
@@ -1328,6 +1401,10 @@
               };
               const launchMore = () => {
                 while (!stopLaunching && runId === activePreLockRunId && nextIdx < candidates.length) {
+                  if (firstWinAt > 0 && Date.now() - firstWinAt >= POST_FIRST_WIN_DRAIN_MS) {
+                    stopLaunching = true;
+                    break;
+                  }
                   const remainingBudget = maxWins - wins.length - inFlight;
                   if (remainingBudget <= 0 || inFlight >= concurrencyLimit) break;
                   const item = candidates[nextIdx++];
@@ -1344,6 +1421,7 @@
                         return;
                       }
                       if (res.ok) {
+                        removeReprobeItem(id);
                         wins.push({
                           id,
                           nik,
@@ -1357,9 +1435,14 @@
                           sweep,
                           genderSlice: activeGender,
                         });
-                        // Stop launching extra candidates once we already have at least 1 win so
-                        // winning tabs open immediately while any already-in-flight parallel wins settle.
-                        stopLaunching = true;
+                        if (firstWinAt === 0) firstWinAt = Date.now();
+                        // Keep draining remaining candidates from this /filter page while budget
+                        // remains and within POST_FIRST_WIN_DRAIN_MS, avoiding a slow re-/filter.
+                        if (wins.length >= maxWins) {
+                          stopLaunching = true;
+                        } else if (!stopLaunching) {
+                          launchMore();
+                        }
                         maybeDone();
                         return;
                       }
@@ -1494,7 +1577,7 @@
     let lastOrderedCount = 0;
     let emptySweeps = 0;
     let coolingOnlySweeps = 0;
-    let lastEligibleForReprobe = [];
+    let lastEligibleForReprobe = getReprobeItemsSnapshot(cfgSnapshot);
     let lastFilterTemplateForReprobe = lastFilterResponseTemplate || "[]";
     const attemptedNiks = [];
 
@@ -1540,6 +1623,7 @@
               maxConcurrent: Math.min(MAX_LOCK_CONCURRENCY, 1 + maxExtraWinsLive),
               onWin: (res, item) => {
                 const winId = getItemId(item);
+                removeReprobeItem(winId);
                 const winNik = getItemNik(item);
                 const winReg = getItemNoRegister(item);
                 const winNama = getItemNama(item);
@@ -1661,11 +1745,13 @@
         ) {
           if (currentList.length === 0) markGenderEmpty(activeGender, EMPTY_GENDER_COOLDOWN_MS);
           else if (eligible.length === 0) markGenderEmpty(activeGender, NO_ELIGIBLE_GENDER_COOLDOWN_MS);
+          else if (eligible.length <= THIN_GENDER_THRESHOLD) markGenderEmpty(activeGender, THIN_GENDER_COOLDOWN_MS);
           else clearGenderEmpty(activeGender);
         }
         const ordered = prioritizeUnseenItems(orderItems(eligible, cfgSnapshot.pickOrder), seenBeforeSweep);
         lastOrderedCount = ordered.length;
-        lastEligibleForReprobe = ordered.slice();
+        recordReprobeItems(ordered, cfgSnapshot.mode);
+        lastEligibleForReprobe = getReprobeItemsSnapshot(cfgSnapshot);
         lastFilterTemplateForReprobe = lastFilterResponseTemplate || "[]";
 
         const canContinueAfterSweep =
@@ -1770,6 +1856,7 @@
                   .then((res) => {
                     inFlight -= 1;
                     if (res.ok) {
+                      removeReprobeItem(id);
                       if (!primaryWon && batchId === activeBatchId && config.enabled && isListUrl()) {
                         primaryWon = true;
                         stopLaunching = true;

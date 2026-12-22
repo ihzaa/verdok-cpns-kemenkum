@@ -626,3 +626,258 @@ test("api_hook.js captures POST /verifikator/filter-v2, emits VERDOK_API_FILTER_
   assert.equal(pong?.hasFilterReq, true);
   assert.equal(pong?.filterReq?.url, filterV2Url);
 });
+
+test("S-1 reconcilePreLockTabs skips, unlocks, closes D-IV tab and never re-opens the same applicant", async () => {
+  const removedTabs = [];
+  const sentToTabs = [];
+  const preLockExcludeSnapshots = [];
+  const d4Nik = "3171000000000099";
+  const d4Reg = "REG-D4-99";
+  const d4TabId = 202;
+
+  let exitOk = true;
+  const h = buildSidepanelHarness();
+  await h.flush();
+
+  // Wire custom tab mock behaviors
+  const origSendMessage = h.ctx.chrome.tabs.sendMessage;
+  const origRemove = h.ctx.chrome.tabs.remove;
+  h.ctx.chrome.tabs.remove = async (tabId) => {
+    removedTabs.push(tabId);
+    return origRemove?.(tabId);
+  };
+  h.ctx.chrome.tabs.sendMessage = async (tabId, msg) => {
+    sentToTabs.push({ tabId, msg });
+    if (tabId === d4TabId && msg.type === "GET_SSCASN_PAGE_STATE") {
+      return {
+        ok: true,
+        state: {
+          pageType: "detail",
+          detailReady: true,
+          isS1Detail: false,
+          applicantKey: d4Nik,
+          nik: d4Nik,
+          noRegister: d4Reg,
+          pageData: {
+            nik: d4Nik,
+            no_register: d4Reg,
+            prodi: "D-IV Sistem Informasi",
+            jabatan: "Pranata Komputer Ahli Pertama",
+            formasi: "Umum",
+          },
+        },
+      };
+    }
+    if (tabId === d4TabId && msg.type === "EXIT_DETAIL_TO_LIST") {
+      return exitOk ? { ok: true, method: "unlock_confirm" } : { ok: false, error: "Tombol tidak ditemukan" };
+    }
+    if (msg.type === "PRELOCK_ONE_SLTA_APPLICANT") {
+      preLockExcludeSnapshots.push({
+        excludeNiks: msg.excludeNiks || [],
+        excludeRegs: msg.excludeRegs || [],
+      });
+      return {
+        ok: true,
+        id: "s1-fresh-1",
+        nik: "3171000000000088",
+        noRegister: "REG-S1-88",
+        winningItem: { id: "s1-fresh-1" },
+        responseText: '{"ok":true}',
+      };
+    }
+    return origSendMessage(tabId, msg);
+  };
+
+  h.getEl("btnModeS1").trigger("click");
+  await h.flush();
+  h.getEl("inAutoS1Jabatan").value = "Pranata Komputer Ahli Pertama";
+  h.getEl("inAutoS1Jabatan").trigger("change");
+  await h.flush();
+
+  // Save S-1 filter so Pre-Lock API is armed
+  for (const fn of h.runtimeListeners) {
+    fn(
+      {
+        type: "SSCASN_API_FILTER_CAPTURED",
+        mode: "s1",
+        targetJabatan: "Pranata Komputer Ahli Pertama",
+        filterReq: {
+          url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter-v2",
+          bodyText: JSON.stringify({ byJenisFormasiId: "1" }),
+          contentType: "application/json",
+        },
+        apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+        filterResponseTemplate: '{"data":[]}',
+        listUrl: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/abc",
+      },
+      { tab: { id: 101 } }
+    );
+  }
+  await h.flush();
+
+  // Start Auto S-1 then seed pool with 1 valid detail + 1 prelock D-IV tab
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  preLockExcludeSnapshots.length = 0;
+  sentToTabs.length = 0;
+  h.ctx.tabPool.clear();
+  h.ctx.activeRoamTabId = null;
+  h.ctx.s1NonTargetSkippedNiks.clear();
+  h.ctx.s1NonTargetSkippedRegs.clear();
+  h.ctx.tabPool.set(101, { tabId: 101, role: "detail", mode: "s1", stage: "ready", nik: "3171000000000011", noRegister: "REG-11", applicantKey: "3171000000000011" });
+  h.ctx.tabPool.set(d4TabId, { tabId: d4TabId, role: "prelock", mode: "s1", stage: "opening_detail", nik: d4Nik, noRegister: d4Reg, applicantKey: d4Nik, preLockCreatedAt: Date.now() });
+
+  await h.ctx.reconcilePreLockTabs();
+  await h.flush();
+
+  assert.equal(h.ctx.s1NonTargetSkippedNiks.has(d4Nik), true, "D-IV NIK must be recorded in s1NonTargetSkippedNiks");
+  assert.equal(h.ctx.s1NonTargetSkippedRegs.has(d4Reg), true, "D-IV noRegister must be recorded in s1NonTargetSkippedRegs");
+  assert.ok(
+    sentToTabs.some((x) => x.tabId === d4TabId && x.msg.type === "EXIT_DETAIL_TO_LIST" && x.msg.source === "s1_non_target"),
+    "D-IV prelock tab must be unlocked via EXIT_DETAIL_TO_LIST"
+  );
+  assert.ok(removedTabs.includes(d4TabId), "D-IV prelock tab must be closed after successful unlock");
+  assert.equal(h.ctx.tabPool.has(d4TabId), false, "closed D-IV tab must be removed from tabPool");
+  const excl = h.ctx.getCombinedExcludeLists(null);
+  assert.ok(excl.excludeNiks.includes(d4Nik), "getCombinedExcludeLists must exclude skipped D-IV NIK");
+  assert.ok(excl.excludeRegs.includes(d4Reg), "getCombinedExcludeLists must exclude skipped D-IV noRegister");
+  assert.ok(
+    preLockExcludeSnapshots.length > 0 && preLockExcludeSnapshots.every((s) => s.excludeNiks.includes(d4Nik)),
+    `refill PRELOCK_ONE_SLTA_APPLICANT must exclude skipped D-IV NIK (got ${JSON.stringify(preLockExcludeSnapshots)})`
+  );
+
+  // Stale bonus lock for the same skipped D-IV applicant must be ignored (no new tab!)
+  const createdBeforeBonus = h.createdTabs.length;
+  for (const fn of h.runtimeListeners) {
+    fn(
+      {
+        type: "SSCASN_API_BONUS_LOCK_WON",
+        mode: "s1",
+        id: "d4-dup-id",
+        nik: d4Nik,
+        noRegister: d4Reg,
+        winningItem: { id: "d4-dup-id" },
+        responseText: '{"ok":true}',
+      },
+      { tab: { id: 101 } }
+    );
+  }
+  await h.flush();
+  assert.equal(h.createdTabs.length, createdBeforeBonus, "stale bonus lock for skipped D-IV must NOT open a tab");
+
+  // Also test unlock failure path: must stay tracked in tabPool (no leaked slot / tab bomb)
+  exitOk = false;
+  removedTabs.length = 0;
+  const d4Nik2 = "3171000000000077";
+  const d4Reg2 = "REG-D4-77";
+  h.ctx.tabPool.set(d4TabId, { tabId: d4TabId, role: "prelock", mode: "s1", stage: "opening_detail", nik: d4Nik2, noRegister: d4Reg2, applicantKey: d4Nik2, preLockCreatedAt: Date.now() });
+  h.ctx.chrome.tabs.sendMessage = async (tabId, msg) => {
+    if (tabId === d4TabId && msg.type === "GET_SSCASN_PAGE_STATE") {
+      return {
+        ok: true,
+        state: { pageType: "detail", detailReady: true, isS1Detail: false, applicantKey: d4Nik2, nik: d4Nik2, noRegister: d4Reg2, pageData: { nik: d4Nik2, no_register: d4Reg2, prodi: "D-IV Teknik Informatika", formasi: "Umum" } },
+      };
+    }
+    if (tabId === d4TabId && msg.type === "EXIT_DETAIL_TO_LIST") {
+      return { ok: false, error: "Tombol tidak ditemukan" };
+    }
+    return { ok: true };
+  };
+  await h.ctx.reconcilePreLockTabs();
+  await h.flush();
+  assert.equal(h.ctx.s1NonTargetSkippedNiks.has(d4Nik2), true, "failed-unlock D-IV NIK must still be skipped");
+  assert.equal(h.ctx.tabPool.get(d4TabId)?.role, "detail", "failed-unlock D-IV tab must stay tracked as detail");
+  assert.equal(h.ctx.tabPool.get(d4TabId)?.stage, "error", "failed-unlock D-IV tab must be marked stage='error'");
+  assert.equal(removedTabs.includes(d4TabId), false, "failed-unlock D-IV tab must NOT be closed while still locked");
+});
+
+test("api_hook.js skips nested pendidikan D-IV fields and removes won item from sharedReprobePool", async () => {
+  const lockedIds = [];
+  let filterCallCount = 0;
+  const filterUrl = "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter-v2";
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/2ebb3c23-e7db-11f1-961f-005056b4b9fa",
+    fetchImpl: async (url) => {
+      if (String(url).includes("/filter")) {
+        filterCallCount += 1;
+        if (filterCallCount === 1) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                data: [
+                  {
+                    id: "div-nested-1",
+                    nik: "3171000000000101",
+                    noRegister: "REG-N1",
+                    jenisFormasi: "UMUM",
+                    formasi: { nama: "Pranata Komputer Ahli Pertama", pendidikan: "D-IV Sistem Informasi" },
+                  },
+                  {
+                    id: "div-nested-2",
+                    nik: "3171000000000102",
+                    noRegister: "REG-N2",
+                    jenisFormasi: "UMUM",
+                    jabatan: "Pranata Komputer Ahli Pertama",
+                    pendaftarId: { pendidikan: "D4 Teknik Informatika" },
+                  },
+                  {
+                    id: "s1-ok-1",
+                    nik: "3171000000000103",
+                    noRegister: "REG-N3",
+                    jenisFormasi: "UMUM",
+                    jabatan: "Pranata Komputer Ahli Pertama",
+                    jenjangPendidikan: "S-1 Informatika",
+                  },
+                ],
+              }),
+          };
+        }
+        // Second sweep returns empty so reprobe pool would be the only source if s1-ok-1 wasn't evicted on win
+        await sleep(35);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ data: [] }) };
+      }
+      if (String(url).includes("/take-detail/")) {
+        const id = String(url).split("/take-detail/")[1];
+        lockedIds.push(id);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ id, ok: true }) };
+      }
+      return { ok: false, status: 404, text: async () => "{}" };
+    },
+  });
+
+  const runPreLock = (requestId) =>
+    new Promise((resolve) => {
+      h.windowObj.postMessage({
+        source: "verdok-content",
+        type: "VERDOK_API_PRELOCK_RUN",
+        requestId,
+        mode: "s1",
+        targetJabatan: "Pranata Komputer Ahli Pertama",
+        pickOrder: "top",
+        genderFilter: "all",
+        maxSweeps: 1,
+        maxWins: 1,
+        pollDelayMs: 0,
+        filterReq: { url: filterUrl, bodyText: JSON.stringify({ byJenisFormasiId: "1" }), contentType: "application/json" },
+        apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+      });
+      const check = () => {
+        const hit = h.emitted.find((e) => e.type === "VERDOK_API_PRELOCK_RESULT" && e.requestId === requestId);
+        if (hit) resolve(hit);
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+
+  const r1 = await runPreLock("pl-test-1");
+  assert.equal(r1.ok, true);
+  assert.equal(r1.id, "s1-ok-1");
+  assert.deepEqual(lockedIds, ["s1-ok-1"], "must skip nested D-IV items and lock only S-1");
+
+  const r2 = await runPreLock("pl-test-2");
+  assert.equal(r2.ok, false, "won item s1-ok-1 must be evicted from sharedReprobePool so second prelock cannot re-win it");
+  assert.deepEqual(lockedIds, ["s1-ok-1"], "second prelock must not re-lock s1-ok-1 from sharedReprobePool");
+});

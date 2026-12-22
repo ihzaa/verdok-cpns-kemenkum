@@ -371,7 +371,10 @@ test("sidepanel.js reconcilePreLockTabs never closes a tab already on /detail (d
   // Structural verification matching exact guard order in reconcilePreLockTabs
   const fnStart = sidepanelSrc.indexOf("async function reconcilePreLockTabs()");
   assert.ok(fnStart >= 0, "reconcilePreLockTabs must exist");
-  const fnBody = sidepanelSrc.slice(fnStart, fnStart + 4500);
+  const nextFn = sidepanelSrc.indexOf("\n  function ", fnStart + 10);
+  const nextAsyncFn = sidepanelSrc.indexOf("\n  async function ", fnStart + 10);
+  const fnEnd = Math.min(nextFn > 0 ? nextFn : sidepanelSrc.length, nextAsyncFn > 0 ? nextAsyncFn : sidepanelSrc.length);
+  const fnBody = sidepanelSrc.slice(fnStart, fnEnd);
   const detailCheckIdx = fnBody.indexOf('if (st.pageType === "detail")');
   const listTimeoutIdx = fnBody.indexOf("if (ageMs > effectiveTimeoutMs)");
   assert.ok(detailCheckIdx > 0 && listTimeoutIdx > 0, "Both detail check and effectiveTimeoutMs check must exist");

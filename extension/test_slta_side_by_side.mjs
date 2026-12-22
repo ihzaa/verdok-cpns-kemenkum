@@ -944,3 +944,99 @@ test("SLTA side-by-side keeps Age/TMS alert banner and live action/SSCASN toasts
   assert.equal(alertStrip.classList.contains("is-hidden"), true);
   assert.equal(sl.cb.checked, true);
 });
+
+test("SLTA side-by-side hides & closes raw mat-select overlay panels (incl. fixed backdrop) without disturbing dialogs", async () => {
+  const { sandbox, document, body, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  const keyEvents = [];
+  sandbox.KeyboardEvent = class {
+    constructor(type, opts = {}) {
+      this.type = type;
+      this.key = opts.key || "";
+      this.code = opts.code || "";
+      this.keyCode = opts.keyCode || 0;
+      this.which = opts.which || 0;
+      this.bubbles = Boolean(opts.bubbles);
+      this.cancelable = Boolean(opts.cancelable);
+      this.isTrusted = false;
+    }
+  };
+  sandbox.window.getComputedStyle = (el) => {
+    if (el?.classList?.contains?.("cdk-overlay-backdrop")) {
+      return { position: "fixed", display: "block", visibility: "visible" };
+    }
+    return { position: "static", display: "block", visibility: "visible" };
+  };
+
+  buildSltaDetailDom(body, { openViewers: true });
+
+  // Simulate a stale open Angular Material <mat-select> panel with a position: fixed transparent backdrop
+  const cdkContainer = new StubElement("div", { className: "cdk-overlay-container" });
+  const backdrop = new StubElement("div", {
+    className: "cdk-overlay-backdrop cdk-overlay-transparent-backdrop",
+  });
+  Object.defineProperty(backdrop, "offsetParent", { get: () => null, configurable: true });
+  const cdkPane = new StubElement("div", { className: "cdk-overlay-pane" });
+  cdkPane.previousElementSibling = backdrop;
+  const selectPanel = new StubElement("div", {
+    className: "mat-select-panel",
+    role: "listbox",
+  });
+  selectPanel.appendChild(new StubElement("mat-option", { role: "option", textContent: "-- Pilih Alasan --" }));
+  cdkPane.appendChild(selectPanel);
+  cdkContainer.appendChild(backdrop);
+  cdkContainer.appendChild(cdkPane);
+  body.appendChild(cdkContainer);
+
+  selectPanel.addEventListener("keydown", (ev) => {
+    keyEvents.push(ev);
+  });
+  backdrop.onClick = () => {
+    cdkPane.remove();
+    backdrop.remove();
+  };
+
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+
+  // 1) Injected CSS must hide raw mat-select panels & transparent backdrops inside Mode 2 PDF (unless a dialog is open)
+  const styleEl = document.getElementById("verdok-copilot-styles");
+  assert.ok(styleEl, "style element must be injected");
+  assert.match(
+    styleEl.textContent,
+    /body\.verdok-sbs-open\s+\.cdk-overlay-container:not\(:has\([^)]*mat-dialog-container[^)]*\)\)\s+\.cdk-overlay-pane:has\(\.mat-select-panel/,
+    "CSS must hide raw mat-select-panel overlays when Mode 2 PDF is open and no dialog is open"
+  );
+  assert.match(
+    styleEl.textContent,
+    /\.cdk-overlay-backdrop\.cdk-overlay-transparent-backdrop/,
+    "CSS must suppress transparent mat-select backdrops when Mode 2 PDF is open"
+  );
+
+  // 2) Stale mat-select panel must be closed with Escape (keyCode 27) AND fixed backdrop click
+  assert.ok(keyEvents.length >= 1, "Escape event must be dispatched to stale select panel");
+  assert.equal(keyEvents[0].key, "Escape");
+  assert.equal(keyEvents[0].keyCode, 27);
+  assert.equal(keyEvents[0].which, 27);
+  assert.equal(backdrop.clicks, 1, "position: fixed transparent backdrop must be clicked even though offsetParent is null");
+  assert.equal(body.querySelector(".mat-select-panel"), null, "stale mat-select-panel must be removed");
+
+  // 3) Dark backdrop + mat-dialog-container must NOT be closed when opening Mode 2 PDF
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: false });
+  const darkBackdrop = new StubElement("div", {
+    className: "cdk-overlay-backdrop cdk-overlay-dark-backdrop",
+  });
+  Object.defineProperty(darkBackdrop, "offsetParent", { get: () => null, configurable: true });
+  const dialogPane = new StubElement("div", { className: "cdk-overlay-pane" });
+  dialogPane.previousElementSibling = darkBackdrop;
+  const dialogBox = new StubElement("div", { className: "mat-dialog-container", role: "dialog" });
+  dialogPane.appendChild(dialogBox);
+  cdkContainer.appendChild(darkBackdrop);
+  cdkContainer.appendChild(dialogPane);
+  let darkClicks = 0;
+  darkBackdrop.onClick = () => { darkClicks += 1; };
+
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.equal(darkClicks, 0, "dark dialog backdrop must never be clicked when entering Mode 2 PDF");
+  assert.ok(body.querySelector(".mat-dialog-container"), "open mat-dialog-container must remain intact");
+});

@@ -481,7 +481,7 @@
     });
   }
 
-  const STYLE_VERSION = "2026-12-21-slta-sbs-v8";
+  const STYLE_VERSION = "2026-12-22-slta-sbs-v9";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -1652,6 +1652,14 @@
         color: #fee2e2;
       }
       body.verdok-sbs-prefetching-select .cdk-overlay-container {
+        opacity: 0 !important;
+        pointer-events: none !important;
+      }
+      body.verdok-sbs-open .cdk-overlay-container:not(:has(.mat-dialog-container, .mat-mdc-dialog-container, [role="dialog"], [role="alertdialog"])) .cdk-overlay-pane:has(.mat-select-panel, .mat-mdc-select-panel, [role="listbox"]),
+      body.verdok-sbs-open .cdk-overlay-container:not(:has(.mat-dialog-container, .mat-mdc-dialog-container, [role="dialog"], [role="alertdialog"])) .cdk-overlay-pane.mat-select-panel,
+      body.verdok-sbs-open .cdk-overlay-container:not(:has(.mat-dialog-container, .mat-mdc-dialog-container, [role="dialog"], [role="alertdialog"])) .cdk-overlay-pane.mat-mdc-select-panel,
+      body.verdok-sbs-open .cdk-overlay-container:not(:has(.mat-dialog-container, .mat-mdc-dialog-container, [role="dialog"], [role="alertdialog"])) .cdk-overlay-pane[role="listbox"],
+      body.verdok-sbs-open .cdk-overlay-container:not(:has(.mat-dialog-container, .mat-mdc-dialog-container, [role="dialog"], [role="alertdialog"])) .cdk-overlay-backdrop.cdk-overlay-transparent-backdrop {
         opacity: 0 !important;
         pointer-events: none !important;
       }
@@ -4851,12 +4859,69 @@
 
   function closeOpenSelectOverlay(panel) {
     try {
-      const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+      sbsSuppressEscapeUntil = Math.max(sbsSuppressEscapeUntil, Date.now() + 250);
+      const esc = new KeyboardEvent("keydown", {
+        key: "Escape",
+        code: "Escape",
+        keyCode: 27,
+        which: 27,
+        bubbles: true,
+        cancelable: true,
+      });
       panel?.dispatchEvent?.(esc);
       document.dispatchEvent?.(esc);
-      const backdrop = document.querySelector?.(".cdk-overlay-backdrop");
-      if (backdrop && backdrop.offsetParent !== null) {
+
+      // Angular CDK backdrops use position: fixed so offsetParent is always null in real browsers;
+      // use isElementVisibleForAction() and prefer the transparent backdrop tied to the select pane.
+      const pane = panel?.closest?.(".cdk-overlay-pane") || null;
+      const prevSibling = pane?.previousElementSibling || null;
+      const prevBackdrop =
+        prevSibling?.classList?.contains?.("cdk-overlay-backdrop") &&
+        !prevSibling.classList?.contains?.("cdk-overlay-dark-backdrop")
+          ? prevSibling
+          : null;
+      const allBackdrops = Array.from(document.querySelectorAll?.(".cdk-overlay-backdrop") || []);
+      const transparentBackdrops = allBackdrops.filter((b) =>
+        b?.classList?.contains?.("cdk-overlay-transparent-backdrop")
+      );
+      const fallbackBackdrop = allBackdrops[0] || document.querySelector?.(".cdk-overlay-backdrop") || null;
+      const backdrop =
+        prevBackdrop ||
+        transparentBackdrops[transparentBackdrops.length - 1] ||
+        (fallbackBackdrop && !fallbackBackdrop.classList?.contains?.("cdk-overlay-dark-backdrop")
+          ? fallbackBackdrop
+          : null);
+      if (backdrop && isElementVisibleForAction(backdrop)) {
         backdrop.click?.();
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+
+  function closeStaleMatSelectOverlays() {
+    try {
+      const hasDialog = Array.from(
+        document.querySelectorAll?.(".cdk-overlay-pane") || []
+      ).some((pane) => {
+        if (!pane || isInsideSltaSbsOverlay(pane)) return false;
+        if (isDialogContainerElement(pane)) return true;
+        return Boolean(
+          pane.querySelector?.('.mat-dialog-container, .mat-mdc-dialog-container, [role="dialog"], [role="alertdialog"]')
+        );
+      });
+      if (hasDialog) return;
+      const selectPanels = Array.from(
+        document.querySelectorAll?.('.mat-select-panel, .mat-mdc-select-panel, [role="listbox"]') || []
+      ).filter(
+        (p) =>
+          p &&
+          Boolean(p.closest?.(".cdk-overlay-container")) &&
+          !isInsideSltaSbsOverlay(p) &&
+          isElementVisibleForAction(p)
+      );
+      for (const panel of selectPanels) {
+        closeOpenSelectOverlay(panel);
       }
     } catch {
       // ignore cleanup errors
@@ -5041,49 +5106,69 @@
     };
 
     let opened = findOwnedPanelById();
-    if (!opened) {
-      if (sbsLoadingOptionsKinds.size > 0) {
-        await waitForCondition(() => sbsLoadingOptionsKinds.size === 0, 1500, 30);
+    if (!opened && sbsLoadingOptionsKinds.size > 0) {
+      await waitForCondition(() => sbsLoadingOptionsKinds.size === 0, 1500, 30);
+      opened = findOwnedPanelById();
+    }
+    const shouldHideDuringAutoSelect =
+      !opened &&
+      isSltaSbsOverlayVisible() &&
+      !document.body?.classList?.contains?.("verdok-sbs-prefetching-select");
+    if (shouldHideDuringAutoSelect) {
+      document.body?.classList?.add?.("verdok-sbs-prefetching-select");
+    }
+    try {
+      if (!opened) {
+        selectEl.scrollIntoView?.({ block: "nearest" });
+        const triggerEl = selectEl.querySelector?.(".mat-select-trigger") || selectEl;
+        triggerEl.click();
+        opened = await waitForCondition(findTargetPanel, 1500, 30);
       }
-      selectEl.scrollIntoView?.({ block: "nearest" });
-      const triggerEl = selectEl.querySelector?.(".mat-select-trigger") || selectEl;
-      triggerEl.click();
-      opened = await waitForCondition(findTargetPanel, 1500, 30);
+      if (!opened) {
+        const stray = findTargetPanel();
+        if (stray?.panel) closeOpenSelectOverlay(stray.panel);
+        return { ok: false, reason: `Panel opsi Alasan Tidak Valid tidak muncul pada kartu ${cardLabel}.` };
+      }
+
+      const { panel, options } = opened;
+      const findOptionWith = (matcher) =>
+        options.find((opt) => {
+          if (opt.getAttribute?.("aria-disabled") === "true") return false;
+          const optSpan = opt.querySelector?.(".mat-option-text");
+          const txt = normalizeOptionText(optSpan ? optSpan.textContent : opt.textContent);
+          return matcher(txt, targetOption);
+        });
+      const targetOpt = findOptionWith(optionTextsEqual) || findOptionWith(optionMatchesTarget);
+
+      if (!targetOpt) {
+        closeOpenSelectOverlay(panel);
+        await waitForCondition(
+          () => !document.contains?.(panel) || panel.offsetParent === null,
+          400,
+          25
+        );
+        return {
+          ok: false,
+          reason: `Opsi "${targetOption}" tidak ditemukan di dropdown ${cardLabel} (${options.length} opsi).`,
+        };
+      }
+
+      const optSpan = targetOpt.querySelector?.(".mat-option-text");
+      const chosenText = normalizeOptionText(optSpan ? optSpan.textContent : targetOpt.textContent);
+      targetOpt.click();
+
+      await waitForCondition(
+        () => !document.contains?.(panel) || panel.offsetParent === null,
+        500,
+        25
+      );
+
+      return { ok: true, selected: chosenText, alreadySelected: false };
+    } finally {
+      if (shouldHideDuringAutoSelect) {
+        document.body?.classList?.remove?.("verdok-sbs-prefetching-select");
+      }
     }
-    if (!opened) {
-      return { ok: false, reason: `Panel opsi Alasan Tidak Valid tidak muncul pada kartu ${cardLabel}.` };
-    }
-
-    const { panel, options } = opened;
-    const findOptionWith = (matcher) =>
-      options.find((opt) => {
-        if (opt.getAttribute?.("aria-disabled") === "true") return false;
-        const optSpan = opt.querySelector?.(".mat-option-text");
-        const txt = normalizeOptionText(optSpan ? optSpan.textContent : opt.textContent);
-        return matcher(txt, targetOption);
-      });
-    const targetOpt = findOptionWith(optionTextsEqual) || findOptionWith(optionMatchesTarget);
-
-    if (!targetOpt) {
-      sbsSuppressEscapeUntil = Date.now() + 250;
-      closeOpenSelectOverlay(panel);
-      return {
-        ok: false,
-        reason: `Opsi "${targetOption}" tidak ditemukan di dropdown ${cardLabel} (${options.length} opsi).`,
-      };
-    }
-
-    const optSpan = targetOpt.querySelector?.(".mat-option-text");
-    const chosenText = normalizeOptionText(optSpan ? optSpan.textContent : targetOpt.textContent);
-    targetOpt.click();
-
-    await waitForCondition(
-      () => !document.contains?.(panel) || panel.offsetParent === null,
-      500,
-      25
-    );
-
-    return { ok: true, selected: chosenText, alreadySelected: false };
   }
 
   function normalizeSpace(s) {
@@ -9019,24 +9104,46 @@
     }
     sbsAutoLoadedOptionKeys.add(sel.cacheKey);
     sbsLoadingOptionsKinds.add(kind);
-    if (silent) document.body?.classList?.add?.("verdok-sbs-prefetching-select");
+    const shouldAddHideClass =
+      Boolean(silent) && !document.body?.classList?.contains?.("verdok-sbs-prefetching-select");
+    if (shouldAddHideClass) document.body?.classList?.add?.("verdok-sbs-prefetching-select");
+    let openedPanel = null;
     try {
       sel.el.click?.();
       const found = await waitForCondition(() => findOpenedMatSelectPanel(sel.el), 1200, 40);
+      openedPanel = found?.panel || null;
       if (found?.options?.length) {
         const list = found.options
           .map((o) => normalizeOptionText(o.textContent || o.innerText || ""))
           .filter(Boolean)
           .map((t) => ({ value: t, text: t }));
         sbsMatSelectOptionsCache.set(sel.cacheKey, list);
-        sbsSuppressEscapeUntil = Date.now() + 250;
         closeOpenSelectOverlay(found.panel);
+        await waitForCondition(
+          () => !document.contains?.(found.panel) || found.panel.offsetParent === null,
+          400,
+          25
+        );
         scheduleSltaSbsSync(30);
         return true;
       }
       return false;
     } finally {
-      if (silent) document.body?.classList?.remove?.("verdok-sbs-prefetching-select");
+      const panelToClose =
+        openedPanel && document.contains?.(openedPanel) && openedPanel.offsetParent !== null
+          ? openedPanel
+          : !openedPanel
+            ? findOpenedMatSelectPanel(sel.el)?.panel || null
+            : null;
+      if (panelToClose) {
+        closeOpenSelectOverlay(panelToClose);
+        await waitForCondition(
+          () => !document.contains?.(panelToClose) || panelToClose.offsetParent === null,
+          300,
+          25
+        );
+      }
+      if (shouldAddHideClass) document.body?.classList?.remove?.("verdok-sbs-prefetching-select");
       sbsLoadingOptionsKinds.delete(kind);
       // Kick sync so a second invalid card (if any) can preload next in sequence
       if (sltaSideBySideEnabled && isSltaSbsOverlayVisible()) {
@@ -9068,27 +9175,57 @@
     }
     const targetText = normalizeOptionText(selectedValue);
     if (!targetText) return { ok: false, reason: "Opsi kosong." };
-    sel.el.click?.();
-    const found = await waitForCondition(() => findOpenedMatSelectPanel(sel.el), 1200, 40);
-    if (!found?.options?.length) {
-      showSbsToast(`⚠ Opsi dropdown ${docLabel} tidak terbuka`, "error");
-      return { ok: false, reason: "Opsi dropdown SSCASN tidak terbuka." };
+    const shouldAddHideClass = !document.body?.classList?.contains?.("verdok-sbs-prefetching-select");
+    if (shouldAddHideClass) document.body?.classList?.add?.("verdok-sbs-prefetching-select");
+    let openedPanel = null;
+    try {
+      sel.el.click?.();
+      const found = await waitForCondition(() => findOpenedMatSelectPanel(sel.el), 1200, 40);
+      openedPanel = found?.panel || null;
+      if (!found?.options?.length) {
+        showSbsToast(`⚠ Opsi dropdown ${docLabel} tidak terbuka`, "error");
+        return { ok: false, reason: "Opsi dropdown SSCASN tidak terbuka." };
+      }
+      const matchOpt =
+        found.options.find((o) => optionTextsEqual(o.textContent || o.innerText || "", targetText)) ||
+        found.options.find((o) => optionMatchesTarget(o.textContent || o.innerText || "", targetText));
+      if (!matchOpt) {
+        closeOpenSelectOverlay(found.panel);
+        await waitForCondition(
+          () => !document.contains?.(found.panel) || found.panel.offsetParent === null,
+          400,
+          25
+        );
+        showSbsToast(`⚠ Opsi "${targetText}" tidak ditemukan`, "error");
+        return { ok: false, reason: `Opsi "${targetText}" tidak ditemukan.` };
+      }
+      matchOpt.click?.();
+      await waitForCondition(
+        () => !document.contains?.(found.panel) || found.panel.offsetParent === null,
+        400,
+        25
+      );
+      scheduleSltaSbsSync(40);
+      const picked = normalizeOptionText(matchOpt.textContent || matchOpt.innerText || "");
+      showSbsToast(`✓ Alasan ${docLabel}: ${picked}`, "info");
+      return { ok: true, selected: picked };
+    } finally {
+      const panelToClose =
+        openedPanel && document.contains?.(openedPanel) && openedPanel.offsetParent !== null
+          ? openedPanel
+          : !openedPanel
+            ? findOpenedMatSelectPanel(sel.el)?.panel || null
+            : null;
+      if (panelToClose) {
+        closeOpenSelectOverlay(panelToClose);
+        await waitForCondition(
+          () => !document.contains?.(panelToClose) || panelToClose.offsetParent === null,
+          300,
+          25
+        );
+      }
+      if (shouldAddHideClass) document.body?.classList?.remove?.("verdok-sbs-prefetching-select");
     }
-    const matchOpt =
-      found.options.find((o) => optionTextsEqual(o.textContent || o.innerText || "", targetText)) ||
-      found.options.find((o) => optionMatchesTarget(o.textContent || o.innerText || "", targetText));
-    if (!matchOpt) {
-      sbsSuppressEscapeUntil = Date.now() + 250;
-      closeOpenSelectOverlay(found.panel);
-      showSbsToast(`⚠ Opsi "${targetText}" tidak ditemukan`, "error");
-      return { ok: false, reason: `Opsi "${targetText}" tidak ditemukan.` };
-    }
-    matchOpt.click?.();
-    await sleep(60);
-    scheduleSltaSbsSync(40);
-    const picked = normalizeOptionText(matchOpt.textContent || matchOpt.innerText || "");
-    showSbsToast(`✓ Alasan ${docLabel}: ${picked}`, "info");
-    return { ok: true, selected: picked };
   }
 
   function clickRealHighlightAction(viewerEl, action) {
@@ -9471,6 +9608,9 @@
     overlay.appendChild(toastStack);
     document.body.appendChild(overlay);
     document.body?.classList?.add?.("verdok-sbs-open");
+    if (sbsLoadingOptionsKinds.size === 0 && sbsAutoSelectingTmsCount === 0) {
+      closeStaleMatSelectOverlays();
+    }
 
     if (sbsSavedBodyOverflow === null && document.body?.style) {
       sbsSavedBodyOverflow = document.body.style.overflow || "";

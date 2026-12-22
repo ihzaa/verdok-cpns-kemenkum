@@ -11,10 +11,18 @@ const sidepanelHtml = fs.readFileSync(path.join(__dirname, "sidepanel.html"), "u
 
 function createStubEl(id) {
   const classes = new Set();
+  const children = [];
+  const attrs = new Map();
   return {
     id,
     textContent: "",
+    className: "",
+    title: "",
     dataset: {},
+    children,
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k); },
+    appendChild(child) { children.push(child); return child; },
     classList: {
       add(c) { classes.add(c); },
       remove(c) { classes.delete(c); },
@@ -38,6 +46,10 @@ function loadSidepanelHarness() {
     ["dailyCounterTms", createStubEl("dailyCounterTms")],
     ["dailyCounterMeta", createStubEl("dailyCounterMeta")],
     ["btnResetDailyCounter", createStubEl("btnResetDailyCounter")],
+    ["btnToggleDailyLog", createStubEl("btnToggleDailyLog")],
+    ["dailyCounterLogPanel", createStubEl("dailyCounterLogPanel")],
+    ["dailyLogCount", createStubEl("dailyLogCount")],
+    ["dailyLogList", createStubEl("dailyLogList")],
   ]);
   const storageData = {};
   const sandbox = {
@@ -179,4 +191,65 @@ test("content.js records daily counter on SUBMIT VERIFIKASI and respects guard/c
   assert.match(contentCode, /commitPendingDetailSubmitIfActive\(\);/);
   assert.match(bgCode, /if \(msg\?\.type === "VERDOK_DAILY_SUBMIT_COMMIT"\)/);
   assert.match(bgCode, /chrome\.storage\.local\.remove\("verdokPendingDetailSubmit"\)/);
+});
+
+test("sidepanel.html includes collapsible daily counter log controls", () => {
+  assert.match(sidepanelHtml, /id="btnToggleDailyLog"/);
+  assert.match(sidepanelHtml, /id="dailyCounterLogPanel"/);
+  assert.match(sidepanelHtml, /id="dailyLogSearch"/);
+  assert.match(sidepanelHtml, /id="dailyLogList"/);
+  assert.match(sidepanelHtml, /id="btnExportDailyLog"/);
+});
+
+test("daily log sorts newest first, filters by status/query, renders rows, and builds CSV", () => {
+  const { sp, elements } = loadSidepanelHarness();
+  const t1 = new Date(2026, 11, 22, 8, 5, 3);
+  const t2 = new Date(2026, 11, 22, 11, 34, 9);
+  const t3 = new Date(2026, 11, 22, 11, 45, 59);
+
+  sp.recordDailyProcessed({ nik: "3201000000000001", hasTms: false, mode: "slta" }, t1);
+  sp.recordDailyProcessed({ nik: "3201000000000002", hasTms: true, mode: "s1" }, t2);
+  sp.recordDailyProcessed({ nik: "3201000000000003", hasTms: false, mode: "slta" }, t3);
+
+  assert.equal(sp.formatDailyLogTime(t1.getTime()), "08:05:03");
+  assert.equal(sp.formatDailyLogTime(0), "—");
+
+  const all = sp.getDailyCounterLogEntries({ filter: "ALL", query: "" }, t3);
+  assert.deepEqual(
+    Array.from(all, (r) => r.key),
+    ["3201000000000003", "3201000000000002", "3201000000000001"]
+  );
+
+  const onlyTms = sp.getDailyCounterLogEntries({ filter: "TMS", query: "" }, t3);
+  assert.equal(onlyTms.length, 1);
+  assert.equal(onlyTms[0].key, "3201000000000002");
+
+  const byTime = sp.getDailyCounterLogEntries({ filter: "ALL", query: "11:34" }, t3);
+  assert.equal(byTime.length, 1);
+  assert.equal(byTime[0].key, "3201000000000002");
+
+  // Collapsed by default: no DOM rows rendered
+  assert.equal(elements.get("dailyCounterLogPanel").classList.contains("hidden"), true);
+  assert.equal(elements.get("dailyLogList").children.length, 0);
+
+  // Expanding renders 3 rows newest first
+  sp.setDailyLogOpen(true, t3);
+  assert.equal(elements.get("dailyCounterLogPanel").classList.contains("hidden"), false);
+  assert.equal(elements.get("btnToggleDailyLog").textContent, "Tutup Log");
+  assert.equal(elements.get("btnToggleDailyLog").getAttribute("aria-expanded"), "true");
+  assert.equal(elements.get("dailyLogList").children.length, 3);
+  assert.equal(elements.get("dailyLogList").children[0].children[0].textContent, "3201000000000003");
+  assert.equal(elements.get("dailyLogList").children[0].children[1].children[2].textContent, "11:45:59");
+  assert.match(elements.get("dailyLogCount").textContent, /3 entri hari ini/);
+
+  const csv = sp.buildDailyCounterCsv(all, "2026-12-22");
+  assert.equal(
+    csv,
+    [
+      "tanggal,jam,key,status,mode",
+      "2026-12-22,11:45:59,3201000000000003,MS,SLTA",
+      "2026-12-22,11:34:09,3201000000000002,TMS,S-1",
+      "2026-12-22,08:05:03,3201000000000001,MS,SLTA",
+    ].join("\r\n")
+  );
 });

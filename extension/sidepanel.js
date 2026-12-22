@@ -1108,6 +1108,14 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
       jabatan = "",
       jenjang = "",
       formasi = "",
+      jenisFormasi = "",
+      lokasiFormasi = "",
+      prodi = "",
+      perguruanTinggi = "",
+      ipk = "",
+      ipkOcrFound = "",
+      tglLulus = "",
+      tahunLulus = "",
       mode = "replace",
       source = "",
       usiaChecks,
@@ -1285,6 +1293,42 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
             ? (typeof $ === "function" ? $("inJabatan")?.value || "" : "") || CURRENT_APPLICANT_META?.jabatan || ""
             : "")
       ).trim();
+      const effJenisFormasi = String(
+        jenisFormasi || (isSameAsActivePanel ? CURRENT_APPLICANT_META?.jenis_formasi || "" : "")
+      ).trim();
+      const effLokasiFormasi = String(
+        lokasiFormasi || (isSameAsActivePanel ? CURRENT_APPLICANT_META?.lokasi_formasi || "" : "")
+      ).trim();
+      const effProdi = String(
+        prodi ||
+          (isSameAsActivePanel
+            ? (typeof $ === "function" ? $("inProdi")?.value || "" : "") || CURRENT_APPLICANT_META?.prodi || ""
+            : "")
+      ).trim();
+      const effPerguruanTinggi = String(
+        perguruanTinggi || (isSameAsActivePanel ? CURRENT_APPLICANT_META?.perguruan_tinggi || "" : "")
+      ).trim();
+      const effIpk = String(
+        ipk ||
+          (isSameAsActivePanel
+            ? (typeof $ === "function" ? $("inIpk")?.value || "" : "") || CURRENT_APPLICANT_META?.ipk || ""
+            : "")
+      ).trim();
+      const effIpkOcrFound =
+        typeof trSourceData?.checks?.ipk_found === "number" && Number.isFinite(trSourceData.checks.ipk_found)
+          ? String(trSourceData.checks.ipk_found)
+          : String(ipkOcrFound || "").trim();
+      const effTglLulus = String(
+        tglLulus ||
+          (isSameAsActivePanel
+            ? (typeof $ === "function" ? $("inTglLulus")?.value || "" : "") || CURRENT_APPLICANT_META?.tgl_lulus || ""
+            : "")
+      ).trim();
+      const effTahunLulus = String(
+        tahunLulus ||
+          (isSameAsActivePanel ? CURRENT_APPLICANT_META?.tahun_lulus || "" : "") ||
+          (effTglLulus ? effTglLulus.slice(0, 4) : "")
+      ).trim();
       const inspectorPayload = {
         type: "UPDATE_FLOATING_INSPECTOR",
         applicantKey: cleanKey,
@@ -1292,6 +1336,14 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
         ...(effApplicantTglLahir ? { applicantTglLahir: effApplicantTglLahir } : {}),
         ...(effApplicantTglLahirIjazah ? { applicantTglLahirIjazah: effApplicantTglLahirIjazah } : {}),
         ...(effJabatan ? { jabatan: effJabatan } : {}),
+        ...(effJenisFormasi ? { jenisFormasi: effJenisFormasi } : {}),
+        ...(effLokasiFormasi ? { lokasiFormasi: effLokasiFormasi } : {}),
+        ...(effProdi ? { prodi: effProdi } : {}),
+        ...(effPerguruanTinggi ? { perguruanTinggi: effPerguruanTinggi } : {}),
+        ...(effIpk ? { ipk: effIpk } : {}),
+        ...(effIpkOcrFound ? { ipkOcrFound: effIpkOcrFound } : {}),
+        ...(effTglLulus ? { tglLulus: effTglLulus } : {}),
+        ...(effTahunLulus ? { tahunLulus: effTahunLulus } : {}),
         ...(hasProdiOcrInfo ? { prodiOcrFound: effProdiOcrFound, prodiOcrChecked: true } : {}),
         jenjang,
         formasi: effFormasi,
@@ -1533,6 +1585,15 @@ function runVerification(opts = {}) {
       jabatan,
       jenjang,
       formasi,
+      jenisFormasi: (targetCtx ? targetCtx.meta?.jenis_formasi : CURRENT_APPLICANT_META?.jenis_formasi) || "",
+      lokasiFormasi: (targetCtx ? targetCtx.meta?.lokasi_formasi : CURRENT_APPLICANT_META?.lokasi_formasi) || "",
+      prodi,
+      perguruanTinggi: (targetCtx ? targetCtx.meta?.perguruan_tinggi : CURRENT_APPLICANT_META?.perguruan_tinggi) || "",
+      ipk,
+      tglLulus,
+      tahunLulus:
+        (targetCtx ? targetCtx.meta?.tahun_lulus : CURRENT_APPLICANT_META?.tahun_lulus) ||
+        (tglLulus ? tglLulus.slice(0, 4) : ""),
       mode: "merge_source",
       source: "biodata",
       usiaChecks,
@@ -2368,11 +2429,21 @@ async function sendFileToOcr(file, options = {}) {
       const scanCardKind = resolveTmsGuardDocCardKind(fromDoc.docType || docType, data);
       const scanKey = CURRENT_SSCASN_IDENTITY?.nik || CURRENT_APPLICANT_META?.no_register || "";
       if (scanCardKind && scanKey) {
+        const effScanJenjang =
+          effDocType === "transkrip_slta"
+            ? "SLTA"
+            : effDocType === "transkrip"
+              ? inferJenjang(
+                  ($("inProdi")?.value || CURRENT_APPLICANT_META?.prodi || "").trim(),
+                  ($("inJabatan")?.value || CURRENT_APPLICANT_META?.jabatan || "").trim()
+                )
+              : "";
         await pushTmsGuardContextToTab(options.tabId, {
           applicantKey: scanKey,
           applicantNama: CURRENT_SSCASN_IDENTITY?.nama || "",
           applicantTglLahir: $("inTglKtp")?.value || CURRENT_SSCASN_IDENTITY?.tgl_lahir || "",
           applicantTglLahirIjazah: $("inTglIjazah")?.value || CURRENT_SSCASN_IDENTITY?.tgl_lahir_ijazah || "",
+          ...(effScanJenjang ? { jenjang: effScanJenjang } : {}),
           mode: "merge_source",
           source: `doc:${scanCardKind}`,
           docData: data,
@@ -4280,6 +4351,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           applicantTglLahirIjazah: sscasnIdentity?.tgl_lahir_ijazah || ctxIdentity?.tgl_lahir_ijazah || "",
           jabatan,
           jenjang: "S-1",
+          formasi,
+          jenisFormasi: ctxMeta?.jenis_formasi || "",
+          lokasiFormasi: ctxMeta?.lokasi_formasi || "",
+          prodi,
+          perguruanTinggi: perguruanTinggiVal || "",
+          ipk,
+          tglLulus: tglLulusVal || "",
+          tahunLulus: tahunLulusVal || "",
           mode: "replace",
           usiaChecks,
           prodiCheck,

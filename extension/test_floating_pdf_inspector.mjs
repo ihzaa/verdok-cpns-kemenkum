@@ -607,3 +607,136 @@ test("Floating inspector stays hidden on Supervisor (/Supervisor/.../detail) pag
   for (const fn of h2.winListeners.popstate || []) fn();
   assert.equal(h2.document.getElementById("verdok-pdf-inspector"), null);
 });
+
+test("Floating inspector shows complete S-1 details (formasi, lokasi, jurusan, kampus, IPK, lulus, OCR diffs)", async () => {
+  const h = createHarness();
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201014604030001",
+    applicantNama: "SECILIA KARUNIA KAREN",
+    applicantTglLahir: "2003-04-06",
+    jenjang: "S-1",
+    formasi: "Umum",
+    jenisFormasi: "Umum",
+    jabatan: "Pranata Komputer Ahli Pertama",
+    lokasiFormasi: "Kanwil Kemenkum Jawa Barat",
+    prodi: "S-1 Teknik Informatika",
+    prodiOcrFound: "Sistem Informasi",
+    prodiOcrChecked: true,
+    perguruanTinggi: "Universitas Indonesia",
+    ipk: "2.65",
+    ipkOcrFound: "3.40",
+    tglLulus: "2024-08-12",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "Scan Berwarna" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  let card = h.document.getElementById("verdok-pdf-inspector");
+  let appBar = card.querySelector("[data-verdok-fi-applicant]");
+  assert.ok(appBar.querySelector("[data-verdok-fi-applicant-s1]"), "S-1 separator & extra block must render");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="formasi"]').children[0].textContent, "Pranata Komputer Ahli Pertama");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="jenis_formasi"]').textContent, "Umum");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="lokasi_formasi"]').textContent, "Kanwil Kemenkum Jawa Barat");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="prodi"]').children[0].textContent, "S-1 Teknik Informatika");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="prodi_ocr"]').textContent, "OCR: Sistem Informasi");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="perguruan_tinggi"]').textContent, "Universitas Indonesia");
+  assert.equal(appBar.querySelector(".verdok-fi-applicant-ipk").textContent, "2.65");
+  assert.ok(appBar.querySelector(".verdok-fi-applicant-ipk").classList.contains("is-tms"), "IPK < 2.75 must be flagged is-tms");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="ipk_ocr"]').textContent, "OCR: 3.40");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="lulus"]').textContent, "• Lulus: 12 Agustus 2024");
+
+  // Matching prodi & IPK >= 2.75 -> no OCR diff badges, IPK marked is-ms, Cum Laude chip tone
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201014604030002",
+    applicantNama: "DEWI LESTARI",
+    applicantTglLahir: "2002-01-10",
+    jenjang: "S-1",
+    formasi: "Cum Laude",
+    jabatan: "Analis Hukum Ahli Pertama",
+    prodi: "S-1 Ilmu Hukum",
+    prodiOcrFound: "ILMU HUKUM",
+    prodiOcrChecked: true,
+    ipk: "3.85",
+    ipkOcrFound: "3.85",
+    tahunLulus: "2024",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "Scan Berwarna" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  card = h.document.getElementById("verdok-pdf-inspector");
+  appBar = card.querySelector("[data-verdok-fi-applicant]");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="jenis_formasi"]').textContent, "Cum Laude");
+  assert.ok(appBar.querySelector('[data-verdok-fi-applicant-field="jenis_formasi"]').classList.contains("is-cumlaude"));
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="prodi_ocr"]'), null, "Matching prodi must hide OCR diff badge");
+  assert.ok(appBar.querySelector(".verdok-fi-applicant-ipk").classList.contains("is-ms"), "IPK >= 2.75 must be marked is-ms");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="ipk_ocr"]'), null, "Matching IPK must hide OCR diff badge");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="lulus"]').textContent, "• Lulus: 2024");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="lokasi_formasi"]'), null);
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="perguruan_tinggi"]'), null);
+});
+
+test("Floating inspector S-1 card falls back to SSCASN DOM fields when omitted from message", async () => {
+  const h = createHarness();
+  h.body.innerText = [
+    "RINA WIJAYA",
+    "3201014505020004",
+    "JAKARTA, Tgl Lahir Ijazah: 05-05-2002",
+    "Tgl Lahir KTP: 05-05-2002",
+    "Jabatan : Analis Kekayaan Intelektual Ahli Pertama",
+    "Jenis Formasi : Umum",
+    "Lokasi Formasi : Kanwil Kemenkum DKI Jakarta",
+    "Pendidikan : S-1 Hukum",
+    "Perguruan Tinggi : Universitas Padjadjaran",
+    "IPK : 3,52",
+    "Tahun Lulus : 2024",
+  ].join("\n");
+
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201014505020004",
+    applicantNama: "RINA WIJAYA",
+    applicantTglLahir: "2002-05-05",
+    jenjang: "S-1",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  const appBar = h.document.getElementById("verdok-pdf-inspector").querySelector("[data-verdok-fi-applicant]");
+  assert.ok(appBar.querySelector("[data-verdok-fi-applicant-s1]"));
+  assert.equal(appBar.querySelector(".verdok-fi-applicant-ipk").textContent, "3.52");
+  assert.ok(appBar.querySelector(".verdok-fi-applicant-ipk").classList.contains("is-ms"));
+});
+
+test("Floating inspector keeps SLTA applicant strip compact without S-1 extra rows", async () => {
+  const h = createHarness();
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101050001",
+    applicantNama: "BUDI SLTA",
+    applicantTglLahir: "2005-01-01",
+    jenjang: "SLTA",
+    jabatan: "Penjaga Tahanan",
+    prodi: "SLTA/Sederajat",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  const appBar = h.document.getElementById("verdok-pdf-inspector").querySelector("[data-verdok-fi-applicant]");
+  assert.equal(appBar.querySelector("[data-verdok-fi-applicant-s1]"), null);
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="formasi"]'), null);
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="prodi"]'), null);
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="ipk"]'), null);
+});

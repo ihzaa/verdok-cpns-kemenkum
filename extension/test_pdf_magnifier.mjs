@@ -1262,3 +1262,54 @@ test("Prevents double .verdok-mag-stage across stale reload DOM, Angular iframe 
   await sleep(220);
   assert.equal(wrap.querySelectorAll(".verdok-mag-stage").length, 1, "replacing iframe in same wrap must leave strictly 1 stage");
 });
+
+test("Active magnifier toggle label says '✕ Zoom' and auto-magnifier timeout surfaces retry hint", async () => {
+  const body = new StubElement("body");
+  const card = new StubElement("div");
+  card.appendChild(new StubElement("input", { type: "checkbox" }));
+  const wrap = new StubElement("div");
+  const url = "blob:https://verifikasi-sscasn.bkn.go.id/timeout-auto";
+  const iframe = new StubElement("iframe", { src: url });
+  wrap.appendChild(iframe);
+  card.appendChild(wrap);
+  body.appendChild(card);
+
+  let attempt = 0;
+  const h = createHarness(body, {
+    storage: {},
+    blobMap: { [url]: { type: "application/pdf", bytes: "%PDF-1.4 TO" } },
+    renderHandler: () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return { ok: false, error: "Timeout: server lokal sibuk (>20 dtk)" };
+      }
+      return {
+        ok: true,
+        page_count: 1,
+        rendered_count: 1,
+        truncated: false,
+        dpi: 180,
+        pages: [{ page: 1, width: 800, height: 1100, mime: "image/jpeg", base64: "T0s=" }],
+      };
+    },
+  });
+
+  await sleep(220);
+  assert.equal(h.renderCalls.length, 1, "auto-magnifier must attempt render once");
+  const statusEl = wrap.querySelector('[data-verdok-mag-status="1"]');
+  assert.equal(statusEl?.textContent, "Timeout: klik Zoom", "timeout during auto-magnifier must show retry hint");
+  assert.equal(statusEl?.classList.contains("is-error"), true);
+
+  // Mutation must NOT storm-retry after auto-timeout
+  h.emitMutation({ type: "childList", addedNodes: [wrap] });
+  await sleep(160);
+  assert.equal(h.renderCalls.length, 1, "must NOT auto-retry timed-out URL on DOM mutations");
+
+  // Manual click retries and active button displays unambiguous '✕ Zoom'
+  const toggleBtn = wrap.querySelector('[data-verdok-mag-toggle="1"]');
+  toggleBtn.click();
+  await sleep(60);
+  assert.equal(h.renderCalls.length, 2, "manual click must retry after timeout");
+  assert.equal(toggleBtn.textContent, "✕ Zoom", "active magnifier button must read '✕ Zoom' instead of '✕ Tutup'");
+  assert.equal(statusEl?.textContent || "", "");
+});

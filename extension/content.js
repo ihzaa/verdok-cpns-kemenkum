@@ -53,8 +53,8 @@
   const MAG_MAX_ZOOM = 5.0;
   const MAG_CACHE_MAX = 8;
   const MAG_RENDER_DPI = 180;
-  const MAG_FETCH_TIMEOUT_MS = 12000;
-  const MAG_RENDER_TIMEOUT_MS = 15000;
+  const MAG_FETCH_TIMEOUT_MS = 20000;
+  const MAG_RENDER_TIMEOUT_MS = 25000;
   const magnifierRenderCache = new Map();
   const magnifierInFlight = new Map();
   const viewerAnnotatedBase64 = new WeakMap();
@@ -7595,6 +7595,7 @@
       state = {
         active: false,
         loading: false,
+        loadingUrl: "",
         zoom: MAG_DEFAULT_ZOOM,
         url: "",
         stageEl: null,
@@ -7823,10 +7824,12 @@
     if (toggleBtn) {
       if (state.active) {
         toggleBtn.classList.add("is-active");
-        toggleBtn.textContent = "✕ Tutup";
+        toggleBtn.textContent = "✕ Zoom";
+        toggleBtn.setAttribute?.("title", "Matikan kaca pembesar (kembali ke PDF biasa)");
       } else {
         toggleBtn.classList.remove("is-active");
         toggleBtn.textContent = state.loading ? "🔍 ..." : "🔍 Zoom";
+        toggleBtn.setAttribute?.("title", "Kaca Pembesar Cepat ala Windows Magnifier (Esc untuk tutup)");
       }
     }
     if (zoomGroup) {
@@ -7980,6 +7983,7 @@
     state.reqSeq += 1;
     state.active = false;
     state.loading = false;
+    state.loadingUrl = "";
     state.lastPointer = null;
     state.pageEls = [];
     state.lockedWidth = 0;
@@ -8096,17 +8100,24 @@
     let rendered = magnifierRenderCache.get(activeUrl) || null;
     if (!rendered) {
       state.loading = true;
+      state.loadingUrl = activeUrl;
       syncMagnifierControlsUi(viewerEl, "", false);
       const res = await fetchOrRenderMagnifierPages(viewerEl, activeUrl);
       if (state.reqSeq !== reqSeq) return false;
       if (!res?.ok || !res.rendered) {
         state.loading = false;
+        state.loadingUrl = "";
         unlockBarWidthIfInactive();
+        const errText = String(res?.error || "");
         if (auto) {
           state.autoFailedUrl = activeUrl;
-          syncMagnifierControlsUi(viewerEl, "", false);
+          if (/timeout/i.test(errText)) {
+            syncMagnifierControlsUi(viewerEl, "Timeout: klik Zoom", true);
+          } else {
+            syncMagnifierControlsUi(viewerEl, "", false);
+          }
         } else {
-          syncMagnifierControlsUi(viewerEl, res?.error || "Server lokal tidak aktif", true);
+          syncMagnifierControlsUi(viewerEl, errText || "Server lokal tidak aktif", true);
         }
         return false;
       }
@@ -8116,12 +8127,14 @@
     if (state.reqSeq !== reqSeq) return false;
     if (auto && !autoPdfMagnifierEnabled) {
       state.loading = false;
+      state.loadingUrl = "";
       unlockBarWidthIfInactive();
       syncMagnifierControlsUi(viewerEl, "", false);
       return false;
     }
     if (typeof document.contains === "function" && !document.contains(viewerEl)) {
       state.loading = false;
+      state.loadingUrl = "";
       return false;
     }
     pruneDetachedMagnifierViewers();
@@ -8221,6 +8234,7 @@
       const parent = viewerEl.parentElement;
       if (!parent) {
         state.loading = false;
+        state.loadingUrl = "";
         unlockBarWidthIfInactive();
         return false;
       }
@@ -8233,6 +8247,7 @@
 
       state.active = true;
       state.loading = false;
+      state.loadingUrl = "";
       state.url = activeUrl;
       state.autoFailedUrl = "";
       state.stageEl = stage;
@@ -8253,6 +8268,7 @@
       return true;
     } catch (err) {
       state.loading = false;
+      state.loadingUrl = "";
       unlockBarWidthIfInactive();
       if (auto) {
         state.autoFailedUrl = activeUrl;
@@ -8300,6 +8316,7 @@
         if (s) {
           s.active = false;
           s.loading = false;
+          s.loadingUrl = "";
           s.lastPointer = null;
           s.pageEls = [];
         }
@@ -10415,7 +10432,8 @@
       }
 
       const magState = magnifierStates.get(iframe);
-      if ((magState?.active || magState?.loading) && magState.url && magState.url !== baseUrl) {
+      const currentMagUrl = magState?.loading ? (magState.loadingUrl || magState.url) : magState?.url;
+      if ((magState?.active || magState?.loading) && currentMagUrl && currentMagUrl !== baseUrl) {
         openPdfMagnifier(iframe, { auto: false });
       } else if (magState?.active && magState.url === baseUrl && prevHash && prevHash !== activeHash) {
         const mPage = activeHash.match(/page=(\d+)/i);

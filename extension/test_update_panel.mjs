@@ -72,6 +72,8 @@ function buildHarness(fetchHandler) {
     return elements.get(id);
   };
   let reloaded = false;
+  const intervals = [];
+  const storageData = {};
 
   const sandbox = {
     URL,
@@ -99,15 +101,27 @@ function buildHarness(fetchHandler) {
       tabs: { query: async () => [], sendMessage: async () => ({}), update: async () => ({}) },
       storage: {
         local: {
-          get: async () => ({}),
-          set: async () => {},
+          get: async (keys) => {
+            if (Array.isArray(keys)) {
+              const out = {};
+              for (const k of keys) if (k in storageData) out[k] = storageData[k];
+              return out;
+            }
+            return { ...storageData };
+          },
+          set: async (obj) => {
+            Object.assign(storageData, obj || {});
+          },
         },
       },
     },
     fetch: fetchHandler,
     setTimeout: () => 1,
     clearTimeout: () => {},
-    setInterval: () => 1,
+    setInterval: (fn, ms) => {
+      intervals.push({ fn, ms });
+      return intervals.length;
+    },
     clearInterval: () => {},
     console,
   };
@@ -116,11 +130,13 @@ function buildHarness(fetchHandler) {
   vm.runInContext(rulesEngineCode, sandbox);
   vm.runInContext(sidepanelCode, sandbox);
 
-  return { getEl, wasReloaded: () => reloaded };
+  return { getEl, wasReloaded: () => reloaded, intervals, storageData };
 }
 
-test("sidepanel.html contains update button and banner controls", () => {
+test("sidepanel.html contains update button, status pill, and banner controls", () => {
   assert.match(sidepanelHtml, /id="btnCheckUpdate"/);
+  assert.match(sidepanelHtml, /id="updateStatusBadge"/);
+  assert.match(sidepanelHtml, /id="updateLastChecked"/);
   assert.match(sidepanelHtml, /id="updateBanner"/);
   assert.match(sidepanelHtml, /id="btnApplyUpdate"/);
   assert.match(sidepanelHtml, /id="btnReloadExtension"/);
@@ -320,6 +336,78 @@ test("auto-check highlights update button silently when OCR comes online", async
 
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(h.getEl("btnCheckUpdate").classList.contains("has-update"), true);
+  assert.equal(h.getEl("updateStatusBadge").classList.contains("is-available"), true);
+  assert.match(h.getEl("updateStatusBadge").textContent, /Update tersedia/i);
   assert.equal(h.getEl("updateBanner").classList.contains("hidden"), false);
   assert.equal(h.getEl("updateBanner").classList.contains("is-available"), true);
+});
+
+test("periodic 5-minute auto-check shows 'Up to date' then switches to 'Update tersedia' without nagging after dismiss", async () => {
+  let payload = {
+    ok: true,
+    mode: "git",
+    branch: "standard",
+    local_commit: "aaaaaaa",
+    remote_commit: "aaaaaaa",
+    update_available: false,
+    can_apply: false,
+    diverged: false,
+    behind_count: 0,
+    commits: [],
+    message: "Sudah versi terbaru (aaaaaaa).",
+  };
+  const h = buildHarness(async (url) => {
+    if (url === "rules_2026.json") {
+      return { ok: true, status: 200, json: async () => RULES };
+    }
+    if (url.endsWith("/health")) {
+      return { ok: true, status: 200, json: async () => ({ status: "ok", commit: "aaaaaaa", version_mode: "git" }) };
+    }
+    if (url.includes("/update/status")) {
+      return { ok: true, status: 200, json: async () => payload };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  });
+
+  const flush = () => new Promise((r) => setTimeout(r, 25));
+  await flush();
+
+  assert.equal(h.getEl("updateStatusBadge").classList.contains("is-ok"), true);
+  assert.match(h.getEl("updateStatusBadge").textContent, /Up to date/i);
+  assert.match(h.getEl("updateLastChecked").textContent, /^Cek \d{2}:\d{2}$/);
+  assert.equal(h.getEl("updateBanner").classList.contains("hidden"), true);
+
+  const poll = h.intervals.find((i) => i.ms === 5 * 60 * 1000);
+  assert.ok(poll, "Expected a 5-minute auto-check interval");
+
+  // Simulate slight timer drift (4m55s elapsed — within 15s grace window)
+  h.storageData.lastAutoUpdateCheckAt = Date.now() - (5 * 60 * 1000 - 5000);
+  payload = {
+    ok: true,
+    mode: "git",
+    branch: "standard",
+    local_commit: "aaaaaaa",
+    remote_commit: "bbbbbbb",
+    update_available: true,
+    can_apply: true,
+    diverged: false,
+    behind_count: 2,
+    commits: ["bbbbbbb feat: baru", "ccccccc fix: bug"],
+    message: "Tersedia 2 commit baru di branch 'standard'.",
+  };
+
+  await poll.fn();
+  await flush();
+  assert.equal(h.getEl("updateStatusBadge").classList.contains("is-available"), true);
+  assert.match(h.getEl("updateStatusBadge").textContent, /Update tersedia \(2\)/i);
+  assert.equal(h.getEl("updateBanner").classList.contains("hidden"), false);
+
+  await h.getEl("btnCloseUpdateBanner").trigger("click");
+  assert.equal(h.getEl("updateBanner").classList.contains("hidden"), true);
+  // Simulate slight timer drift (4m55s elapsed — within 15s grace window)
+  h.storageData.lastAutoUpdateCheckAt = Date.now() - (5 * 60 * 1000 - 5000);
+  await poll.fn();
+  await flush();
+  assert.equal(h.getEl("updateStatusBadge").classList.contains("is-available"), true);
+  assert.equal(h.getEl("updateBanner").classList.contains("hidden"), true);
 });

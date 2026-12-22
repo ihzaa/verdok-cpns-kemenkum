@@ -52,7 +52,7 @@ MAX_ZIP_BYTES = 150 * 1024 * 1024  # 150 MB safety cap
 HTTP_TIMEOUT_STATUS = 12
 HTTP_TIMEOUT_DOWNLOAD = 90
 GIT_TIMEOUT = 90
-CHECK_CACHE_TTL_SECONDS = 900  # 15 minutes for non-forced auto checks
+CHECK_CACHE_TTL_SECONDS = 240  # 4 minutes so 5-min auto checks refresh via ETag
 DEP_FILES = ("ocr-server/pyproject.toml", "ocr-server/uv.lock")
 USER_CONFIG_REL = "data/auto_start_url.json"
 

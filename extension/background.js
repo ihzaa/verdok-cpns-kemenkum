@@ -27,6 +27,42 @@ async function loadBackgroundRules2026() {
 }
 
 const LOCAL_SERVER = "http://127.0.0.1:8765";
+const BANPT_CACHE_TTL_MS = 10 * 24 * 3600 * 1000;
+const BANPT_EMPTY_CACHE_TTL_MS = 30 * 60 * 1000;
+const BANPT_CACHE_MAX_ENTRIES = 500;
+const banptLookupCache = new Map();
+const banptLookupInFlight = new Map();
+
+function buildBanptCacheKey({ perguruanTinggi, prodi, tglLulus, tahunLulus }) {
+  const norm = (s) => String(s || "").trim().replace(/\s+/g, " ").toLowerCase();
+  return `${norm(perguruanTinggi)}|${norm(prodi)}|${norm(tglLulus)}|${norm(tahunLulus)}`;
+}
+
+function getFreshBanptCache(key) {
+  const hit = banptLookupCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts >= hit.ttl) {
+    banptLookupCache.delete(key);
+    return null;
+  }
+  // Refresh LRU insertion order
+  banptLookupCache.delete(key);
+  banptLookupCache.set(key, hit);
+  return hit.value;
+}
+
+function setBanptCache(key, value) {
+  const status = String(value?.lookup?.status || "");
+  if (!value?.ok || !status || status === "error") return;
+  const ttl = status === "not_found" ? BANPT_EMPTY_CACHE_TTL_MS : BANPT_CACHE_TTL_MS;
+  if (banptLookupCache.has(key)) banptLookupCache.delete(key);
+  while (banptLookupCache.size >= BANPT_CACHE_MAX_ENTRIES) {
+    const oldestKey = banptLookupCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    banptLookupCache.delete(oldestKey);
+  }
+  banptLookupCache.set(key, { ts: Date.now(), ttl, value });
+}
 const VERIF_HOST = "verifikasi-sscasn.bkn.go.id";
 const SSO_HOST = "sso-siasn.bkn.go.id";
 const VERIF_LOGIN_URL = `https://${VERIF_HOST}/auth/login`;
@@ -1317,33 +1353,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Nama Perguruan Tinggi kosong." });
         return;
       }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
-      try {
-        const resp = await fetch(`${LOCAL_SERVER}/lookup-akreditasi`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            perguruan_tinggi: perguruanTinggi,
-            prodi: String(msg.prodi || "").trim(),
-            tgl_lulus: String(msg.tglLulus || msg.tgl_lulus || "").trim(),
-            tahun_lulus: String(msg.tahunLulus || msg.tahun_lulus || "").trim(),
-            fetch_rows: true,
-          }),
-          signal: controller.signal,
-        });
-        if (!resp.ok) {
-          sendResponse({ ok: false, error: `Server lokal HTTP ${resp.status}` });
-          return;
-        }
-        const data = await resp.json();
-        sendResponse({ ok: Boolean(data?.ok), pt_info: data?.pt_info || null, lookup: data?.lookup || null });
-      } catch (err) {
-        const msgErr = err?.name === "AbortError" ? "Timeout cek BAN-PT" : "Server OCR lokal tidak aktif";
-        sendResponse({ ok: false, error: msgErr });
-      } finally {
-        clearTimeout(timer);
+      const prodi = String(msg.prodi || "").trim();
+      const tglLulus = String(msg.tglLulus || msg.tgl_lulus || "").trim();
+      const tahunLulus = String(msg.tahunLulus || msg.tahun_lulus || "").trim();
+      const cacheKey = buildBanptCacheKey({ perguruanTinggi, prodi, tglLulus, tahunLulus });
+
+      const cachedVal = getFreshBanptCache(cacheKey);
+      if (cachedVal) {
+        sendResponse({ ...cachedVal, cached: true });
+        return;
       }
+
+      if (banptLookupInFlight.has(cacheKey)) {
+        const shared = await banptLookupInFlight.get(cacheKey);
+        sendResponse(shared);
+        return;
+      }
+
+      const promise = (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 9000);
+        try {
+          const resp = await fetch(`${LOCAL_SERVER}/lookup-akreditasi`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              perguruan_tinggi: perguruanTinggi,
+              prodi,
+              tgl_lulus: tglLulus,
+              tahun_lulus: tahunLulus,
+              fetch_rows: true,
+            }),
+            signal: controller.signal,
+          });
+          if (!resp.ok) {
+            return { ok: false, error: `Server lokal HTTP ${resp.status}` };
+          }
+          const data = await resp.json();
+          const result = {
+            ok: Boolean(data?.ok),
+            pt_info: data?.pt_info || null,
+            lookup: data?.lookup || null,
+          };
+          setBanptCache(cacheKey, result);
+          return result;
+        } catch (err) {
+          const msgErr = err?.name === "AbortError" ? "Timeout cek BAN-PT" : "Server OCR lokal tidak aktif";
+          return { ok: false, error: msgErr };
+        } finally {
+          clearTimeout(timer);
+          banptLookupInFlight.delete(cacheKey);
+        }
+      })();
+
+      banptLookupInFlight.set(cacheKey, promise);
+      sendResponse(await promise);
     })().catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }

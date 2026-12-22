@@ -1352,3 +1352,50 @@ test("keyboard shortcuts 1 (Transkrip) and 2 (Surat Lamaran) toggle Valid/Tidak 
   assert.equal(tr.cb.checked, true, "1 must be ignored on list URL");
   assert.equal(sl.cb.checked, false, "2 must be ignored on list URL");
 });
+
+test("keyboard shortcut Escape clicks Buka Kunci Verifikasi in normal detail mode without interfering with Mode 2 PDF or dialogs", async () => {
+  const { document, body, windowObj, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  buildSltaDetailDom(body, { openViewers: true });
+  const unlockBtn = new StubElement("button", { innerText: "Buka Kunci Verifikasi" });
+  body.appendChild(unlockBtn);
+
+  // 1) Normal detail mode: Escape clicks Buka Kunci Verifikasi
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(unlockBtn.clicks, 1, "Escape must click Buka Kunci Verifikasi on normal detail page");
+
+  // 2) Typing in editable input ignores Escape
+  windowObj.dispatchKeydown("Escape", { tagName: "TEXTAREA" });
+  windowObj.dispatchKeydown("Escape", { tagName: "INPUT" });
+  assert.equal(unlockBtn.clicks, 1, "Escape inside editable targets must be ignored");
+
+  // 3) Open confirmation modal blocks Escape from clicking Buka Kunci Verifikasi
+  const modal = new StubElement("div", { className: "modal show", role: "dialog" });
+  modal.appendChild(new StubElement("button", { innerText: "KONFIRM SETUJU" }));
+  body.appendChild(modal);
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(unlockBtn.clicks, 1, "Escape must not click Buka Kunci Verifikasi while modal is open");
+  modal.remove();
+
+  // 4) Age Guard modal blocks Escape from clicking Buka Kunci Verifikasi
+  const ageGuardModal = new StubElement("div", { id: "verdok-age-guard-modal", role: "dialog" });
+  body.appendChild(ageGuardModal);
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(unlockBtn.clicks, 1, "Escape must not click Buka Kunci Verifikasi while Age Guard modal is open");
+  ageGuardModal.remove();
+
+  // 5) Inside Mode 2 PDF overlay: first Escape exits overlay, second Escape clicks Buka Kunci Verifikasi
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.ok(document.getElementById("verdok-sbs-overlay"));
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null, "first Escape must exit Mode 2 PDF overlay");
+  assert.equal(unlockBtn.clicks, 1, "first Escape exiting Mode 2 PDF must not also click Buka Kunci Verifikasi");
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(unlockBtn.clicks, 2, "second Escape on normal detail page must click Buka Kunci Verifikasi");
+
+  // 6) Non-detail list URL ignores Escape
+  windowObj.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/12345";
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(unlockBtn.clicks, 2, "Escape must be ignored on list URL");
+});

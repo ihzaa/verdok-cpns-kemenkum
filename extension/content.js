@@ -10286,13 +10286,34 @@
     return { ok: true };
   }
 
+  function findDetailUnlockVerifikasiBtn() {
+    return (
+      Array.from(document.querySelectorAll?.('button, a, [role="button"]') || []).find(
+        (b) => isElementVisibleForAction(b) && !findEnclosingDialog(b) && isDetailPageUnlockButton(b)
+      ) || null
+    );
+  }
+
   function handleActionShortcutKeydown(ev) {
     if (!ev || ev.defaultPrevented || ev.isTrusted === false || ev.repeat) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (!isDetailPageUrl()) return;
     const key = String(ev.key || "").toLowerCase();
-    if (key !== "s" && key !== "f" && key !== "1" && key !== "2") return;
+    if (key !== "s" && key !== "f" && key !== "1" && key !== "2" && key !== "escape") return;
     if (isEditableKeyTarget(ev.target)) return;
+
+    if (key === "escape") {
+      if (isSltaSbsOverlayVisible()) return;
+      if (activeMagnifierViewer && magnifierStates.get(activeMagnifierViewer)?.active) return;
+      if (sbsLoadingOptionsKinds.size > 0 || Date.now() < sbsSuppressEscapeUntil) return;
+      if (hasOpenExternalPopupForShortcut() || findConfirmAgreeButton()) return;
+      const unlockBtn = findDetailUnlockVerifikasiBtn();
+      if (!unlockBtn) return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      unlockBtn.click?.();
+      return;
+    }
 
     if (key === "1" || key === "2") {
       if (sbsLoadingOptionsKinds.size > 0) return;

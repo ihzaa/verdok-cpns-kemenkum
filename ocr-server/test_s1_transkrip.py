@@ -19,7 +19,10 @@ from s1_transkrip import (
     evaluate_s1_transkrip_document,
     extract_graduation_date_from_transkrip,
     extract_ipk_enhanced,
+    extract_prodi_from_ocr_entries,
     extract_prodi_from_transkrip,
+    extract_prodi_from_transkrip_with_kind,
+    locate_prodi_in_ocr_entries,
     _adj_line_is_other_prodi_row,
     prodi_matches,
     pt_matches,
@@ -224,6 +227,160 @@ class TestS1TranskripHelpers(unittest.TestCase):
         12. Hukum Ekonomi Syariah 2 A
         """
         self.assertEqual(extract_prodi_from_transkrip(t8), "")
+
+        # UNEJ-style header with BOTH JURUSAN and PROGRAM STUDI: PROGRAM STUDI must win!
+        t9 = """
+        TRANSKRIP
+        JURUSAN : ILMU KOMPUTER   NIM : 212410102050
+        PROGRAM STUDI : TEKNOLOGI INFORMASI   TAHUN MASUK : 2021
+        NAMA : Secilia Karunia Karen   TANGGAL LULUS : 17 JULI 2025
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t9), "TEKNOLOGI INFORMASI")
+        self.assertEqual(extract_prodi_from_transkrip_with_kind(t9), ("TEKNOLOGI INFORMASI", "primary"))
+
+        # Corrupted/dropped value on JURUSAN followed by right-column metadata MUST return "" (never 'TAHUN MASUK : 2021')!
+        t10 = """
+        TRANSKRIP
+        JURUSAN :
+        TAHUN MASUK : 2021
+        TANGGAL LULUS : 17 JULI 2025
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t10), "")
+
+        t11 = """
+        TRANSKRIP
+        JURUSAN NIM : 212410102050
+        TAHUN MASUK : 2021
+        NOMOR IJASAH : 001025592012025100074
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t11), "")
+
+        # Unknown metadata key:value leak must be rejected
+        t12 = """
+        TRANSKRIP
+        PROGRAM STUDI :
+        PERIODE MASUK : 2021
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t12), "")
+
+        # OCR-noisy primary labels
+        t13 = """
+        TRANSKRIP NILAI
+        PR0GRAM STUD1 : Sistem Informasi   TAHUN MASUK : 2020
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t13), "Sistem Informasi")
+        t14 = """
+        TRANSKRIP NILAI
+        PROG. STUDI : Teknik Elektro   NOMOR SERI IJASAH : 2025123456
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t14), "Teknik Elektro")
+
+        # JURUSAN-only transcript still works as secondary fallback
+        t15 = """
+        TRANSKRIP AKADEMIK
+        JURUSAN : ILMU HUKUM
+        NIM : 201900123
+        """
+        self.assertEqual(extract_prodi_from_transkrip_with_kind(t15), ("ILMU HUKUM", "secondary"))
+
+        # Audit edge cases: trailing ': 2021' salvaged, 'PRODI/JURUSAN' accepted, 'Nama :' bleed stripped
+        self.assertEqual(
+            extract_prodi_from_transkrip("TRANSKRIP\nPROGRAM STUDI : TEKNOLOGI INFORMASI : 2021"),
+            "TEKNOLOGI INFORMASI",
+        )
+        self.assertEqual(
+            extract_prodi_from_transkrip("TRANSKRIP\nPROGRAM STUDI / JURUSAN : Ilmu Hukum  Nama : Budi"),
+            "Ilmu Hukum",
+        )
+
+    def test_locate_prodi_in_ocr_entries_two_column(self):
+        def _box(x0, y0, x1, y1):
+            return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+        # Exact UNEJ 2-column layout with separate OCR boxes on 1000x1400 page
+        entries = [
+            (_box(200, 100, 800, 125), "UNIVERSITAS JEMBER", 0.99),
+            (_box(420, 140, 580, 165), "TRANSKRIP", 0.99),
+            (_box(90, 200, 210, 222), "JURUSAN", 0.99),
+            (_box(240, 200, 250, 222), ":", 0.99),
+            (_box(260, 200, 440, 222), "ILMU KOMPUTER", 0.99),
+            (_box(540, 200, 600, 222), "NIM", 0.99),
+            (_box(700, 200, 850, 222), ": 212410102050", 0.99),
+            (_box(90, 232, 230, 254), "PROGRAM STUDI", 0.99),
+            (_box(240, 232, 250, 254), ":", 0.99),
+            (_box(260, 232, 470, 254), "TEKNOLOGI INFORMASI", 0.99),
+            (_box(540, 232, 690, 254), "TAHUN MASUK", 0.99),
+            (_box(700, 232, 760, 254), ": 2021", 0.99),
+            (_box(90, 264, 180, 286), "NAMA", 0.99),
+            (_box(260, 264, 460, 286), "Secilia Karunia Karen", 0.99),
+            (_box(540, 264, 690, 286), "TANGGAL LULUS", 0.99),
+            (_box(700, 264, 850, 286), ": 17 JULI 2025", 0.99),
+        ]
+        res = locate_prodi_in_ocr_entries(entries)
+        self.assertIsNotNone(res)
+        self.assertEqual(res["value"], "TEKNOLOGI INFORMASI")
+        self.assertEqual(res["kind"], "primary")
+        self.assertLess(res["bbox"][2], 500.0)
+        self.assertEqual(extract_prodi_from_ocr_entries(entries), "TEKNOLOGI INFORMASI")
+
+        # Dropped left-column value next to right-column 'TAHUN MASUK : 2021' must return None (never bleed!)
+        dropped_entries = [
+            (_box(90, 200, 210, 222), "JURUSAN", 0.99),
+            (_box(240, 200, 250, 222), ":", 0.99),
+            (_box(540, 200, 690, 222), "TAHUN MASUK", 0.99),
+            (_box(700, 200, 760, 222), ": 2021", 0.99),
+            (_box(90, 232, 180, 254), "NAMA", 0.99),
+            (_box(260, 232, 460, 254), "Secilia Karunia Karen", 0.99),
+            (_box(540, 232, 690, 254), "TANGGAL LULUS", 0.99),
+            (_box(700, 232, 850, 254), ": 17 JULI 2025", 0.99),
+        ]
+        self.assertIsNone(locate_prodi_in_ocr_entries(dropped_entries))
+
+        # Split 2-item label ('PROGRAM' + 'STUDI') + stacked/drifted value in same column
+        split_entries = [
+            (_box(90, 200, 175, 222), "PROGRAM", 0.99),
+            (_box(182, 200, 235, 222), "STUDI", 0.99),
+            (_box(540, 200, 690, 222), "TAHUN MASUK", 0.99),
+            (_box(700, 200, 760, 222), ": 2021", 0.99),
+            (_box(250, 230, 465, 252), "TEKNOLOGI INFORMASI", 0.99),
+            (_box(540, 230, 690, 252), "TANGGAL LULUS", 0.99),
+            (_box(700, 230, 850, 252), ": 17 JULI 2025", 0.99),
+        ]
+        res_split = locate_prodi_in_ocr_entries(split_entries)
+        self.assertIsNotNone(res_split)
+        self.assertEqual(res_split["value"], "TEKNOLOGI INFORMASI")
+        self.assertEqual(res_split["kind"], "primary")
+
+        # Forbidden prefix ('Ketua Program Studi :') must be ignored
+        forbidden_entries = [
+            (_box(90, 200, 160, 222), "Ketua", 0.99),
+            (_box(166, 200, 305, 222), "Program Studi", 0.99),
+            (_box(315, 200, 480, 222), ": Dr. Andi Wijaya", 0.99),
+            (_box(90, 232, 230, 254), "PROGRAM STUDI", 0.99),
+            (_box(240, 232, 420, 254), ": ILMU HUKUM", 0.99),
+        ]
+        res_forb = locate_prodi_in_ocr_entries(forbidden_entries)
+        self.assertIsNotNone(res_forb)
+        self.assertEqual(res_forb["value"], "ILMU HUKUM")
+
+        # evaluate_s1_transkrip_document prefers 2D ocr_entries even when flat text got scrambled
+        pages_info = [{"bgr": None, "quality": {"is_color": True, "color_ratio": 0.1, "is_blurry": False, "blur_score": 250.0}, "ocr_entries": entries}]
+        _, chk, _ = evaluate_s1_transkrip_document(
+            full_text="TRANSKRIP\nJURUSAN :\nTAHUN MASUK : 2021\nIPK : 3.82",
+            page_texts=["TRANSKRIP\nJURUSAN :\nTAHUN MASUK : 2021\nIPK : 3.82"],
+            pages_info=pages_info,
+            page_count=1,
+            quality_summary={"any_color": True, "all_color": True},
+            formasi="Umum",
+            reference={"prodi": "S-1 TEKNOLOGI INFORMASI", "ipk": "3.82"},
+            pdf_sig_info=None,
+            detect_title_fn=lambda *_: (True, "Transkrip Nilai"),
+            detect_qr_fn=None,
+            skl_re=__import__("re").compile(r"skl"),
+            legalisir_re=__import__("re").compile(r"legalisir"),
+        )
+        self.assertEqual(chk["prodi_found"], "TEKNOLOGI INFORMASI")
+        self.assertTrue(chk["prodi_matches_ref"])
 
     def test_extract_graduation_date_from_transkrip(self):
         text = """

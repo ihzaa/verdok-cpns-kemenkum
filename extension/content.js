@@ -199,6 +199,15 @@
     applicantTglLahir: "",
     applicantTglLahirIjazah: "",
     jabatan: "",
+    jenisFormasi: "",
+    lokasiFormasi: "",
+    prodi: "",
+    perguruanTinggi: "",
+    ipk: "",
+    ipkOcrFound: "",
+    tglLulus: "",
+    tahunLulus: "",
+    domS1Scraped: false,
     prodiOcrFound: "",
     prodiOcrChecked: false,
     manualProdiInput: "",
@@ -473,7 +482,7 @@
     });
   }
 
-  const STYLE_VERSION = "2026-12-22-slta-sbs-v9";
+  const STYLE_VERSION = "2026-12-22-slta-sbs-v10";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -1050,6 +1059,79 @@
         border: 1px solid #fde68a;
         font-size: 10px;
         font-weight: 700;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-sep {
+        grid-column: 1 / -1;
+        border-top: 1px dashed #cbd5e1;
+        margin: 3px 0 2px;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-val-sub {
+        font-size: 11px;
+        font-weight: 600;
+        color: #1e293b;
+        line-height: 1.3;
+        word-break: break-word;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-inline {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 3px 5px;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-inline .verdok-fi-applicant-diff {
+        margin-left: 0;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-chip {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 9.5px;
+        font-weight: 700;
+        line-height: 1.35;
+        background: #e2e8f0;
+        color: #334155;
+        border: 1px solid #cbd5e1;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-chip.is-cumlaude {
+        background: #ede9fe;
+        color: #5b21b6;
+        border-color: #c4b5fd;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-chip.is-disabilitas {
+        background: #e0f2fe;
+        color: #075985;
+        border-color: #7dd3fc;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-chip.is-oap {
+        background: #fef3c7;
+        color: #92400e;
+        border-color: #fcd34d;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-ipk {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 800;
+        line-height: 1.25;
+        background: #f1f5f9;
+        color: #0f172a;
+        border: 1px solid #cbd5e1;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-ipk.is-ms {
+        background: #dcfce7;
+        color: #166534;
+        border-color: #86efac;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-ipk.is-tms {
+        background: #fee2e2;
+        color: #991b1b;
+        border-color: #fca5a5;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-meta-note {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #475569;
       }
       #verdok-pdf-inspector .verdok-fi-docs {
         flex-shrink: 0;
@@ -5775,11 +5857,50 @@
     return `${dayNum} ${INSPECTOR_MONTHS_ID[monthIdx]} ${m[1]}`;
   }
 
+  function normalizeInspectorProdiCompare(raw = "") {
+    return String(raw || "")
+      .toLowerCase()
+      .replace(/^(?:program\s+studi|prodi)\s*[:\-]?\s*/i, "")
+      .replace(/^(?:s\s*[-]?\s*[12]|d\s*[-]?\s*(?:iv|iii|4|3)|sarjana(?:\s+terapan)?|diploma\s+(?:iii|iv|3|4))\s+/i, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  }
+
+  function formatInspectorIpk(raw = "") {
+    const s = String(raw ?? "").trim();
+    if (!s) return "";
+    const norm = s.replace(",", ".");
+    const num = parseFloat(norm);
+    if (!Number.isFinite(num) || num <= 0 || num > 4.0) return s;
+    const decMatch = norm.match(/^\d+\.(\d+)$/);
+    if (decMatch && decMatch[1].length >= 3 && !/0$/.test(decMatch[1])) {
+      return num.toFixed(Math.min(3, decMatch[1].length));
+    }
+    return num.toFixed(2);
+  }
+
+  function isS1FloatingInspector() {
+    const jenjangUp = String(floatingInspectorState.jenjang || "").trim().toUpperCase();
+    return Boolean(jenjangUp && jenjangUp !== "SLTA");
+  }
+
   function resolveFloatingInspectorApplicantInfo() {
     let nama = String(floatingInspectorState.applicantNama || "").trim();
     let tglKtp = String(floatingInspectorState.applicantTglLahir || "").trim();
     let tglIjazah = String(floatingInspectorState.applicantTglLahirIjazah || "").trim();
+    let jabatan = String(floatingInspectorState.jabatan || "").trim();
+    let formasi = String(floatingInspectorState.formasi || "").trim();
+    let jenisFormasi = String(floatingInspectorState.jenisFormasi || "").trim();
+    let lokasiFormasi = String(floatingInspectorState.lokasiFormasi || "").trim();
+    let prodi = String(floatingInspectorState.prodi || "").trim();
+    let perguruanTinggi = String(floatingInspectorState.perguruanTinggi || "").trim();
+    let ipk = String(floatingInspectorState.ipk || "").trim();
+    const ipkOcrFound = String(floatingInspectorState.ipkOcrFound || "").trim();
+    const prodiOcrFound = String(floatingInspectorState.prodiOcrFound || "").trim();
+    let tglLulus = String(floatingInspectorState.tglLulus || "").trim();
+    let tahunLulus = String(floatingInspectorState.tahunLulus || "").trim();
     const curKey = String(floatingInspectorState.applicantKey || "").trim();
+    const isS1 = isS1FloatingInspector();
 
     if ((!nama || (!tglKtp && !tglIjazah)) && lastDetailIdentity) {
       const lastKey = String(lastDetailIdentity.applicantKey || "").trim();
@@ -5793,7 +5914,12 @@
       }
     }
 
-    if (!nama || (!tglKtp && !tglIjazah)) {
+    const needExtraS1 =
+      isS1 &&
+      !floatingInspectorState.domS1Scraped &&
+      (!jabatan || !prodi || !ipk || !lokasiFormasi || !perguruanTinggi || !jenisFormasi || (!tglLulus && !tahunLulus));
+
+    if (!nama || (!tglKtp && !tglIjazah) || needExtraS1) {
       try {
         const pd = extractPageData();
         const pdKey = String(pd?.nik || pd?.no_register || "").trim();
@@ -5801,6 +5927,45 @@
           if (!nama && pd?.nama) nama = String(pd.nama).trim();
           if (!tglKtp && pd?.tgl_lahir_ktp) tglKtp = String(pd.tgl_lahir_ktp).trim();
           if (!tglIjazah && pd?.tgl_lahir_ijazah) tglIjazah = String(pd.tgl_lahir_ijazah).trim();
+          if (isS1) {
+            if (!jabatan && pd?.jabatan) {
+              jabatan = String(pd.jabatan).trim();
+              floatingInspectorState.jabatan = jabatan;
+            }
+            if ((!formasi || formasi === "Umum") && pd?.formasi) {
+              formasi = String(pd.formasi).trim();
+              floatingInspectorState.formasi = formasi;
+            }
+            if (!jenisFormasi && pd?.jenis_formasi) {
+              jenisFormasi = String(pd.jenis_formasi).trim();
+              floatingInspectorState.jenisFormasi = jenisFormasi;
+            }
+            if (!lokasiFormasi && pd?.lokasi_formasi) {
+              lokasiFormasi = String(pd.lokasi_formasi).trim();
+              floatingInspectorState.lokasiFormasi = lokasiFormasi;
+            }
+            if (!prodi && pd?.prodi) {
+              prodi = String(pd.prodi).trim();
+              floatingInspectorState.prodi = prodi;
+            }
+            if (!perguruanTinggi && pd?.perguruan_tinggi) {
+              perguruanTinggi = String(pd.perguruan_tinggi).trim();
+              floatingInspectorState.perguruanTinggi = perguruanTinggi;
+            }
+            if (!ipk && pd?.ipk) {
+              ipk = String(pd.ipk).trim();
+              floatingInspectorState.ipk = ipk;
+            }
+            if (!tglLulus && pd?.tgl_ijazah_doc) {
+              tglLulus = String(pd.tgl_ijazah_doc).trim();
+              floatingInspectorState.tglLulus = tglLulus;
+            }
+            if (!tahunLulus && pd?.tahun_lulus) {
+              tahunLulus = String(pd.tahun_lulus).trim();
+              floatingInspectorState.tahunLulus = tahunLulus;
+            }
+            floatingInspectorState.domS1Scraped = true;
+          }
         }
       } catch {
         // ignore DOM extraction errors in minimal/test environments
@@ -5814,12 +5979,54 @@
     const hasDiffIjazah = Boolean(tglKtp && tglIjazah && normPrimary !== normIjazah);
     const tglLahirIjazahDiffDisplay = hasDiffIjazah ? formatInspectorDateIndo(tglIjazah) : "";
 
+    const formasiLabel = jenisFormasi || formasi || "";
+    const normProdi = normalizeInspectorProdiCompare(prodi);
+    const normProdiOcr = normalizeInspectorProdiCompare(prodiOcrFound);
+    const prodiOcrDiff = Boolean(prodiOcrFound && (!normProdi || normProdi !== normProdiOcr));
+
+    const ipkDisplay = formatInspectorIpk(ipk);
+    const ipkOcrDisplay = formatInspectorIpk(ipkOcrFound);
+    const ipkNum = ipk ? parseFloat(String(ipk).replace(",", ".")) : NaN;
+    const ipkOcrNum = ipkOcrFound ? parseFloat(String(ipkOcrFound).replace(",", ".")) : NaN;
+    const ipkStatus = Number.isFinite(ipkNum) && ipkNum > 0 && ipkNum <= 4.0
+      ? ipkNum < 2.75
+        ? "tms"
+        : "ms"
+      : "";
+    const ipkOcrDiff = Boolean(
+      ipkOcrDisplay &&
+        (!ipkDisplay ||
+          !Number.isFinite(ipkNum) ||
+          !Number.isFinite(ipkOcrNum) ||
+          Math.abs(ipkNum - ipkOcrNum) >= 0.005)
+    );
+    const lulusDisplay = tglLulus ? formatInspectorDateIndo(tglLulus) : tahunLulus;
+
     return {
+      isS1,
       nama,
       tglLahir: primaryDob,
       tglLahirIjazah: tglIjazah,
       tglLahirDisplay,
       tglLahirIjazahDiffDisplay,
+      jabatan,
+      formasi,
+      jenisFormasi,
+      formasiLabel,
+      lokasiFormasi,
+      prodi,
+      prodiOcrFound,
+      prodiOcrDiff,
+      perguruanTinggi,
+      ipk,
+      ipkDisplay,
+      ipkStatus,
+      ipkOcrFound,
+      ipkOcrDisplay,
+      ipkOcrDiff,
+      tglLulus,
+      tahunLulus,
+      lulusDisplay,
     };
   }
 
@@ -6073,6 +6280,15 @@
     floatingInspectorState.applicantTglLahir = "";
     floatingInspectorState.applicantTglLahirIjazah = "";
     floatingInspectorState.jabatan = "";
+    floatingInspectorState.jenisFormasi = "";
+    floatingInspectorState.lokasiFormasi = "";
+    floatingInspectorState.prodi = "";
+    floatingInspectorState.perguruanTinggi = "";
+    floatingInspectorState.ipk = "";
+    floatingInspectorState.ipkOcrFound = "";
+    floatingInspectorState.tglLulus = "";
+    floatingInspectorState.tahunLulus = "";
+    floatingInspectorState.domS1Scraped = false;
     floatingInspectorState.prodiOcrFound = "";
     floatingInspectorState.prodiOcrChecked = false;
     floatingInspectorState.manualProdiInput = "";
@@ -6378,39 +6594,135 @@
       return;
     }
 
-    // Core applicant identity strip (Nama & Tanggal Lahir)
+    // Core applicant identity strip (Nama & Tanggal Lahir + complete S-1 details)
     const applicantInfo = resolveFloatingInspectorApplicantInfo();
-    if (applicantInfo.nama || applicantInfo.tglLahirDisplay) {
+    const hasS1Extra = Boolean(
+      applicantInfo.isS1 &&
+        (applicantInfo.jabatan ||
+          applicantInfo.formasiLabel ||
+          applicantInfo.lokasiFormasi ||
+          applicantInfo.prodi ||
+          applicantInfo.prodiOcrFound ||
+          applicantInfo.perguruanTinggi ||
+          applicantInfo.ipkDisplay ||
+          applicantInfo.ipkOcrDisplay ||
+          applicantInfo.lulusDisplay)
+    );
+    if (applicantInfo.nama || applicantInfo.tglLahirDisplay || hasS1Extra) {
       const appBar = document.createElement("div");
       appBar.className = "verdok-fi-applicant";
       appBar.setAttribute("data-verdok-fi-applicant", "true");
 
-      const lblNama = document.createElement("span");
-      lblNama.className = "verdok-fi-applicant-label";
-      lblNama.textContent = "Nama";
-      const valNama = document.createElement("span");
-      valNama.className = "verdok-fi-applicant-value";
-      valNama.setAttribute("data-verdok-fi-applicant-field", "nama");
-      valNama.textContent = applicantInfo.nama || "-";
+      const appendRow = (labelText, fieldName, buildValue) => {
+        const lbl = document.createElement("span");
+        lbl.className = "verdok-fi-applicant-label";
+        lbl.textContent = labelText;
+        const val = document.createElement("span");
+        val.className = fieldName === "nama" || fieldName === "tgl_lahir"
+          ? "verdok-fi-applicant-value"
+          : "verdok-fi-applicant-val-sub";
+        if (fieldName) val.setAttribute("data-verdok-fi-applicant-field", fieldName);
+        buildValue(val);
+        appBar.appendChild(lbl);
+        appBar.appendChild(val);
+      };
 
-      const lblDob = document.createElement("span");
-      lblDob.className = "verdok-fi-applicant-label";
-      lblDob.textContent = "Tgl Lahir";
-      const valDob = document.createElement("span");
-      valDob.className = "verdok-fi-applicant-value";
-      valDob.setAttribute("data-verdok-fi-applicant-field", "tgl_lahir");
-      valDob.textContent = applicantInfo.tglLahirDisplay || "-";
-      if (applicantInfo.tglLahirIjazahDiffDisplay) {
-        const diffBadge = document.createElement("span");
-        diffBadge.className = "verdok-fi-applicant-diff";
-        diffBadge.textContent = `Ijazah: ${applicantInfo.tglLahirIjazahDiffDisplay}`;
-        valDob.appendChild(diffBadge);
+      appendRow("Nama", "nama", (el) => {
+        el.textContent = applicantInfo.nama || "-";
+      });
+      appendRow("Tgl Lahir", "tgl_lahir", (el) => {
+        el.textContent = applicantInfo.tglLahirDisplay || "-";
+        if (applicantInfo.tglLahirIjazahDiffDisplay) {
+          const diffBadge = document.createElement("span");
+          diffBadge.className = "verdok-fi-applicant-diff";
+          diffBadge.textContent = `Ijazah: ${applicantInfo.tglLahirIjazahDiffDisplay}`;
+          el.appendChild(diffBadge);
+        }
+      });
+
+      if (applicantInfo.isS1) {
+        const sep = document.createElement("div");
+        sep.className = "verdok-fi-applicant-sep";
+        sep.setAttribute("data-verdok-fi-applicant-s1", "true");
+        appBar.appendChild(sep);
+
+        appendRow("Formasi", "formasi", (el) => {
+          el.classList?.add?.("verdok-fi-applicant-inline");
+          const jabSpan = document.createElement("span");
+          jabSpan.textContent = applicantInfo.jabatan || "-";
+          el.appendChild(jabSpan);
+          if (applicantInfo.formasiLabel) {
+            const chip = document.createElement("span");
+            const flLow = applicantInfo.formasiLabel.toLowerCase();
+            const chipTone = /cum\s*laude|terbaik/.test(flLow)
+              ? " is-cumlaude"
+              : /disabilitas/.test(flLow)
+                ? " is-disabilitas"
+                : /papua|\boap\b/.test(flLow)
+                  ? " is-oap"
+                  : "";
+            chip.className = `verdok-fi-applicant-chip${chipTone}`;
+            chip.setAttribute("data-verdok-fi-applicant-field", "jenis_formasi");
+            chip.textContent = applicantInfo.formasiLabel;
+            el.appendChild(chip);
+          }
+        });
+
+        if (applicantInfo.lokasiFormasi) {
+          appendRow("Lokasi", "lokasi_formasi", (el) => {
+            el.textContent = applicantInfo.lokasiFormasi;
+          });
+        }
+
+        appendRow("Jurusan", "prodi", (el) => {
+          el.classList?.add?.("verdok-fi-applicant-inline");
+          const prodiSpan = document.createElement("span");
+          prodiSpan.textContent = applicantInfo.prodi || "-";
+          el.appendChild(prodiSpan);
+          if (applicantInfo.prodiOcrDiff && applicantInfo.prodiOcrFound) {
+            const diffBadge = document.createElement("span");
+            diffBadge.className = "verdok-fi-applicant-diff";
+            diffBadge.setAttribute("data-verdok-fi-applicant-field", "prodi_ocr");
+            diffBadge.textContent = `OCR: ${applicantInfo.prodiOcrFound}`;
+            el.appendChild(diffBadge);
+          }
+        });
+
+        if (applicantInfo.perguruanTinggi) {
+          appendRow("Kampus", "perguruan_tinggi", (el) => {
+            el.textContent = applicantInfo.perguruanTinggi;
+          });
+        }
+
+        appendRow("IPK", "ipk", (el) => {
+          el.classList?.add?.("verdok-fi-applicant-inline");
+          const ipkBadge = document.createElement("span");
+          ipkBadge.className = `verdok-fi-applicant-ipk${
+            applicantInfo.ipkStatus === "ms"
+              ? " is-ms"
+              : applicantInfo.ipkStatus === "tms"
+                ? " is-tms"
+                : ""
+          }`;
+          ipkBadge.textContent = applicantInfo.ipkDisplay || "-";
+          el.appendChild(ipkBadge);
+          if (applicantInfo.ipkOcrDiff && applicantInfo.ipkOcrDisplay) {
+            const diffBadge = document.createElement("span");
+            diffBadge.className = "verdok-fi-applicant-diff";
+            diffBadge.setAttribute("data-verdok-fi-applicant-field", "ipk_ocr");
+            diffBadge.textContent = `OCR: ${applicantInfo.ipkOcrDisplay}`;
+            el.appendChild(diffBadge);
+          }
+          if (applicantInfo.lulusDisplay) {
+            const lulusSpan = document.createElement("span");
+            lulusSpan.className = "verdok-fi-applicant-meta-note";
+            lulusSpan.setAttribute("data-verdok-fi-applicant-field", "lulus");
+            lulusSpan.textContent = `• Lulus: ${applicantInfo.lulusDisplay}`;
+            el.appendChild(lulusSpan);
+          }
+        });
       }
 
-      appBar.appendChild(lblNama);
-      appBar.appendChild(valNama);
-      appBar.appendChild(lblDob);
-      appBar.appendChild(valDob);
       card.appendChild(appBar);
     }
 
@@ -6856,6 +7168,15 @@
       floatingInspectorState.applicantTglLahir = "";
       floatingInspectorState.applicantTglLahirIjazah = "";
       floatingInspectorState.jabatan = "";
+      floatingInspectorState.jenisFormasi = "";
+      floatingInspectorState.lokasiFormasi = "";
+      floatingInspectorState.prodi = "";
+      floatingInspectorState.perguruanTinggi = "";
+      floatingInspectorState.ipk = "";
+      floatingInspectorState.ipkOcrFound = "";
+      floatingInspectorState.tglLulus = "";
+      floatingInspectorState.tahunLulus = "";
+      floatingInspectorState.domS1Scraped = false;
       floatingInspectorState.prodiOcrFound = "";
       floatingInspectorState.prodiOcrChecked = false;
       floatingInspectorState.manualProdiInput = "";
@@ -6875,10 +7196,27 @@
     const incomingTglLahir = String(msg.applicantTglLahir ?? msg.tglLahir ?? msg.tglLahirKtp ?? "").trim();
     const incomingTglLahirIjazah = String(msg.applicantTglLahirIjazah ?? msg.tglLahirIjazah ?? "").trim();
     const incomingJabatan = String(msg.jabatan || "").trim();
+    const incomingJenisFormasi = String(msg.jenisFormasi || "").trim();
+    const incomingLokasiFormasi = String(msg.lokasiFormasi || "").trim();
+    const incomingProdi = String(msg.prodi || "").trim();
+    const incomingPt = String(msg.perguruanTinggi || "").trim();
+    const incomingIpk = msg.ipk !== undefined && msg.ipk !== null ? String(msg.ipk).trim() : "";
+    const incomingIpkOcr =
+      msg.ipkOcrFound !== undefined && msg.ipkOcrFound !== null ? String(msg.ipkOcrFound).trim() : "";
+    const incomingTglLulus = String(msg.tglLulus || "").trim();
+    const incomingTahunLulus = String(msg.tahunLulus || "").trim();
     if (incomingNama) floatingInspectorState.applicantNama = incomingNama;
     if (incomingTglLahir) floatingInspectorState.applicantTglLahir = incomingTglLahir;
     if (incomingTglLahirIjazah) floatingInspectorState.applicantTglLahirIjazah = incomingTglLahirIjazah;
     if (incomingJabatan) floatingInspectorState.jabatan = incomingJabatan;
+    if (incomingJenisFormasi) floatingInspectorState.jenisFormasi = incomingJenisFormasi;
+    if (incomingLokasiFormasi) floatingInspectorState.lokasiFormasi = incomingLokasiFormasi;
+    if (incomingProdi) floatingInspectorState.prodi = incomingProdi;
+    if (incomingPt) floatingInspectorState.perguruanTinggi = incomingPt;
+    if (incomingIpk) floatingInspectorState.ipk = incomingIpk;
+    if (incomingIpkOcr) floatingInspectorState.ipkOcrFound = incomingIpkOcr;
+    if (incomingTglLulus) floatingInspectorState.tglLulus = incomingTglLulus;
+    if (incomingTahunLulus) floatingInspectorState.tahunLulus = incomingTahunLulus;
     if (typeof msg.prodiOcrFound === "string") {
       floatingInspectorState.prodiOcrFound = msg.prodiOcrFound.trim();
       floatingInspectorState.prodiOcrChecked = true;

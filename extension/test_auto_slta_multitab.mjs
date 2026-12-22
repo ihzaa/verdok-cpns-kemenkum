@@ -395,15 +395,17 @@ test("manifest.json declares tabs permission and sidepanel.html exposes Multi-Ta
   assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab visible in SLTA mode");
   assert.equal(h.getEl("sltaMultiTabBadge").classList.contains("hidden"), true, "#sltaMultiTabBadge hidden while Multi-Tab is OFF");
 
-  // Switching to S-1 mode hides #wrapSltaMultiTab
+  // Switching to S-1 mode keeps #wrapSltaMultiTab visible (multi-tab without booking) and hides #wrapSltaPreBook
   h.getEl("btnModeS1").trigger("click");
   await h.flush();
-  assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), true, "#wrapSltaMultiTab must be hidden in S-1 mode");
+  assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab must stay visible in S-1 mode");
+  assert.equal(h.getEl("wrapSltaPreBook").classList.contains("hidden"), true, "#wrapSltaPreBook must remain hidden in S-1 mode");
 
-  // Switching back to SLTA mode reveals #wrapSltaMultiTab
+  // Switching back to SLTA mode reveals #wrapSltaMultiTab and #wrapSltaPreBook
   h.getEl("btnModeSlta").trigger("click");
   await h.flush();
   assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab visible again in SLTA mode");
+  assert.equal(h.getEl("wrapSltaPreBook").classList.contains("hidden"), false, "#wrapSltaPreBook visible again in SLTA mode");
 });
 
 test("Multi-Tab Standby toggle and count persist to chrome.storage.local and clamp 2..20", async () => {

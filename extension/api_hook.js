@@ -41,7 +41,9 @@
   const KHUSUS_FORMASI_RE =
     /\b(?:KHUSUS|CUMLAUDE|CUM\s+LAUDE|DISABILITAS|PUTRA[\s\/]+PUTRI|PAPUA|KALIMANTAN|DIASPORA|LULUSAN\s+TERBAIK)\b/i;
   const S1_JABATAN_ANY_RE =
-    /Analis\s+Hukum\s+Ahli\s+Pertama|Perancang\s+Peraturan\s+Perundang[\-\s]*undangan\s+Ahli\s+Pertama|Penyuluh\s+Hukum\s+Ahli\s+Pertama|Pemeriksa\s+Merek\s+Ahli\s+Pertama|Analis\s+Kekayaan\s+Intelektual\s+Ahli\s+Pertama|Pemeriksa\s+Paten\s+Ahli\s+Pertama|Pemeriksa\s+Desain\s+Industri\s+Ahli\s+Pertama|Penerjemah\s+Ahli\s+Pertama|Pranata\s+Komputer\s+Ahli\s+Pertama|Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik(?:\s*\(\s*SPBE\s*\))?)\s+Ahli\s+Pertama|Penelaah\s+Teknis\s+Kebijakan/i;
+    /Analis\s+Hukum\s+Ahli\s+Pertama|Perancang\s+Peraturan\s+Perundang[\-\s]*undangan\s+Ahli\s+Pertama|Penyuluh\s+Hukum\s+Ahli\s+Pertama|Pemeriksa\s+Merek\s+Ahli\s+Pertama|Analis\s+Kekayaan\s+Intelektual\s+Ahli\s+Pertama|Pemeriksa\s+Paten\s+Ahli\s+Pertama|Pemeriksa\s+Desain\s+Industri\s+Ahli\s+Pertama|Penerjemah\s+Ahli\s+Pertama|Pranata\s+Komputer\s+Ahli\s+Pertama|Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik(?:\s*\(\s*SPBE\s*\))?)\s+Ahli\s+Pertama|Penelaah\s+Teknis\s+Kebijakan|Ahli\s+Pertama\s*[-–—]\s*(?:Analis\s+Hukum|Perancang\s+Peraturan\s+Perundang[\-\s]*undangan|Penyuluh\s+Hukum|Pemeriksa\s+Merek|Analis\s+Kekayaan\s+Intelektual|Pemeriksa\s+Paten|Pemeriksa\s+Desain\s+Industri|Penerjemah|Pranata\s+Komputer|Penata\s+Kelola\s+Informatika)/i;
+  const NON_S1_JENJANG_RE =
+    /\b(?:D-?IV|D4|DIPLOMA\s*IV|SARJANA\s+TERAPAN|S\.\s*TR\.?|D-?III|D3|DIPLOMA\s*III|S-?2|SLTA|SMA|SMK|STM|PAKET\s*C)\b/i;
 
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
@@ -63,6 +65,7 @@
     maxExtraWins: 0,
   };
 
+  let hasSyncedConfig = false;
   let lastAuthHeader = "";
   let lastApiBase = "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi";
   let lastFilterReq = null; // { url, bodyText, contentType, capturedAt }
@@ -150,9 +153,14 @@
     const raw = String(targetJabatan || "").trim();
     if (!raw || raw === "ALL_S1") return S1_JABATAN_ANY_RE;
     if (/Penata\s+Kelola\s+Informatika.*SPBE/i.test(raw)) {
-      return /Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik\s*\(\s*SPBE\s*\))\s+Ahli\s+Pertama/i;
+      return /Penata\s+Kelola\s+Informatika\s+(?:SPBE|Sistem\s+Pemerintahan\s+Berbasis\s+Elektronik(?:\s*\(\s*SPBE\s*\))?)\s+Ahli\s+Pertama|Ahli\s+Pertama\s*[-–—]\s*Penata\s+Kelola\s+Informatika/i;
     }
     const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    const reversedMatch = raw.match(/^(.+?)\s+Ahli\s+Pertama$/i);
+    if (reversedMatch) {
+      const baseEsc = reversedMatch[1].trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+      return new RegExp(`(?:${escaped}|Ahli\\s+Pertama\\s*[-–—]\\s*${baseEsc})`, "i");
+    }
     return new RegExp(escaped, "i");
   }
 
@@ -440,13 +448,35 @@
     const parts = [];
     if (typeof item.formasi === "string") parts.push(item.formasi);
     else if (item.formasi && typeof item.formasi === "object") {
-      parts.push(item.formasi.nama || "", item.formasi.jabatan || "", item.formasi.namaJabatan || "");
+      parts.push(
+        item.formasi.nama || "",
+        item.formasi.namaFormasi || "",
+        item.formasi.jabatan || "",
+        item.formasi.namaJabatan || ""
+      );
     }
+    if (typeof item.namaFormasi === "string") parts.push(item.namaFormasi);
+    if (typeof item.formasiNama === "string") parts.push(item.formasiNama);
     if (typeof item.jabatan === "string") parts.push(item.jabatan);
     else if (item.jabatan && typeof item.jabatan === "object") parts.push(item.jabatan.nama || "");
     if (typeof item.namaJabatan === "string") parts.push(item.namaJabatan);
     if (typeof item.jabatanNama === "string") parts.push(item.jabatanNama);
     if (typeof item.formasiJabatan === "string") parts.push(item.formasiJabatan);
+    if (typeof item.formasiJabatanNama === "string") parts.push(item.formasiJabatanNama);
+    return parts.filter(Boolean).join(" | ");
+  }
+
+  function getItemPendidikanText(item) {
+    if (!item || typeof item !== "object") return "";
+    const parts = [];
+    if (typeof item.pendidikan === "string") parts.push(item.pendidikan);
+    else if (item.pendidikan && typeof item.pendidikan === "object") {
+      parts.push(item.pendidikan.nama || "", item.pendidikan.pendidikanNama || "");
+    }
+    if (typeof item.pendidikanNama === "string") parts.push(item.pendidikanNama);
+    if (typeof item.namaPendidikan === "string") parts.push(item.namaPendidikan);
+    if (typeof item.jenjang === "string") parts.push(item.jenjang);
+    if (typeof item.tingkatPendidikan === "string") parts.push(item.tingkatPendidikan);
     return parts.filter(Boolean).join(" | ");
   }
 
@@ -524,7 +554,10 @@
     if (cfg.mode === "s1") {
       if (NON_S1_JABATAN_RE.test(formasi)) return false;
       const re = buildJabatanRegex(cfg.targetJabatan);
-      return re.test(formasi);
+      if (!re.test(formasi)) return false;
+      const pend = getItemPendidikanText(item);
+      if (pend && NON_S1_JENJANG_RE.test(pend) && !/\bS-?1\b/i.test(pend)) return false;
+      return true;
     }
     return /PENGADMINISTRASI\s+PERKANTORAN/i.test(formasi);
   }
@@ -1103,7 +1136,8 @@
           : null;
 
       if (!filterReq) {
-        reply({ ok: false, code: "no_filter_req", error: "Payload filter SLTA UMUM belum terekam." });
+        const modeTag = req.mode === "s1" ? "S-1" : "SLTA";
+        reply({ ok: false, code: "no_filter_req", error: `Payload filter ${modeTag} UMUM belum terekam.` });
         return;
       }
 
@@ -2287,7 +2321,24 @@
     if (ev.data.type === "VERDOK_API_SYNC_CONFIG") {
       const next = ev.data.config || {};
       const wasEnabled = config.enabled;
-      if (next.sharedFilterReq && !lastFilterReq && isValidUmumFilterReq(next.sharedFilterReq)) {
+      const prevMode = config.mode;
+      const prevTargetJabatan = config.targetJabatan || "ALL_S1";
+      const nextMode = next.mode === "s1" ? "s1" : "slta";
+      const nextTargetJabatan = next.targetJabatan || "ALL_S1";
+      const modeChanged = hasSyncedConfig && prevMode !== nextMode;
+      const s1TargetChanged =
+        hasSyncedConfig && nextMode === "s1" && prevMode === "s1" && prevTargetJabatan !== nextTargetJabatan;
+      hasSyncedConfig = true;
+      if (modeChanged || s1TargetChanged) {
+        cancelActiveBatch();
+        if (wonLockCache && !wonLockCache.preLocked) {
+          wonLockCache = null;
+        }
+        if (!next.sharedFilterReq) {
+          lastFilterReq = null;
+        }
+      }
+      if (next.sharedFilterReq && (modeChanged || s1TargetChanged || !lastFilterReq) && isValidUmumFilterReq(next.sharedFilterReq)) {
         lastFilterReq = {
           url: String(next.sharedFilterReq.url),
           bodyText: String(next.sharedFilterReq.bodyText),
@@ -2298,13 +2349,13 @@
       if (next.sharedApiBase) {
         lastApiBase = String(next.sharedApiBase).replace(/\/+$/, "");
       }
-      if (next.sharedFilterResponseTemplate && !lastFilterResponseTemplate) {
+      if (next.sharedFilterResponseTemplate && (modeChanged || s1TargetChanged || !lastFilterResponseTemplate)) {
         lastFilterResponseTemplate = String(next.sharedFilterResponseTemplate);
       }
       config = {
         enabled: Boolean(next.enabled),
-        mode: next.mode === "s1" ? "s1" : "slta",
-        targetJabatan: next.targetJabatan || "ALL_S1",
+        mode: nextMode,
+        targetJabatan: nextTargetJabatan,
         excludeNiks: Array.isArray(next.excludeNiks) ? next.excludeNiks.slice() : [],
         excludeRegs: Array.isArray(next.excludeRegs) ? next.excludeRegs.slice() : [],
         pickOrder: next.pickOrder || "random",

@@ -156,6 +156,9 @@
   let apiDirectWonTarget = null;
   let apiDirectWonRetryTimer = null;
   let lastCapturedSltaFilter = null;
+  let lastCapturedS1Filter = null;
+  let lastStateMode = "slta";
+  let lastStateS1Target = "ALL_S1";
   const pendingPreLockResolvers = new Map();
   let preLockReqSeq = 0;
   const LOCK_BADGE_CLASS = "verdok-lock-badge";
@@ -11232,32 +11235,66 @@
   function reportCapturedSltaFilter(data, allowDeferredRecheck = true) {
     if (!data || !data.filterReq || !data.filterReq.url || !data.filterReq.bodyText) return;
     const emitNow = () => {
-      if (!isListPageUrl() || !isSltaUmumFilterActive()) return false;
-      const captured = {
-        filterReq: {
-          url: String(data.filterReq.url),
-          bodyText: String(data.filterReq.bodyText),
-          contentType: String(data.filterReq.contentType || "application/json"),
+      if (!isListPageUrl()) return false;
+      const sltaActive = isSltaUmumFilterActive();
+      const s1Active =
+        lastStateMode === "s1" && isS1UmumFilterActive(lastStateS1Target || "ALL_S1");
+      if (sltaActive && lastStateMode !== "s1") {
+        const captured = {
+          filterReq: {
+            url: String(data.filterReq.url),
+            bodyText: String(data.filterReq.bodyText),
+            contentType: String(data.filterReq.contentType || "application/json"),
+            capturedAt: Date.now(),
+          },
+          apiBase: String(data.apiBase || ""),
+          filterResponseTemplate: String(data.filterResponseTemplate || "[]"),
+          listUrl: String(window.location.href || "").split(/[?#]/)[0].replace(/\/+$/, ""),
           capturedAt: Date.now(),
-        },
-        apiBase: String(data.apiBase || ""),
-        filterResponseTemplate: String(data.filterResponseTemplate || "[]"),
-        listUrl: String(window.location.href || "").split(/[?#]/)[0].replace(/\/+$/, ""),
-        capturedAt: Date.now(),
-      };
-      lastCapturedSltaFilter = captured;
-      try {
-        Promise.resolve(
-          chrome?.runtime?.sendMessage?.({
-            type: "SSCASN_API_FILTER_CAPTURED",
-            mode: "slta",
-            ...captured,
-          })
-        ).catch(() => {});
-      } catch {
-        // ignore in isolated test harnesses
+        };
+        lastCapturedSltaFilter = captured;
+        try {
+          Promise.resolve(
+            chrome?.runtime?.sendMessage?.({
+              type: "SSCASN_API_FILTER_CAPTURED",
+              mode: "slta",
+              ...captured,
+            })
+          ).catch(() => {});
+        } catch {
+          // ignore in isolated test harnesses
+        }
+        return true;
       }
-      return true;
+      if (s1Active) {
+        const capturedS1 = {
+          filterReq: {
+            url: String(data.filterReq.url),
+            bodyText: String(data.filterReq.bodyText),
+            contentType: String(data.filterReq.contentType || "application/json"),
+            capturedAt: Date.now(),
+          },
+          apiBase: String(data.apiBase || ""),
+          filterResponseTemplate: String(data.filterResponseTemplate || "[]"),
+          listUrl: String(window.location.href || "").split(/[?#]/)[0].replace(/\/+$/, ""),
+          targetJabatan: String(lastStateS1Target || "ALL_S1"),
+          capturedAt: Date.now(),
+        };
+        lastCapturedS1Filter = capturedS1;
+        try {
+          Promise.resolve(
+            chrome?.runtime?.sendMessage?.({
+              type: "SSCASN_API_FILTER_CAPTURED",
+              mode: "s1",
+              ...capturedS1,
+            })
+          ).catch(() => {});
+        } catch {
+          // ignore in isolated test harnesses
+        }
+        return true;
+      }
+      return false;
     };
     if (!emitNow() && allowDeferredRecheck) {
       setTimeout(() => {
@@ -11695,6 +11732,8 @@
           Promise.resolve(
             chrome?.runtime?.sendMessage?.({
               type: "SSCASN_API_BONUS_LOCK_WON",
+              mode: apiDirectConfig.mode === "s1" ? "s1" : "slta",
+              targetJabatan: apiDirectConfig.mode === "s1" ? apiDirectConfig.targetJabatan || "ALL_S1" : "",
               id: ev.data.id || "",
               nik: ev.data.nik || "",
               noRegister: ev.data.noRegister || "",
@@ -12320,8 +12359,13 @@
       }
       let autoClaimed = consumePendingAutoClaim();
       if (mode === "s1") {
+        lastStateMode = "s1";
+        lastStateS1Target = targetJabatan;
         const koreksiOnly = Boolean(opts?.koreksiOnly);
         const filterActive = koreksiOnly ? true : isS1UmumFilterActive(targetJabatan);
+        if (filterActive && !koreksiOnly && !lastCapturedS1Filter) {
+          pingApiHook(true);
+        }
         if (opts?.armFastRoam && !activePendingClose && opts.armFastRoam.enabled !== false && fastRoamEvents.length === 0) {
           syncApiDirectBridge({
             ...opts.armFastRoam,
@@ -12386,6 +12430,7 @@
           takeDetailInFlight: takeDetailInFlightCount > 0,
           detailNavGraceUntil: detailNavGraceUntil > Date.now() ? detailNavGraceUntil : 0,
           filterPending: isFilterInFlightNow(),
+          capturedS1Filter: lastCapturedS1Filter,
           autoClaimed,
           fastRoamEvents,
           ...refreshSnap,
@@ -12395,6 +12440,7 @@
           isS1Detail: false,
         };
       }
+      lastStateMode = "slta";
       const filterActive = isSltaUmumFilterActive();
       if (filterActive && !lastCapturedSltaFilter) {
         pingApiHook(true);

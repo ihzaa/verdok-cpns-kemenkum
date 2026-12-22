@@ -1201,3 +1201,154 @@ test("Mode 2 PDF restarts in-flight auto-magnifier when highlights arrive during
   assert.equal(img.src, "data:image/jpeg;base64,QU5OT1Q=", "in-flight load must restart onto annotated PDF instead of showing stale original");
   assert.equal(leftPane.querySelector('[data-verdok-mag-toggle="1"]')?.textContent, "✕ Zoom");
 });
+
+test("keyboard shortcuts S (Submit Verifikasi) and F (Konfirm Setuju) work in Mode 2 PDF and normal detail mode with safety guards", async () => {
+  const { document, body, windowObj, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  buildSltaDetailDom(body, { openViewers: true });
+  const realSubmitBtn = new StubElement("button", { innerText: "SUBMIT VERIFIKASI" });
+  body.appendChild(realSubmitBtn);
+
+  // 1) Normal detail mode: pressing S clicks real Submit Verifikasi
+  windowObj.dispatchKeydown("s");
+  assert.equal(realSubmitBtn.clicks, 1, "lowercase s must trigger Submit Verifikasi in normal mode");
+  windowObj.dispatchKeydown("S");
+  assert.equal(realSubmitBtn.clicks, 2, "uppercase S must trigger Submit Verifikasi in normal mode");
+
+  // 2) Typing in editable targets must NOT trigger S
+  windowObj.dispatchKeydown("s", { tagName: "TEXTAREA" });
+  windowObj.dispatchKeydown("s", { tagName: "INPUT" });
+  windowObj.dispatchKeydown("s", { tagName: "SELECT" });
+  windowObj.dispatchKeydown("s", { tagName: "DIV", isContentEditable: true });
+  assert.equal(realSubmitBtn.clicks, 2, "S inside editable inputs must be ignored");
+
+  // 3) Mode 2 PDF overlay shows "(S)" label and toast when pressing S
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+  const sbsSubmitBtn = overlay.querySelector('[data-verdok-sbs-submit="1"]');
+  assert.equal(sbsSubmitBtn.textContent, "Submit Verifikasi (S)");
+  windowObj.dispatchKeydown("s");
+  assert.equal(realSubmitBtn.clicks, 3, "S must trigger Submit Verifikasi while Mode 2 PDF overlay is open");
+  const toastStack = overlay.querySelector('[data-verdok-sbs-toast-stack="1"]');
+  assert.ok(
+    toastStack.children.some((t) => /Submit Verifikasi.*\(S\)/i.test(t.textContent)),
+    "pressing S in Mode 2 PDF must emit feedback toast"
+  );
+
+  // 4) When Konfirmasi Setuju modal is open, S is blocked and F clicks KONFIRM SETUJU (not BATAL)
+  const modal = new StubElement("div", { className: "modal show", role: "dialog" });
+  const batalBtn = new StubElement("button", { innerText: "BATAL" });
+  const confirmBtn = new StubElement("button", { innerText: "KONFIRM SETUJU" });
+  modal.appendChild(batalBtn);
+  modal.appendChild(confirmBtn);
+  body.appendChild(modal);
+
+  windowObj.dispatchKeydown("s");
+  assert.equal(realSubmitBtn.clicks, 3, "S must be ignored while Konfirmasi Setuju modal is open");
+
+  // F inside textarea is ignored
+  windowObj.dispatchKeydown("f", { tagName: "TEXTAREA" });
+  assert.equal(confirmBtn.clicks, 0, "F inside textarea must be ignored");
+
+  // Pressing F clicks KONFIRM SETUJU and keeps overlay open
+  windowObj.dispatchKeydown("f");
+  assert.equal(batalBtn.clicks, 0, "F must never click BATAL");
+  assert.equal(confirmBtn.clicks, 1, "F must click KONFIRM SETUJU");
+  assert.ok(
+    toastStack.children.some((t) => /KONFIRM SETUJU.*\(F\)/i.test(t.textContent)),
+    "pressing F in Mode 2 PDF must emit feedback toast"
+  );
+
+  // 5) Age Guard modal blocks both S and F
+  modal.remove();
+  const standaloneConfirmBtn = new StubElement("button", { innerText: "KONFIRM SETUJU" });
+  body.appendChild(standaloneConfirmBtn);
+  const ageGuardModal = new StubElement("div", { id: "verdok-age-guard-modal", role: "dialog" });
+  body.appendChild(ageGuardModal);
+  windowObj.dispatchKeydown("s");
+  windowObj.dispatchKeydown("f");
+  assert.equal(realSubmitBtn.clicks, 3, "S must be blocked when Age Guard modal is open");
+  assert.equal(standaloneConfirmBtn.clicks, 0, "F must be blocked when Age Guard modal is open");
+
+  // 6) Standalone KONFIRM SETUJU button (custom modal wrapper without role="dialog") still works with F and blocks S
+  ageGuardModal.remove();
+  windowObj.dispatchKeydown("s");
+  assert.equal(realSubmitBtn.clicks, 3, "S must be blocked while visible KONFIRM SETUJU button is present");
+  windowObj.dispatchKeydown("F");
+  assert.equal(standaloneConfirmBtn.clicks, 1, "F must click visible standalone KONFIRM SETUJU button");
+
+  // 7) Non-detail list URLs ignore S
+  standaloneConfirmBtn.remove();
+  windowObj.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/12345";
+  windowObj.dispatchKeydown("s");
+  assert.equal(realSubmitBtn.clicks, 3, "S must be ignored on non-detail list URLs");
+});
+
+test("keyboard shortcuts 1 (Transkrip) and 2 (Surat Lamaran) toggle Valid/Tidak Valid with keycap badges and guards", async () => {
+  const { document, body, windowObj, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  const { tr, sl } = buildSltaDetailDom(body, { openViewers: true });
+  tr.cb.checked = true;
+  sl.cb.checked = false;
+
+  // 1) Works in normal detail mode before Mode 2 PDF overlay opens
+  windowObj.dispatchKeydown("1");
+  await wait(100);
+  assert.equal(tr.cb.checked, false, "pressing 1 must toggle Transkrip checkbox in normal mode");
+  windowObj.dispatchKeydown("2");
+  await wait(100);
+  assert.equal(sl.cb.checked, true, "pressing 2 must toggle Surat Lamaran checkbox in normal mode");
+
+  // 2) Mode 2 PDF overlay renders keycap badges 1 & 2 while keeping label text exact
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-key="transkrip"]')?.textContent, "1");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-key="surat_lamaran"]')?.textContent, "2");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="transkrip"]')?.textContent, "Tidak Valid");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="surat_lamaran"]')?.textContent, "Valid");
+
+  // 3) Pressing 1 and 2 toggles switches inside Mode 2 PDF and emits toast with shortcut hint
+  windowObj.dispatchKeydown("1");
+  await wait(120);
+  assert.equal(tr.cb.checked, true, "pressing 1 must set Transkrip back to Valid");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="transkrip"]')?.textContent, "Valid");
+
+  windowObj.dispatchKeydown("2");
+  await wait(120);
+  assert.equal(sl.cb.checked, false, "pressing 2 must set Surat Lamaran back to Tidak Valid");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-label="surat_lamaran"]')?.textContent, "Tidak Valid");
+
+  const toastStack = overlay.querySelector('[data-verdok-sbs-toast-stack="1"]');
+  assert.ok(toastStack.children.some((t) => /Transkrip diset Valid \(1\)/i.test(t.textContent)));
+  assert.ok(toastStack.children.some((t) => /Surat Lamaran diset Tidak Valid \(2\)/i.test(t.textContent)));
+
+  // 4) Editable targets ignore 1 and 2
+  windowObj.dispatchKeydown("1", { tagName: "TEXTAREA" });
+  windowObj.dispatchKeydown("2", { tagName: "INPUT" });
+  await wait(100);
+  assert.equal(tr.cb.checked, true, "1 inside textarea must be ignored");
+  assert.equal(sl.cb.checked, false, "2 inside input must be ignored");
+
+  // 5) Open confirmation modal / Age Guard modal blocks 1 and 2
+  const modal = new StubElement("div", { className: "modal show", role: "dialog" });
+  modal.appendChild(new StubElement("button", { innerText: "KONFIRM SETUJU" }));
+  body.appendChild(modal);
+  windowObj.dispatchKeydown("1");
+  windowObj.dispatchKeydown("2");
+  await wait(100);
+  assert.equal(tr.cb.checked, true, "1 must be blocked while modal is open");
+  assert.equal(sl.cb.checked, false, "2 must be blocked while modal is open");
+  modal.remove();
+
+  // 6) Non-detail list URLs ignore 1 and 2
+  windowObj.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/12345";
+  windowObj.dispatchKeydown("1");
+  windowObj.dispatchKeydown("2");
+  await wait(100);
+  assert.equal(tr.cb.checked, true, "1 must be ignored on list URL");
+  assert.equal(sl.cb.checked, false, "2 must be ignored on list URL");
+});

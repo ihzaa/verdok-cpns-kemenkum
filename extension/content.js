@@ -217,7 +217,14 @@
     ipk: "",
     ipkOcrFound: "",
     tglLulus: "",
+    tglLulusOcr: "",
     tahunLulus: "",
+    akredRanges: [],
+    akredValidity: "",
+    akredGrades: [],
+    akredPtnMs: false,
+    akredSourceTag: "",
+    akredChecked: false,
     domS1Scraped: false,
     prodiOcrFound: "",
     prodiOcrChecked: false,
@@ -493,7 +500,7 @@
     });
   }
 
-  const STYLE_VERSION = "2026-12-22-slta-sbs-v10";
+  const STYLE_VERSION = "2026-12-22-slta-sbs-v11";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -1143,6 +1150,33 @@
         font-size: 10.5px;
         font-weight: 600;
         color: #475569;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-range {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.3;
+        background: #f1f5f9;
+        color: #0f172a;
+        border: 1px solid #cbd5e1;
+        white-space: nowrap;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-range.is-ms {
+        background: #dcfce7;
+        color: #166534;
+        border-color: #86efac;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-range.is-warn {
+        background: #fef3c7;
+        color: #92400e;
+        border-color: #fde68a;
+      }
+      #verdok-pdf-inspector .verdok-fi-applicant-range.is-tms {
+        background: #fee2e2;
+        color: #991b1b;
+        border-color: #fca5a5;
       }
       #verdok-pdf-inspector .verdok-fi-docs {
         flex-shrink: 0;
@@ -5868,6 +5902,50 @@
     return `${dayNum} ${INSPECTOR_MONTHS_ID[monthIdx]} ${m[1]}`;
   }
 
+  const INSPECTOR_MONTHS_SHORT_ID = [
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+    "Jul", "Agt", "Sep", "Okt", "Nov", "Des",
+  ];
+
+  function formatInspectorShortDateIndo(raw = "") {
+    const iso = normalizeInspectorIsoDate(raw);
+    if (!iso) return "";
+    const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return iso;
+    const monthIdx = parseInt(m[2], 10) - 1;
+    const dayNum = parseInt(m[3], 10);
+    if (monthIdx < 0 || monthIdx > 11 || !Number.isFinite(dayNum) || dayNum < 1 || dayNum > 31) {
+      return iso;
+    }
+    return `${dayNum} ${INSPECTOR_MONTHS_SHORT_ID[monthIdx]} ${m[1]}`;
+  }
+
+  function normalizeInspectorAkredRanges(rawRanges) {
+    if (!Array.isArray(rawRanges)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const pair of rawRanges) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const startRaw = String(pair[0] || "").trim();
+      const endRaw = String(pair[1] || "").trim();
+      if (!startRaw && !endRaw) continue;
+      const startNorm = startRaw ? normalizeInspectorIsoDate(startRaw) : "";
+      const endNorm = endRaw ? normalizeInspectorIsoDate(endRaw) : "";
+      const sig = `${startNorm}|${endNorm}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      out.push([startNorm || startRaw, endNorm || endRaw]);
+    }
+    return out;
+  }
+
+  function formatInspectorAkredRangeLabel(pair) {
+    if (!Array.isArray(pair) || pair.length < 2) return "";
+    const a = pair[0] ? formatInspectorShortDateIndo(pair[0]) : "?";
+    const b = pair[1] ? formatInspectorShortDateIndo(pair[1]) : "?";
+    return `${a} – ${b}`;
+  }
+
   function normalizeInspectorProdiCompare(raw = "") {
     return String(raw || "")
       .toLowerCase()
@@ -5909,7 +5987,16 @@
     const ipkOcrFound = String(floatingInspectorState.ipkOcrFound || "").trim();
     const prodiOcrFound = String(floatingInspectorState.prodiOcrFound || "").trim();
     let tglLulus = String(floatingInspectorState.tglLulus || "").trim();
+    const tglLulusOcr = String(floatingInspectorState.tglLulusOcr || "").trim();
     let tahunLulus = String(floatingInspectorState.tahunLulus || "").trim();
+    const akredRanges = normalizeInspectorAkredRanges(floatingInspectorState.akredRanges);
+    const akredValidity = String(floatingInspectorState.akredValidity || "").trim().toLowerCase();
+    const akredGrades = Array.isArray(floatingInspectorState.akredGrades)
+      ? floatingInspectorState.akredGrades.map((g) => String(g || "").trim()).filter(Boolean)
+      : [];
+    const akredPtnMs = Boolean(floatingInspectorState.akredPtnMs);
+    const akredSourceTag = String(floatingInspectorState.akredSourceTag || "").trim();
+    const akredChecked = Boolean(floatingInspectorState.akredChecked);
     const curKey = String(floatingInspectorState.applicantKey || "").trim();
     const isS1 = isS1FloatingInspector();
 
@@ -6011,7 +6098,29 @@
           !Number.isFinite(ipkOcrNum) ||
           Math.abs(ipkNum - ipkOcrNum) >= 0.005)
     );
-    const lulusDisplay = tglLulus ? formatInspectorDateIndo(tglLulus) : tahunLulus;
+    const normTglLulus = normalizeInspectorIsoDate(tglLulus);
+    const normTglLulusOcr = normalizeInspectorIsoDate(tglLulusOcr);
+    const tglLulusFromOcr = Boolean(!tglLulus && tglLulusOcr);
+    const tglLulusOcrDiff = Boolean(tglLulus && tglLulusOcr && normTglLulus !== normTglLulusOcr);
+    const tglLulusDisplay = tglLulus
+      ? formatInspectorDateIndo(tglLulus)
+      : tglLulusOcr
+        ? formatInspectorDateIndo(tglLulusOcr)
+        : tahunLulus;
+    const tglLulusOcrDiffDisplay = tglLulusOcrDiff ? formatInspectorDateIndo(tglLulusOcr) : "";
+    const lulusDisplay = tglLulusDisplay;
+    const akredTone =
+      akredValidity === "valid"
+        ? "ms"
+        : akredValidity === "expired_or_mismatch"
+          ? "tms"
+          : akredValidity === "jeda" || akredValidity === "same_year" || akredValidity === "unverified"
+            ? "warn"
+            : akredPtnMs
+              ? "ms"
+              : "";
+    const akredRangeLabels = akredRanges.slice(0, 4).map(formatInspectorAkredRangeLabel).filter(Boolean);
+    const akredMoreCount = Math.max(0, akredRanges.length - 4);
 
     return {
       isS1,
@@ -6036,8 +6145,22 @@
       ipkOcrDisplay,
       ipkOcrDiff,
       tglLulus,
+      tglLulusOcr,
+      tglLulusFromOcr,
+      tglLulusOcrDiff,
+      tglLulusDisplay,
+      tglLulusOcrDiffDisplay,
       tahunLulus,
       lulusDisplay,
+      akredRanges,
+      akredRangeLabels,
+      akredMoreCount,
+      akredValidity,
+      akredTone,
+      akredGrades,
+      akredPtnMs,
+      akredSourceTag,
+      akredChecked,
     };
   }
 
@@ -6298,7 +6421,14 @@
     floatingInspectorState.ipk = "";
     floatingInspectorState.ipkOcrFound = "";
     floatingInspectorState.tglLulus = "";
+    floatingInspectorState.tglLulusOcr = "";
     floatingInspectorState.tahunLulus = "";
+    floatingInspectorState.akredRanges = [];
+    floatingInspectorState.akredValidity = "";
+    floatingInspectorState.akredGrades = [];
+    floatingInspectorState.akredPtnMs = false;
+    floatingInspectorState.akredSourceTag = "";
+    floatingInspectorState.akredChecked = false;
     floatingInspectorState.domS1Scraped = false;
     floatingInspectorState.prodiOcrFound = "";
     floatingInspectorState.prodiOcrChecked = false;
@@ -6617,7 +6747,10 @@
           applicantInfo.perguruanTinggi ||
           applicantInfo.ipkDisplay ||
           applicantInfo.ipkOcrDisplay ||
-          applicantInfo.lulusDisplay)
+          applicantInfo.tglLulusDisplay ||
+          applicantInfo.akredRangeLabels.length > 0 ||
+          applicantInfo.akredPtnMs ||
+          applicantInfo.akredChecked)
     );
     if (applicantInfo.nama || applicantInfo.tglLahirDisplay || hasS1Extra) {
       const appBar = document.createElement("div");
@@ -6724,12 +6857,73 @@
             diffBadge.textContent = `OCR: ${applicantInfo.ipkOcrDisplay}`;
             el.appendChild(diffBadge);
           }
-          if (applicantInfo.lulusDisplay) {
-            const lulusSpan = document.createElement("span");
-            lulusSpan.className = "verdok-fi-applicant-meta-note";
-            lulusSpan.setAttribute("data-verdok-fi-applicant-field", "lulus");
-            lulusSpan.textContent = `• Lulus: ${applicantInfo.lulusDisplay}`;
-            el.appendChild(lulusSpan);
+        });
+
+        appendRow("Tgl Lulus", "tgl_lulus", (el) => {
+          el.classList?.add?.("verdok-fi-applicant-inline");
+          const lulusSpan = document.createElement("span");
+          lulusSpan.textContent = applicantInfo.tglLulusDisplay || "-";
+          el.appendChild(lulusSpan);
+          if (applicantInfo.tglLulusFromOcr) {
+            const ocrTag = document.createElement("span");
+            ocrTag.className = "verdok-fi-applicant-meta-note";
+            ocrTag.setAttribute("data-verdok-fi-applicant-field", "tgl_lulus_src");
+            ocrTag.textContent = "(OCR)";
+            el.appendChild(ocrTag);
+          } else if (applicantInfo.tglLulusOcrDiff && applicantInfo.tglLulusOcrDiffDisplay) {
+            const diffBadge = document.createElement("span");
+            diffBadge.className = "verdok-fi-applicant-diff";
+            diffBadge.setAttribute("data-verdok-fi-applicant-field", "tgl_lulus_ocr");
+            diffBadge.textContent = `OCR: ${applicantInfo.tglLulusOcrDiffDisplay}`;
+            el.appendChild(diffBadge);
+          }
+        });
+
+        appendRow("Akreditasi", "akreditasi", (el) => {
+          el.classList?.add?.("verdok-fi-applicant-inline");
+          const toneCls =
+            applicantInfo.akredTone === "ms"
+              ? " is-ms"
+              : applicantInfo.akredTone === "tms"
+                ? " is-tms"
+                : applicantInfo.akredTone === "warn"
+                  ? " is-warn"
+                  : "";
+          if (applicantInfo.akredRangeLabels.length > 0) {
+            for (const rLbl of applicantInfo.akredRangeLabels) {
+              const rBadge = document.createElement("span");
+              rBadge.className = `verdok-fi-applicant-range${toneCls}`;
+              rBadge.setAttribute("data-verdok-fi-applicant-field", "akred_range");
+              rBadge.textContent = rLbl;
+              el.appendChild(rBadge);
+            }
+            if (applicantInfo.akredMoreCount > 0) {
+              const moreSpan = document.createElement("span");
+              moreSpan.className = "verdok-fi-applicant-meta-note";
+              moreSpan.textContent = `+${applicantInfo.akredMoreCount}`;
+              el.appendChild(moreSpan);
+            }
+          } else if (applicantInfo.akredPtnMs) {
+            const ptnBadge = document.createElement("span");
+            ptnBadge.className = "verdok-fi-applicant-range is-ms";
+            ptnBadge.setAttribute("data-verdok-fi-applicant-field", "akred_range");
+            ptnBadge.textContent = "PTN (MS Otomatis)";
+            el.appendChild(ptnBadge);
+          } else {
+            const emptySpan = document.createElement("span");
+            emptySpan.className = "verdok-fi-applicant-meta-note";
+            emptySpan.textContent = applicantInfo.akredChecked ? "- (belum terbaca)" : "-";
+            el.appendChild(emptySpan);
+          }
+          const noteParts = [];
+          if (applicantInfo.akredGrades.length > 0) noteParts.push(applicantInfo.akredGrades.slice(0, 2).join("/"));
+          if (applicantInfo.akredSourceTag) noteParts.push(applicantInfo.akredSourceTag);
+          if (noteParts.length > 0) {
+            const metaNote = document.createElement("span");
+            metaNote.className = "verdok-fi-applicant-meta-note";
+            metaNote.setAttribute("data-verdok-fi-applicant-field", "akred_meta");
+            metaNote.textContent = noteParts.join(" · ");
+            el.appendChild(metaNote);
           }
         });
       }
@@ -7186,7 +7380,14 @@
       floatingInspectorState.ipk = "";
       floatingInspectorState.ipkOcrFound = "";
       floatingInspectorState.tglLulus = "";
+      floatingInspectorState.tglLulusOcr = "";
       floatingInspectorState.tahunLulus = "";
+      floatingInspectorState.akredRanges = [];
+      floatingInspectorState.akredValidity = "";
+      floatingInspectorState.akredGrades = [];
+      floatingInspectorState.akredPtnMs = false;
+      floatingInspectorState.akredSourceTag = "";
+      floatingInspectorState.akredChecked = false;
       floatingInspectorState.domS1Scraped = false;
       floatingInspectorState.prodiOcrFound = "";
       floatingInspectorState.prodiOcrChecked = false;
@@ -7215,7 +7416,10 @@
     const incomingIpkOcr =
       msg.ipkOcrFound !== undefined && msg.ipkOcrFound !== null ? String(msg.ipkOcrFound).trim() : "";
     const incomingTglLulus = String(msg.tglLulus || "").trim();
+    const incomingTglLulusOcr = String(msg.tglLulusOcr || "").trim();
     const incomingTahunLulus = String(msg.tahunLulus || "").trim();
+    const incomingAkredValidity = String(msg.akredValidity || "").trim();
+    const incomingAkredSourceTag = String(msg.akredSourceTag || "").trim();
     if (incomingNama) floatingInspectorState.applicantNama = incomingNama;
     if (incomingTglLahir) floatingInspectorState.applicantTglLahir = incomingTglLahir;
     if (incomingTglLahirIjazah) floatingInspectorState.applicantTglLahirIjazah = incomingTglLahirIjazah;
@@ -7227,7 +7431,20 @@
     if (incomingIpk) floatingInspectorState.ipk = incomingIpk;
     if (incomingIpkOcr) floatingInspectorState.ipkOcrFound = incomingIpkOcr;
     if (incomingTglLulus) floatingInspectorState.tglLulus = incomingTglLulus;
+    if (incomingTglLulusOcr) floatingInspectorState.tglLulusOcr = incomingTglLulusOcr;
     if (incomingTahunLulus) floatingInspectorState.tahunLulus = incomingTahunLulus;
+    if (Array.isArray(msg.akredRanges)) {
+      const normRanges = normalizeInspectorAkredRanges(msg.akredRanges);
+      if (normRanges.length > 0) floatingInspectorState.akredRanges = normRanges;
+    }
+    if (incomingAkredValidity) floatingInspectorState.akredValidity = incomingAkredValidity;
+    if (Array.isArray(msg.akredGrades)) {
+      const cleanGrades = msg.akredGrades.map((g) => String(g || "").trim()).filter(Boolean);
+      if (cleanGrades.length > 0) floatingInspectorState.akredGrades = cleanGrades;
+    }
+    if (msg.akredPtnMs === true) floatingInspectorState.akredPtnMs = true;
+    if (incomingAkredSourceTag) floatingInspectorState.akredSourceTag = incomingAkredSourceTag;
+    if (msg.akredChecked === true) floatingInspectorState.akredChecked = true;
     if (typeof msg.prodiOcrFound === "string") {
       floatingInspectorState.prodiOcrFound = msg.prodiOcrFound.trim();
       floatingInspectorState.prodiOcrChecked = true;

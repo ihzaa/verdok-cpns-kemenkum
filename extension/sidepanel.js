@@ -1115,7 +1115,13 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
       ipk = "",
       ipkOcrFound = "",
       tglLulus = "",
+      tglLulusOcr = "",
       tahunLulus = "",
+      akredRanges = null,
+      akredValidity = "",
+      akredGrades = null,
+      akredPtnMs = false,
+      akredSourceTag = "",
       mode = "replace",
       source = "",
       usiaChecks,
@@ -1329,6 +1335,66 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
           (isSameAsActivePanel ? CURRENT_APPLICANT_META?.tahun_lulus || "" : "") ||
           (effTglLulus ? effTglLulus.slice(0, 4) : "")
       ).trim();
+      const effTglLulusOcr = String(
+        trSourceData?.checks?.grad_date_found || tglLulusOcr || ""
+      ).trim();
+      const akSourceData =
+        docData?.ok && !docData?.corrupt && String(docData?.doc_type || docType || "").toLowerCase() === "akreditasi"
+          ? docData
+          : null;
+      const effAkChecks = trSourceData?.checks || akSourceData?.checks || null;
+      const isAkredCheckAttempted = Boolean(
+        trSourceData?.checks?.akred_present ||
+          trSourceData?.checks?.akred_ptn_ms ||
+          akSourceData ||
+          (Array.isArray(akredRanges) && akredRanges.length > 0) ||
+          akredValidity
+      );
+      let effAkredRanges = [];
+      let effAkredSourceTag = String(akredSourceTag || "").trim();
+      const rawDocRanges = Array.isArray(akredRanges)
+        ? akredRanges
+        : Array.isArray(effAkChecks?.akred_ranges)
+          ? effAkChecks.akred_ranges
+          : [];
+      for (const pair of rawDocRanges) {
+        if (Array.isArray(pair) && pair.length >= 2 && (pair[0] || pair[1])) {
+          effAkredRanges.push([String(pair[0] || "").trim(), String(pair[1] || "").trim()]);
+        }
+      }
+      if (!effAkredRanges.length && effAkChecks) {
+        const lookupRows = [
+          ...(Array.isArray(effAkChecks.akred_lookup_prodi_rows) ? effAkChecks.akred_lookup_prodi_rows : []),
+          ...(Array.isArray(effAkChecks.akred_lookup_pt_rows) ? effAkChecks.akred_lookup_pt_rows : []),
+        ];
+        for (const row of lookupRows) {
+          const s = String(row?.tgl_sk || "").trim();
+          const e = String(row?.kedaluwarsa || "").trim();
+          if (!s && !e) continue;
+          if (/^9999-/.test(e)) continue;
+          effAkredRanges.push([s, e]);
+        }
+        if (effAkredRanges.length && !effAkredSourceTag) {
+          effAkredSourceTag = "BAN-PT/LAM";
+        }
+      }
+      if (!effAkredRanges.length && akSourceData && Array.isArray(akSourceData.findings)) {
+        for (const f of akSourceData.findings) {
+          const txt = `${f?.title || ""} ${f?.detail || ""}`;
+          for (const m of txt.matchAll(/(\d{4}-\d{2}-\d{2})\s*s\.d\.\s*(\d{4}-\d{2}-\d{2})/g)) {
+            effAkredRanges.push([m[1], m[2]]);
+          }
+        }
+      }
+      const effAkredValidity = String(
+        effAkChecks?.akred_validity || akredValidity || ""
+      ).trim();
+      const effAkredGrades = Array.isArray(akredGrades)
+        ? akredGrades.map((g) => String(g || "").trim()).filter(Boolean)
+        : Array.isArray(effAkChecks?.akred_grades)
+          ? effAkChecks.akred_grades.map((g) => String(g || "").trim()).filter(Boolean)
+          : [];
+      const effAkredPtnMs = Boolean(effAkChecks?.akred_ptn_ms || akredPtnMs);
       const inspectorPayload = {
         type: "UPDATE_FLOATING_INSPECTOR",
         applicantKey: cleanKey,
@@ -1343,7 +1409,14 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
         ...(effIpk ? { ipk: effIpk } : {}),
         ...(effIpkOcrFound ? { ipkOcrFound: effIpkOcrFound } : {}),
         ...(effTglLulus ? { tglLulus: effTglLulus } : {}),
+        ...(effTglLulusOcr ? { tglLulusOcr: effTglLulusOcr } : {}),
         ...(effTahunLulus ? { tahunLulus: effTahunLulus } : {}),
+        ...(effAkredRanges.length > 0 ? { akredRanges: effAkredRanges } : {}),
+        ...(effAkredValidity ? { akredValidity: effAkredValidity } : {}),
+        ...(effAkredGrades.length > 0 ? { akredGrades: effAkredGrades } : {}),
+        ...(effAkredPtnMs ? { akredPtnMs: true } : {}),
+        ...(effAkredSourceTag ? { akredSourceTag: effAkredSourceTag } : {}),
+        ...(isAkredCheckAttempted ? { akredChecked: true } : {}),
         ...(hasProdiOcrInfo ? { prodiOcrFound: effProdiOcrFound, prodiOcrChecked: true } : {}),
         jenjang,
         formasi: effFormasi,
@@ -7543,6 +7616,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
     const epoch = multiTabSessionEpoch;
     preLockPumpRunning = true;
+    let consecutiveTransientRetries = 0;
     try {
       while (
         epoch === multiTabSessionEpoch &&
@@ -7632,11 +7706,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             setAutoSltaStatus(preLockStatusText);
             break;
           }
+          consecutiveTransientRetries += 1;
           preLockCooldownUntil = Date.now() + 100;
           preLockStatusText = `⚡ [Pre-Lock API] ${res?.error || "Mencari pelamar bebas"} — mencoba ulang...`;
           setAutoSltaStatus(preLockStatusText);
+          if (consecutiveTransientRetries <= 5 && res?.code !== "empty") {
+            await new Promise((r) => setTimeout(r, 100));
+            continue;
+          }
           break;
         }
+        consecutiveTransientRetries = 0;
 
         const currentLockTarget = getEffectiveSltaLockTarget();
         if (tabPool.size >= autoSltaStandbyTarget && tabPool.size + preBookQueue.length >= currentLockTarget) {

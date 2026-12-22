@@ -1265,6 +1265,28 @@ test("evaluateS1StrictMsTranskrip passes on clean SS Akreditasi AND strong inlin
   ];
   assert.equal(engine.evaluateS1StrictMsTranskrip(ptsManual).ok, false);
 
+  // 2e. Attached SS with same_year validity overridden by online BAN-PT/LAM verified_ms MUST PASS
+  // (as long as attached SS does not explicitly mismatch PT/Prodi ref and findings have no WARN/TMS)
+  const sameYearOnlineMs = makeStrictMsTranskripInputs();
+  sameYearOnlineMs.transkripData.checks.akred_present = true;
+  sameYearOnlineMs.transkripData.checks.akred_validity = "same_year";
+  sameYearOnlineMs.transkripData.checks.akred_lookup_used = true;
+  sameYearOnlineMs.transkripData.checks.akred_lookup_status = "verified_ms";
+  sameYearOnlineMs.transkripData.checks.akred_lookup_ms = true;
+  sameYearOnlineMs.transkripData.checks.akred_lookup_source = "BAN-PT Bianglala (Prodi/LAM)";
+  sameYearOnlineMs.transkripData.findings = [
+    { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+    { severity: "MS", title: "Akreditasi Valid via Cek Online — BAN-PT Bianglala (Prodi/LAM) (2026-08-24)", tms_id: "" },
+  ];
+  const sameYearOnlineRes = engine.evaluateS1StrictMsTranskrip(sameYearOnlineMs);
+  assert.equal(sameYearOnlineRes.ok, true, sameYearOnlineRes.reason);
+  assert.match(sameYearOnlineRes.reason, /BAN-PT/i);
+
+  // Explicit PT mismatch MUST still block even when akred_lookup_ms is true
+  const sameYearWrongPt = structuredClone(sameYearOnlineMs);
+  sameYearWrongPt.transkripData.checks.akred_pt_matches_ref = false;
+  assert.equal(engine.evaluateS1StrictMsTranskrip(sameYearWrongPt).ok, false);
+
   // 3. Reject every loophole!
   // a) OCR didn't read Prodi / prodi_matches_ref: null
   const noProdiFound = makeStrictMsTranskripInputs();

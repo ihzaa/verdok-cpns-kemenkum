@@ -2653,6 +2653,227 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4a" for f in f_warn), f_warn)
         self.assertFalse(any(f["severity"] == "TMS" for f in f_warn), f_warn)
 
+    def test_same_year_attached_ss_rechecks_online_and_upgrades_or_explains(self):
+        from inspector import detect_transkrip_title, inspect_document_rules, _SLTA_SKL_RE, _LEGALISIR_RE
+        from s1_transkrip import evaluate_s1_transkrip_document
+
+        tr_text = (
+            "UNIVERSITAS SWASTA CONTOH\n"
+            "TRANSKRIP AKADEMIK\n"
+            "Nama Mahasiswa : BUDI SANTOSO\n"
+            "Tempat, Tanggal Lahir : Bandung, 19 Oktober 1999\n"
+            "Program Studi : Ilmu Hukum\n"
+            "Mata Kuliah : Hukum Pidana SKS 4 Nilai A\n"
+            "Indeks Prestasi Kumulatif (IPK) : 3.50\n"
+            "Tanggal Lulus : 24 Agustus 2026\n"
+            "Dekan Fakultas Hukum"
+        )
+        ak_text = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI (BAN-PT)\n"
+            "Perguruan Tinggi : Universitas Swasta Contoh\n"
+            "Program Studi : Ilmu Hukum (S1)\n"
+            "Peringkat Akreditasi : Baik Sekali\n"
+            "Berlaku 20 April 2022 sampai dengan 29 Juni 2026"
+        )
+        ref = {
+            "nama": "BUDI SANTOSO",
+            "tgl_lahir": "1999-10-19",
+            "prodi": "S-1 Ilmu Hukum",
+            "perguruan_tinggi": "Universitas Swasta Contoh",
+            "ipk": "3.50",
+            "tgl_lulus": "2026-08-24",
+            "tahun_lulus": "2026",
+        }
+        q_ok = {
+            "any_color": True,
+            "max_color_ratio": 0.05,
+            "all_blurry": False,
+            "min_blur_score": 250.0,
+            "any_bottom_stamp": True,
+        }
+        p_info = [
+            {"page_index": 0, "quality": {"is_color": True, "color_ratio": 0.05, "is_blurry": False, "blur_score": 250.0, "bottom_stamp": True}},
+            {"page_index": 1, "quality": {"is_color": True, "color_ratio": 0.05, "is_blurry": False, "blur_score": 250.0, "bottom_stamp": False}},
+        ]
+        links_sample = [
+            {"label": "Bianglala BAN-PT", "url": "https://service.banpt.or.id/bianglala/bianglala.php"},
+            {"label": "PDDIKTI", "url": "https://pddikti.kemdiktisaintek.go.id/"},
+        ]
+
+        # 1. Online lookup finds a valid SK/jeda covering 2026-08-24 -> upgrades WARN 4b to MS!
+        f_ms, chk_ms, _ = evaluate_s1_transkrip_document(
+            full_text=tr_text + "\n\n" + ak_text,
+            page_texts=[tr_text, ak_text],
+            pages_info=p_info,
+            page_count=2,
+            quality_summary=q_ok,
+            formasi="Umum",
+            reference=ref,
+            pdf_sig_info=None,
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=lambda **kw: {
+                "status": "verified_ms",
+                "source": "BAN-PT Bianglala (Prodi/LAM)",
+                "detail": "Jeda akreditasi sah antara SK Baik Sekali (s.d. 2026-06-29) dan SK Unggul (mulai 2026-09-10).",
+                "links": links_sample,
+                "pt_rows": [],
+                "prodi_rows": [],
+            },
+        )
+        self.assertEqual(chk_ms["akred_validity"], "same_year")
+        self.assertTrue(chk_ms["akred_lookup_used"])
+        self.assertTrue(chk_ms["akred_lookup_ms"])
+        self.assertTrue(
+            any(f["severity"] == "MS" and "Valid via Cek Online" in f["title"] and f.get("links") for f in f_ms),
+            f_ms,
+        )
+        self.assertFalse(any(f.get("tms_id") == "4b" and f["severity"] in ("WARN", "TMS") for f in f_ms), f_ms)
+
+        # 2. Online lookup cannot confirm -> WARN 4b keeps "Sama Tahun" + lookup summary + clickable links!
+        f_warn, chk_warn, _ = evaluate_s1_transkrip_document(
+            full_text=tr_text + "\n\n" + ak_text,
+            page_texts=[tr_text, ak_text],
+            pages_info=p_info,
+            page_count=2,
+            quality_summary=q_ok,
+            formasi="Umum",
+            reference=ref,
+            pdf_sig_info=None,
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=lambda **kw: {
+                "status": "manual_check",
+                "source": "BAN-PT Bianglala",
+                "detail": "SK terakhir tercatat s.d. 2026-06-29 (lulus 2026-08-24; cek pembaruan di BAN-PT/LAM).",
+                "links": links_sample,
+                "pt_rows": [],
+                "prodi_rows": [],
+            },
+        )
+        self.assertFalse(chk_warn["akred_lookup_ms"])
+        w4b = next((f for f in f_warn if f["severity"] == "WARN" and f["tms_id"] == "4b"), None)
+        self.assertIsNotNone(w4b, f_warn)
+        self.assertIn("Sama Tahun", w4b["title"])
+        self.assertIn("SK terakhir tercatat s.d. 2026-06-29", w4b["detail"])
+        self.assertTrue(w4b.get("links"))
+
+        # 3. Online lookup finds explicit unaccredited TMS -> TMS 4b
+        f_tms, chk_tms, _ = evaluate_s1_transkrip_document(
+            full_text=tr_text + "\n\n" + ak_text,
+            page_texts=[tr_text, ak_text],
+            pages_info=p_info,
+            page_count=2,
+            quality_summary=q_ok,
+            formasi="Umum",
+            reference=ref,
+            pdf_sig_info=None,
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=lambda **kw: {
+                "status": "unaccredited_tms",
+                "source": "BAN-PT Bianglala",
+                "detail": "Tercatat Tidak Terakreditasi pada 2026-08-24.",
+                "links": links_sample,
+                "pt_rows": [],
+                "prodi_rows": [],
+            },
+        )
+        self.assertFalse(chk_tms["akred_lookup_ms"])
+        self.assertTrue(any(f["severity"] == "TMS" and f["tms_id"] == "4b" for f in f_tms), f_tms)
+
+        # 4. Explicit campus mismatch on attached SS MUST block MS override even if online lookup says verified_ms
+        ak_wrong_pt = ak_text.replace("Universitas Swasta Contoh", "Universitas Lain Berbeda")
+        f_mis, chk_mis, _ = evaluate_s1_transkrip_document(
+            full_text=tr_text + "\n\n" + ak_wrong_pt,
+            page_texts=[tr_text, ak_wrong_pt],
+            pages_info=p_info,
+            page_count=2,
+            quality_summary=q_ok,
+            formasi="Umum",
+            reference=ref,
+            pdf_sig_info=None,
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=lambda **kw: {
+                "status": "verified_ms",
+                "source": "BAN-PT Bianglala (Prodi/LAM)",
+                "detail": "Terakreditasi Unggul.",
+                "links": links_sample,
+                "pt_rows": [],
+                "prodi_rows": [],
+            },
+        )
+        self.assertFalse(chk_mis["akred_lookup_ms"])
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4b" for f in f_mis), f_mis)
+
+        # 5. Standalone doc_type="akreditasi" (2-PDF side-by-side mode): Umum upgrades to MS, Cum Laude stays WARN with links!
+        f_sa_umum = inspect_document_rules(
+            doc_type="akreditasi",
+            full_text=ak_text,
+            page_count=1,
+            quality_summary=q_ok,
+            formasi="Umum",
+            page_texts=[ak_text],
+            reference=ref,
+            akred_lookup_fn=lambda **kw: {
+                "status": "verified_ms",
+                "source": "BAN-PT Bianglala (PT & Prodi/LAM)",
+                "detail": "SK baru Unggul (2026-07-01 s.d. 2031-07-01).",
+                "links": links_sample,
+            },
+        )
+        self.assertTrue(any(f["severity"] == "MS" and "Valid via Cek Online" in f["title"] for f in f_sa_umum), f_sa_umum)
+
+        f_sa_cl = inspect_document_rules(
+            doc_type="akreditasi",
+            full_text=ak_text,
+            page_count=1,
+            quality_summary=q_ok,
+            formasi="Cum Laude",
+            page_texts=[ak_text],
+            reference=ref,
+            akred_lookup_fn=lambda **kw: {
+                "status": "verified_ms",
+                "source": "BAN-PT Bianglala (Prodi/LAM)",
+                "detail": "Prodi Unggul (2026-07-01 s.d. 2031-07-01).",
+                "links": links_sample,
+            },
+        )
+        cl_4b = next((f for f in f_sa_cl if f["severity"] == "WARN" and f["tms_id"] == "4b"), None)
+        self.assertIsNotNone(cl_4b, f_sa_cl)
+        self.assertIn("Cum Laude", cl_4b["detail"])
+        self.assertTrue(cl_4b.get("links"))
+
+        # 6. Standalone doc_type="akreditasi" with explicit "TIDAK TERAKREDITASI" MUST NOT upgrade PTN to MS!
+        ak_ptn_neg = (
+            "BADAN AKREDITASI NASIONAL PERGURUAN TINGGI (BAN-PT)\n"
+            "Perguruan Tinggi : Universitas Indonesia\n"
+            "Program Studi : Ilmu Hukum (S1)\n"
+            "Status : Tidak Terakreditasi\n"
+            "Berlaku 20 April 2022 sampai dengan 29 Juni 2026"
+        )
+        f_ptn_neg = inspect_document_rules(
+            doc_type="akreditasi",
+            full_text=ak_ptn_neg,
+            page_count=1,
+            quality_summary=q_ok,
+            formasi="Umum",
+            page_texts=[ak_ptn_neg],
+            reference={**ref, "perguruan_tinggi": "Universitas Indonesia"},
+            akred_lookup_fn=None,
+        )
+        self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4b" for f in f_ptn_neg), f_ptn_neg)
+        self.assertFalse(any(f["severity"] == "MS" and "PTN" in f["title"] for f in f_ptn_neg), f_ptn_neg)
+
 
 if __name__ == "__main__":
     unittest.main()

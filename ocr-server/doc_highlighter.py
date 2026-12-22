@@ -1174,11 +1174,15 @@ def build_document_highlights(
 
         # Accreditation pages highlights
         v_status = chk.get("akred_validity") or ""
-        v_sev = "MS" if v_status in ("valid", "jeda") else "WARN"
-        v_lbl = (
-            "OK Masa Berlaku" if v_status == "valid"
-            else ("OK Jeda Akred" if v_status == "jeda" else ("CEK Tgl Berlaku (4b)" if v_status == "same_year" else "CEK Masa Berlaku (4b)"))
-        )
+        akred_online_ms = bool(formasi != "Cum Laude" and (chk.get("akred_lookup_ms") or chk.get("akred_ptn_ms")))
+        v_sev = "MS" if (v_status in ("valid", "jeda") or akred_online_ms) else "WARN"
+        if akred_online_ms and v_status not in ("valid", "jeda"):
+            v_lbl = "OK PTN" if chk.get("akred_ptn_ms") else "OK Online BAN-PT"
+        else:
+            v_lbl = (
+                "OK Masa Berlaku" if v_status == "valid"
+                else ("OK Jeda Akred" if v_status == "jeda" else ("CEK Tgl Berlaku (4b)" if v_status == "same_year" else "CEK Masa Berlaku (4b)"))
+            )
         pt_ak_match = chk.get("akred_pt_matches_ref")
         pt_ak_checked = bool(chk.get("akred_pt_checked"))
         pt_ak_found = chk.get("akred_pt_found") or ""

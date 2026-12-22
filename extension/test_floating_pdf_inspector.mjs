@@ -785,11 +785,13 @@ test("Floating inspector keeps SLTA applicant strip compact without S-1 extra ro
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="banpt"]'), null);
 });
 
-test("Floating inspector BAN-PT row shows dates & grad-date match WITHOUT accreditation grades", async () => {
+test("Floating inspector BAN-PT row auto-checks dates & grad-date match WITHOUT button or grades", async () => {
   const h = createHarness();
+  let lookupCount = 0;
   let lastLookupMsg = null;
   h.chrome.runtime.sendMessage = (msg, cb) => {
     if (msg?.type === "LOOKUP_BANPT_DATES") {
+      lookupCount += 1;
       lastLookupMsg = msg;
       cb({
         ok: true,
@@ -804,7 +806,7 @@ test("Floating inspector BAN-PT row shows dates & grad-date match WITHOUT accred
     }
   };
 
-  // 1. Before lookup: shows "Cek tgl BAN-PT" button even when PDF already has a red range
+  // 1. Auto-triggers LOOKUP_BANPT_DATES with NO button click, even when PDF already has a red range
   await h.sendMessage({
     type: "UPDATE_FLOATING_INSPECTOR",
     applicantKey: "1301015408040001",
@@ -829,13 +831,12 @@ test("Floating inspector BAN-PT row shows dates & grad-date match WITHOUT accred
 
   let banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
   assert.ok(banptRow, "BAN-PT row must appear when perguruanTinggi is known");
-  const checkBtn = banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_check_btn"]');
-  assert.ok(checkBtn);
-  assert.equal(checkBtn.textContent, "Cek tgl BAN-PT");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_check_btn"]'), null, "Must NOT render manual button");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_status"]').textContent, "Mengecek BAN-PT…");
 
-  checkBtn.click();
-  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 10));
 
+  assert.equal(lookupCount, 1, "Auto-lookup must run once per applicant");
   assert.equal(lastLookupMsg.perguruanTinggi, "Universitas Islam Negeri Imam Bonjol Padang");
   assert.equal(lastLookupMsg.tglLulus, "2026-07-29");
   banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
@@ -849,7 +850,7 @@ test("Floating inspector BAN-PT row shows dates & grad-date match WITHOUT accred
   assert.ok(!/baik|unggul|sekali/i.test(banptRow.textContent), "BAN-PT row must NOT display accreditation grades");
   assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_link"]').href, "https://service.banpt.or.id/bianglala/bianglala.php");
 
-  // 2. Backend lookup pushed directly via UPDATE_FLOATING_INSPECTOR (out-of-range / after latest expiry)
+  // 2. Backend lookup pushed directly via UPDATE_FLOATING_INSPECTOR must NOT trigger a second HTTP call
   await h.sendMessage({
     type: "UPDATE_FLOATING_INSPECTOR",
     applicantKey: "1301015408040002",
@@ -867,6 +868,9 @@ test("Floating inspector BAN-PT row shows dates & grad-date match WITHOUT accred
     },
     tmsTemplates: RULES.tms_templates,
   });
+
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(lookupCount, 1, "Must NOT re-query BAN-PT when backend already provided lookup");
 
   banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
   assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_range"]').textContent, "10 Jan 2019 – 10 Jan 2024");

@@ -234,6 +234,7 @@
     akredLookupLinks: [],
     akredLookupBusy: false,
     akredLookupError: "",
+    akredLookupAutoKey: "",
     domS1Scraped: false,
     prodiOcrFound: "",
     prodiOcrChecked: false,
@@ -1220,25 +1221,6 @@
         background: #fee2e2;
         color: #991b1b;
         border-color: #fca5a5;
-      }
-      #verdok-pdf-inspector .verdok-fi-banpt-btn {
-        appearance: none;
-        padding: 1px 7px;
-        border-radius: 4px;
-        border: 1px solid #93c5fd;
-        background: #ffffff;
-        color: #1d4ed8;
-        font-size: 10px;
-        font-weight: 700;
-        cursor: pointer;
-        line-height: 1.35;
-      }
-      #verdok-pdf-inspector .verdok-fi-banpt-btn:hover:not(:disabled) {
-        background: #dbeafe;
-      }
-      #verdok-pdf-inspector .verdok-fi-banpt-btn:disabled {
-        opacity: 0.65;
-        cursor: wait;
       }
       #verdok-pdf-inspector .verdok-fi-banpt-link {
         font-size: 10.5px;
@@ -6783,6 +6765,7 @@
     floatingInspectorState.akredLookupLinks = [];
     floatingInspectorState.akredLookupBusy = false;
     floatingInspectorState.akredLookupError = "";
+    floatingInspectorState.akredLookupAutoKey = "";
     floatingInspectorState.domS1Scraped = false;
     floatingInspectorState.prodiOcrFound = "";
     floatingInspectorState.prodiOcrChecked = false;
@@ -7026,15 +7009,21 @@
     });
   }
 
-  async function handleFloatingBanptCheck() {
+  function buildBanptAutoKey(applicantKey, info) {
+    const pt = String(info?.perguruanTinggi || "").trim().toLowerCase();
+    if (!pt) return "";
+    const prodi = String(info?.prodi || "").trim().toLowerCase();
+    const grad = String(info?.tglLulus || info?.tglLulusOcr || info?.tahunLulus || "").trim();
+    return `${String(applicantKey || "").trim()}|${pt}|${prodi}|${grad}`;
+  }
+
+  async function handleFloatingBanptCheck(autoKeyOverride = "") {
     const info = resolveFloatingInspectorApplicantInfo();
     const ptName = String(info.perguruanTinggi || "").trim();
-    if (!ptName) {
-      floatingInspectorState.akredLookupError = "Nama kampus belum terbaca.";
-      renderFloatingInspector();
-      return;
-    }
+    if (!ptName) return;
     const reqKey = String(floatingInspectorState.applicantKey || "").trim();
+    const reqAutoKey = autoKeyOverride || buildBanptAutoKey(reqKey, info);
+    floatingInspectorState.akredLookupAutoKey = reqAutoKey;
     floatingInspectorState.akredLookupBusy = true;
     floatingInspectorState.akredLookupError = "";
     renderFloatingInspector();
@@ -7044,7 +7033,14 @@
       tglLulus: String(info.tglLulus || "").trim(),
       tahunLulus: String(info.tahunLulus || "").trim(),
     });
-    if (reqKey && floatingInspectorState.applicantKey && floatingInspectorState.applicantKey !== reqKey) {
+    if (
+      (reqKey && floatingInspectorState.applicantKey && floatingInspectorState.applicantKey !== reqKey) ||
+      floatingInspectorState.akredLookupAutoKey !== reqAutoKey
+    ) {
+      return;
+    }
+    if (floatingInspectorState.akredLookupUsed) {
+      floatingInspectorState.akredLookupBusy = false;
       return;
     }
     floatingInspectorState.akredLookupBusy = false;
@@ -7063,6 +7059,23 @@
     floatingInspectorState.akredLookupLinks = Array.isArray(lk.links) ? lk.links : [];
     floatingInspectorState.akredLookupError = "";
     renderFloatingInspector();
+  }
+
+  function maybeAutoTriggerBanptCheck(applicantInfo) {
+    if (!applicantInfo?.isS1 || !applicantInfo?.perguruanTinggi) return;
+    if (floatingInspectorState.akredLookupUsed || floatingInspectorState.akredLookupBusy) return;
+    const autoKey = buildBanptAutoKey(floatingInspectorState.applicantKey, applicantInfo);
+    if (!autoKey || floatingInspectorState.akredLookupAutoKey === autoKey) return;
+    floatingInspectorState.akredLookupAutoKey = autoKey;
+    floatingInspectorState.akredLookupBusy = true;
+    setTimeout(() => {
+      if (floatingInspectorState.akredLookupAutoKey !== autoKey) return;
+      if (floatingInspectorState.akredLookupUsed) {
+        floatingInspectorState.akredLookupBusy = false;
+        return;
+      }
+      void handleFloatingBanptCheck(autoKey);
+    }, 0);
   }
 
   function renderFloatingInspector() {
@@ -7354,6 +7367,7 @@
         });
 
         if (applicantInfo.banpt?.used || applicantInfo.perguruanTinggi) {
+          maybeAutoTriggerBanptCheck(applicantInfo);
           appendRow("BAN-PT", "banpt", (el) => {
             el.classList?.add?.("verdok-fi-applicant-inline");
             const bp = applicantInfo.banpt;
@@ -7388,28 +7402,18 @@
                 link.textContent = "↗";
                 el.appendChild(link);
               }
-            } else {
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.className = "verdok-fi-banpt-btn";
-              btn.setAttribute("data-verdok-fi-applicant-field", "banpt_check_btn");
-              btn.disabled = Boolean(floatingInspectorState.akredLookupBusy);
-              btn.textContent = floatingInspectorState.akredLookupBusy
-                ? "Mengecek BAN-PT…"
-                : floatingInspectorState.akredLookupError
-                  ? "Coba lagi BAN-PT"
-                  : "Cek tgl BAN-PT";
-              btn.addEventListener("click", (ev) => {
-                ev?.stopPropagation?.();
-                void handleFloatingBanptCheck();
-              });
-              el.appendChild(btn);
-              if (floatingInspectorState.akredLookupError) {
-                const errSpan = document.createElement("span");
-                errSpan.className = "verdok-fi-banpt-verdict is-warn";
-                errSpan.textContent = floatingInspectorState.akredLookupError;
-                el.appendChild(errSpan);
-              }
+            } else if (floatingInspectorState.akredLookupBusy) {
+              const loadingSpan = document.createElement("span");
+              loadingSpan.className = "verdok-fi-applicant-meta-note";
+              loadingSpan.setAttribute("data-verdok-fi-applicant-field", "banpt_status");
+              loadingSpan.textContent = "Mengecek BAN-PT…";
+              el.appendChild(loadingSpan);
+            } else if (floatingInspectorState.akredLookupError) {
+              const errSpan = document.createElement("span");
+              errSpan.className = "verdok-fi-banpt-verdict is-warn";
+              errSpan.setAttribute("data-verdok-fi-applicant-field", "banpt_status");
+              errSpan.textContent = floatingInspectorState.akredLookupError;
+              el.appendChild(errSpan);
             }
           });
         }
@@ -7884,6 +7888,7 @@
       floatingInspectorState.akredLookupLinks = [];
       floatingInspectorState.akredLookupBusy = false;
       floatingInspectorState.akredLookupError = "";
+      floatingInspectorState.akredLookupAutoKey = "";
       floatingInspectorState.domS1Scraped = false;
       floatingInspectorState.prodiOcrFound = "";
       floatingInspectorState.prodiOcrChecked = false;

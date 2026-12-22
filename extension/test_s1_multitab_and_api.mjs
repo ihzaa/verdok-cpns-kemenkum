@@ -558,3 +558,71 @@ test("sidepanel main enables S-1 Multi-Tab WITHOUT Booking and uses mode='s1' fo
   }
   assert.equal(h.ctx.preBookQueue.length, 0, "S-1 must NEVER enqueue into preBookQueue");
 });
+
+test("api_hook.js captures POST /verifikator/filter-v2, emits VERDOK_API_FILTER_CAPTURED, and locks S-1 applicants", async () => {
+  const lockedIds = [];
+  const filterV2Url = "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter-v2";
+  const reqBody = JSON.stringify({
+    byJenisFormasiId: "1",
+    byJenisPengadaanId: "2",
+    rekrutmenId: "2ebb3c23-e7db-11f1-961f-005056b4b9fa",
+    byRekrutmenId: "2ebb3c23-e7db-11f1-961f-005056b4b9fa",
+    paginatedRequest: { tipeResult: "SHUFFLE", size: 10, page: 1 },
+  });
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/2ebb3c23-e7db-11f1-961f-005056b4b9fa",
+    fetchImpl: async (url) => {
+      if (String(url).includes("/take-detail/")) {
+        const id = String(url).split("/").pop();
+        lockedIds.push(id);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ id }) };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    },
+  });
+
+  h.windowObj.postMessage({
+    source: "verdok-content",
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "s1", targetJabatan: "ALL_S1", pickOrder: "top", genderFilter: "all", allowAutoRefresh: false },
+  });
+
+  const xhr = new h.FakeXHR();
+  xhr.open("POST", filterV2Url);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.status = 200;
+  xhr.responseType = "json";
+  xhr.response = [
+    {
+      id: "id-v2-widy",
+      pendaftarId: { nama: "WIDY", nik: "3171000000000091" },
+      formasi: "Widyaiswara Ahli Pertama | Kementerian Hukum - Unit Utama",
+      noRegister: "REG-V2-1",
+      statusVerifikasi: "UNVERIF",
+    },
+    {
+      id: "id-v2-ptk",
+      pendaftarId: { nama: "DIAH", nik: "3674045206970001" },
+      formasi: "PENELAAH TEKNIS KEBIJAKAN | Kementerian Hukum - Unit Utama",
+      noRegister: "REG-V2-2",
+      statusVerifikasi: "UNVERIF",
+    },
+  ];
+  xhr.send(reqBody);
+  xhr.dispatchEvent(new Event("loadend"));
+  await sleep(60);
+
+  const captured = h.emitted.find((m) => m.type === "VERDOK_API_FILTER_CAPTURED");
+  assert.ok(captured, "Must capture POST /verifikator/filter-v2");
+  assert.equal(captured.filterReq.url, filterV2Url);
+  assert.deepEqual(lockedIds, ["id-v2-ptk"], "Must skip Widyaiswara and lock S-1 applicant from filter-v2");
+  const won = h.emitted.find((m) => m.type === "VERDOK_API_LOCK_WON");
+  assert.ok(won, "Must emit VERDOK_API_LOCK_WON");
+  assert.equal(won.id, "id-v2-ptk");
+
+  // Also ensure VERDOK_API_PING reports the captured filter-v2 request
+  h.windowObj.postMessage({ source: "verdok-content", type: "VERDOK_API_PING" });
+  const pong = [...h.emitted].reverse().find((m) => m.type === "VERDOK_API_PONG");
+  assert.equal(pong?.hasFilterReq, true);
+  assert.equal(pong?.filterReq?.url, filterV2Url);
+});

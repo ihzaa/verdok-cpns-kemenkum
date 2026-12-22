@@ -3,7 +3,7 @@
  *
  * Strictly READ-ONLY on verification decisions (NEVER calls save/submit/approve).
  * When enabled via Side Panel checkbox ("Mode API Langsung"):
- * 1. Observes Angular's POST .../verifikasi/verifikator/filter XHR response at 0ms
+ * 1. Observes Angular's POST .../verifikasi/verifikator/filter(-v2) XHR response at 0ms
  *    (before Angular renders DOM cards or fetches applicant photos).
  * 2. Filters eligible applicants in-memory (mode, jabatan, excludeNiks/excludeRegs)
  *    and orders them according to pickOrder ("random" | "bottom" | "top").
@@ -32,7 +32,7 @@
     // ignore storage errors
   }
 
-  const FILTER_URL_RE = /\/api\/verifikasi\/verifikator\/filter(?:[/?#]|$)/i;
+  const FILTER_URL_RE = /\/api\/verifikasi\/verifikator\/filter(?:-v\d+)?(?:[/?#]|$)/i;
   const TAKE_DETAIL_URL_RE = /\/api\/verifikasi\/take-detail\/([^/?#]+)(?:[/?#]|$)/i;
   const DETAIL_PAGE_RE = /\/portal\/verification\/verifikator\/[^/?#]+\/detail(?:[/?#]|$)/i;
   const LIST_PAGE_RE = /\/portal\/verification\/verifikator\/[^/?#]+\/?(?:[?#].*)?$/i;

@@ -23,6 +23,25 @@
   const KTP_HEADING_EXACT_RE = /^KARTU\s+TANDA\s+PENDUDUK(?:\s*\(KTP\))?$/i;
   const OTHER_ACCORDION_RE =
     /FORMASI\s+DILAMAR|PENDIDIKAN|SERTIFIKAT\s+BAHASA|RIWAYAT\s+PEKERJAAN|PERSYARATAN\s+UMUM|PERSYARATAN\s+KHUSUS/i;
+  const AUTO_EXPAND_INFO_SECTIONS = [
+    {
+      key: "formasi",
+      headingRe: /\bFORMASI\s+DILAMAR\b/i,
+      exactRe: /^FORMASI\s+DILAMAR$/i,
+      otherSectionRe:
+        /KARTU\s+TANDA\s+PENDUDUK|PENDIDIKAN|SERTIFIKAT\s+BAHASA|RIWAYAT\s+PEKERJAAN|PERSYARATAN\s+UMUM|PERSYARATAN\s+KHUSUS/i,
+    },
+    {
+      key: "pendidikan",
+      headingRe: /^(?:(?:DATA|RIWAYAT)\s+)?PENDIDIKAN$/i,
+      exactRe: /^PENDIDIKAN$/i,
+      otherSectionRe:
+        /KARTU\s+TANDA\s+PENDUDUK|FORMASI\s+DILAMAR|SERTIFIKAT\s+BAHASA|RIWAYAT\s+PEKERJAAN|PERSYARATAN\s+UMUM|PERSYARATAN\s+KHUSUS/i,
+    },
+  ];
+  let autoExpandInfoTimer = null;
+  let autoExpandInfoLastScope = { url: "", id: "" };
+  const autoExpandInfoAttempted = new Set();
   const DANGEROUS_EXPAND_TEXT_RE =
     /SUBMIT|SIMPAN|TUTUP|VERIFIKASI|KUNCI|EXPAND\s+ALL|COLLAPSE\s+ALL/i;
   const NON_KTP_IMG_RE =
@@ -473,22 +492,30 @@
       checkDetailCloseNavigation();
       if (!isDetailPageUrl()) {
         resetFloatingInspector();
+        resetAutoExpandInfoState();
         hideMagnifierLens();
         activeMagnifierViewers.clear();
         activeMagnifierViewer = null;
       } else if (isSupervisorPageUrl()) {
         resetFloatingInspector();
+        resetAutoExpandInfoState();
+      } else {
+        scheduleAutoExpandInfoSections(150);
       }
     });
     window.addEventListener("hashchange", () => {
       checkDetailCloseNavigation();
       if (!isDetailPageUrl()) {
         resetFloatingInspector();
+        resetAutoExpandInfoState();
         hideMagnifierLens();
         activeMagnifierViewers.clear();
         activeMagnifierViewer = null;
       } else if (isSupervisorPageUrl()) {
         resetFloatingInspector();
+        resetAutoExpandInfoState();
+      } else {
+        scheduleAutoExpandInfoSections(150);
       }
     });
     window.addEventListener("resize", () => {
@@ -2562,6 +2589,7 @@
   // and auto-frame newly mounted PDF viewers on /detail pages (manual clicks too).
   const observer = new MutationObserver((mutations) => {
     let hasAddedElement = false;
+    let hasInfoExpandMutation = false;
     let hasViewerMutation = false;
     for (const m of mutations) {
       if (m.target?.closest?.(`#${SLTA_SBS_OVERLAY_ID}`)) {
@@ -2577,6 +2605,9 @@
       if (m.target?.classList?.contains?.(BADGE_CLASS) || m.target?.closest?.(`.${BADGE_CLASS}`)) {
         continue;
       }
+      const inVerdokUi = Boolean(
+        m.target?.closest?.(`#${FLOATING_INSPECTOR_ID}, #${MAG_LENS_ID}`)
+      );
       for (const n of Array.from(m.addedNodes || [])) {
         if (n.nodeType !== 1) continue;
         if (n.id === AGE_GUARD_BANNER_ID || n.id === AGE_GUARD_MODAL_ID || n.id === SLTA_SBS_OVERLAY_ID) {
@@ -2584,6 +2615,9 @@
         }
         if (!n.classList?.contains(BADGE_CLASS) && !n.closest?.(`.${BADGE_CLASS}`)) {
           hasAddedElement = true;
+          if (!inVerdokUi && n.id !== FLOATING_INSPECTOR_ID && n.id !== MAG_LENS_ID) {
+            hasInfoExpandMutation = true;
+          }
         }
         const tag = String(n.tagName || "").toUpperCase();
         if (
@@ -2610,6 +2644,7 @@
     }
     if (!isDetailPageUrl() || isSupervisorPageUrl()) {
       resetSltaSbsState();
+      resetAutoExpandInfoState();
     }
     if (isListPageUrl()) {
       updateRefreshTrackState(hasAddedElement);
@@ -2631,6 +2666,9 @@
       disarmFastClaim();
       disarmFastRoam();
       fastClaimClickGuardUntil = 0;
+      if (hasInfoExpandMutation && !isSupervisorPageUrl()) {
+        scheduleAutoExpandInfoSections(150);
+      }
       if (sltaSideBySideEnabled && !isSupervisorPageUrl() && (hasAddedElement || hasViewerMutation)) {
         scheduleSltaSbsSync();
         if (hasAddedElement && isSltaSbsOverlayVisible()) {
@@ -2651,6 +2689,9 @@
       attributeFilter: ["src", "data", "disabled", "aria-disabled"],
     });
     schedulePdfViewerScan();
+    if (isDetailPageUrl() && !isSupervisorPageUrl()) {
+      scheduleAutoExpandInfoSections(150);
+    }
   }
 
   function dmyToIso(dmy) {
@@ -5352,10 +5393,10 @@
     return String(s || "").replace(/\s+/g, " ").trim();
   }
 
-  function hasDangerousOrSiblingContent(el) {
+  function hasDangerousOrSiblingContent(el, otherSectionRe = OTHER_ACCORDION_RE) {
     if (!el) return true;
     const txt = normalizeSpace(el.textContent || "");
-    if (OTHER_ACCORDION_RE.test(txt) || DANGEROUS_EXPAND_TEXT_RE.test(txt)) return true;
+    if (otherSectionRe.test(txt) || DANGEROUS_EXPAND_TEXT_RE.test(txt)) return true;
     if (el.querySelectorAll && el.querySelectorAll('input[type="checkbox"], [role="switch"]').length > 0) {
       return true;
     }
@@ -5493,11 +5534,11 @@
     return pickFrom(scopedCandidates) || pickFrom(fallbackCandidates) || null;
   }
 
-  function resolveKtpItemContainer(headerRoot) {
+  function resolveKtpItemContainer(headerRoot, otherSectionRe = OTHER_ACCORDION_RE) {
     let itemContainer = headerRoot;
     let node = headerRoot.parentElement;
     for (let depth = 0; depth < 4 && node && node !== document.body; depth++) {
-      if (hasDangerousOrSiblingContent(node)) break;
+      if (hasDangerousOrSiblingContent(node, otherSectionRe)) break;
       if (!isExplicitAccordionItem(node) && hasPrecedingProfileSibling(node, headerRoot)) {
         break;
       }
@@ -5512,19 +5553,22 @@
     return itemContainer;
   }
 
-  function findKtpAccordion() {
+  function findAccordionBySpec({ headingRe, exactRe, otherSectionRe = OTHER_ACCORDION_RE, skipSltaSbs = false }) {
     // Pass 1: Direct semantic accordion headers (Angular Material <mat-expansion-panel-header>, MUI, Bootstrap, AntD, PrimeNG, <summary>, etc.)
     const rawDirectHeaders = Array.from(
       document.querySelectorAll(
         'mat-expansion-panel-header, .mat-expansion-panel-header, .MuiAccordionSummary-root, .accordion-button, .ant-collapse-header, .p-accordion-header-link, summary, [aria-expanded], button, [role="button"]'
       )
     ).filter((el) => {
+      if (skipSltaSbs && typeof isInsideSltaSbsOverlay === "function" && isInsideSltaSbsOverlay(el)) {
+        return false;
+      }
       if (el.offsetParent === null || el.disabled || el.getAttribute?.("aria-disabled") === "true") {
         return false;
       }
       const txt = normalizeSpace(el.textContent || "");
-      if (!txt || txt.length > 100 || !KTP_HEADING_RE.test(txt)) return false;
-      if (hasDangerousOrSiblingContent(el)) return false;
+      if (!txt || txt.length > 100 || !headingRe.test(txt)) return false;
+      if (hasDangerousOrSiblingContent(el, otherSectionRe)) return false;
       return true;
     });
 
@@ -5535,8 +5579,8 @@
       directHeaders.sort((a, b) => {
         const ta = normalizeSpace(a.textContent || "");
         const tb = normalizeSpace(b.textContent || "");
-        const ea = KTP_HEADING_EXACT_RE.test(ta) ? 0 : 1;
-        const eb = KTP_HEADING_EXACT_RE.test(tb) ? 0 : 1;
+        const ea = exactRe.test(ta) ? 0 : 1;
+        const eb = exactRe.test(tb) ? 0 : 1;
         if (ea !== eb) return ea - eb;
         const ma =
           a.tagName === "MAT-EXPANSION-PANEL-HEADER" ||
@@ -5558,7 +5602,7 @@
         headingEl: trigger,
         trigger,
         headerRoot: trigger,
-        itemContainer: resolveKtpItemContainer(trigger),
+        itemContainer: resolveKtpItemContainer(trigger, otherSectionRe),
       };
     }
 
@@ -5568,10 +5612,13 @@
         "mat-panel-title, .mat-expansion-panel-header-title, h1, h2, h3, h4, h5, h6, p, span, div, button, summary, label, a, dt"
       )
     ).filter((el) => {
+      if (skipSltaSbs && typeof isInsideSltaSbsOverlay === "function" && isInsideSltaSbsOverlay(el)) {
+        return false;
+      }
       if (el.offsetParent === null) return false;
       const txt = normalizeSpace(el.textContent || "");
-      if (!txt || txt.length > 80 || !KTP_HEADING_RE.test(txt)) return false;
-      if (OTHER_ACCORDION_RE.test(txt) || DANGEROUS_EXPAND_TEXT_RE.test(txt)) return false;
+      if (!txt || txt.length > 80 || !headingRe.test(txt)) return false;
+      if (otherSectionRe.test(txt) || DANGEROUS_EXPAND_TEXT_RE.test(txt)) return false;
       return true;
     });
 
@@ -5583,8 +5630,8 @@
     candidates.sort((a, b) => {
       const ta = normalizeSpace(a.textContent || "");
       const tb = normalizeSpace(b.textContent || "");
-      const ea = KTP_HEADING_EXACT_RE.test(ta) ? 0 : 1;
-      const eb = KTP_HEADING_EXACT_RE.test(tb) ? 0 : 1;
+      const ea = exactRe.test(ta) ? 0 : 1;
+      const eb = exactRe.test(tb) ? 0 : 1;
       if (ea !== eb) return ea - eb;
       return ta.length - tb.length;
     });
@@ -5595,7 +5642,7 @@
     let pointerHeaderRow = null;
     let cur = headingEl;
     for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
-      if (hasDangerousOrSiblingContent(cur)) break;
+      if (hasDangerousOrSiblingContent(cur, otherSectionRe)) break;
       const txt = normalizeSpace(cur.textContent || "");
       const hasLargeImg = Array.from(cur.querySelectorAll ? cur.querySelectorAll("img") : []).some(
         (img) => (img.naturalWidth || img.clientWidth || 0) >= 100 || /ktp/i.test(img.alt || "")
@@ -5623,7 +5670,7 @@
           isPointer &&
           cur.parentElement &&
           cur.parentElement !== document.body &&
-          !hasDangerousOrSiblingContent(cur.parentElement) &&
+          !hasDangerousOrSiblingContent(cur.parentElement, otherSectionRe) &&
           typeof window.getComputedStyle === "function" &&
           window.getComputedStyle(cur.parentElement)?.cursor === "pointer";
         if (hasTabIndex || (isPointer && !parentIsPointer)) {
@@ -5644,7 +5691,7 @@
       ).filter((b) => {
         if (b.disabled || b.offsetParent === null) return false;
         const t = normalizeSpace(b.textContent || "");
-        if (DANGEROUS_EXPAND_TEXT_RE.test(t) || OTHER_ACCORDION_RE.test(t)) return false;
+        if (DANGEROUS_EXPAND_TEXT_RE.test(t) || otherSectionRe.test(t)) return false;
         const hasAria = b.getAttribute?.("aria-expanded") !== null;
         const isIconOnly =
           !t && Boolean(b.querySelector && b.querySelector("svg, i, .mat-expansion-indicator"));
@@ -5655,17 +5702,34 @@
       }
     }
 
-    if (trigger.disabled || hasDangerousOrSiblingContent(trigger)) return null;
+    if (trigger.disabled || hasDangerousOrSiblingContent(trigger, otherSectionRe)) return null;
 
     return {
       headingEl,
       trigger,
       headerRoot,
-      itemContainer: resolveKtpItemContainer(headerRoot),
+      itemContainer: resolveKtpItemContainer(headerRoot, otherSectionRe),
     };
   }
 
-  function getKtpPanelScopes(acc) {
+  function findKtpAccordion() {
+    return findAccordionBySpec({
+      headingRe: KTP_HEADING_RE,
+      exactRe: KTP_HEADING_EXACT_RE,
+      otherSectionRe: OTHER_ACCORDION_RE,
+    });
+  }
+
+  function findInfoAccordion(spec) {
+    return findAccordionBySpec({
+      headingRe: spec.headingRe,
+      exactRe: spec.exactRe,
+      otherSectionRe: spec.otherSectionRe,
+      skipSltaSbs: true,
+    });
+  }
+
+  function getKtpPanelScopes(acc, otherSectionRe = OTHER_ACCORDION_RE) {
     const { trigger, headerRoot, itemContainer } = acc;
     const scopes = [];
     const controlsId = trigger?.getAttribute?.("aria-controls") || headerRoot?.getAttribute?.("aria-controls");
@@ -5679,13 +5743,13 @@
           scopes.push(ch);
         }
       }
-    } else if (headerRoot?.nextElementSibling && !hasDangerousOrSiblingContent(headerRoot.nextElementSibling)) {
+    } else if (headerRoot?.nextElementSibling && !hasDangerousOrSiblingContent(headerRoot.nextElementSibling, otherSectionRe)) {
       scopes.push(headerRoot.nextElementSibling);
     }
     return scopes;
   }
 
-  function isKtpAccordionExpanded(acc) {
+  function isKtpAccordionExpanded(acc, otherSectionRe = OTHER_ACCORDION_RE) {
     const { trigger, headerRoot, itemContainer } = acc;
     for (const el of [trigger, headerRoot]) {
       const ae = el?.getAttribute?.("aria-expanded");
@@ -5721,7 +5785,7 @@
       return false;
     }
 
-    const panelScopes = getKtpPanelScopes(acc);
+    const panelScopes = getKtpPanelScopes(acc, otherSectionRe);
     for (const panel of panelScopes) {
       if (panel.classList?.contains("MuiCollapse-hidden")) return false;
       if (panel.classList?.contains("MuiCollapse-entered")) return true;
@@ -5752,6 +5816,63 @@
       if (txt.length >= 10) return true;
     }
     return false;
+  }
+
+  function resetAutoExpandInfoState() {
+    clearTimeout(autoExpandInfoTimer);
+    autoExpandInfoTimer = null;
+    autoExpandInfoLastScope = { url: "", id: "" };
+    autoExpandInfoAttempted.clear();
+  }
+
+  function getAutoExpandDetailScope() {
+    const url = String(window.location?.href || "");
+    const ident = extractQuickDetailIdentity();
+    return { url, id: String(ident?.applicantKey || "").trim() };
+  }
+
+  function autoExpandInfoSections() {
+    if (!isDetailPageUrl() || isSupervisorPageUrl()) {
+      resetAutoExpandInfoState();
+      return { ok: true, skipped: true, expanded: [], alreadyExpanded: [] };
+    }
+    const scope = getAutoExpandDetailScope();
+    const urlChanged = Boolean(autoExpandInfoLastScope.url && autoExpandInfoLastScope.url !== scope.url);
+    const applicantChanged = Boolean(
+      autoExpandInfoLastScope.id && scope.id && autoExpandInfoLastScope.id !== scope.id
+    );
+    if (urlChanged || applicantChanged) {
+      autoExpandInfoAttempted.clear();
+    }
+    autoExpandInfoLastScope = {
+      url: scope.url,
+      id: scope.id || autoExpandInfoLastScope.id,
+    };
+
+    const expanded = [];
+    const alreadyExpanded = [];
+    for (const spec of AUTO_EXPAND_INFO_SECTIONS) {
+      if (autoExpandInfoAttempted.has(spec.key)) continue;
+      const acc = findInfoAccordion(spec);
+      if (!acc) continue;
+      autoExpandInfoAttempted.add(spec.key);
+      if (isKtpAccordionExpanded(acc, spec.otherSectionRe)) {
+        alreadyExpanded.push(spec.key);
+        continue;
+      }
+      acc.trigger.click();
+      expanded.push(spec.key);
+    }
+    return { ok: true, expanded, alreadyExpanded };
+  }
+
+  function scheduleAutoExpandInfoSections(delayMs = 150) {
+    if (!isDetailPageUrl() || isSupervisorPageUrl()) return;
+    clearTimeout(autoExpandInfoTimer);
+    autoExpandInfoTimer = setTimeout(() => {
+      autoExpandInfoTimer = null;
+      autoExpandInfoSections();
+    }, delayMs);
   }
 
   function findKtpImgUrlInScope(acc) {

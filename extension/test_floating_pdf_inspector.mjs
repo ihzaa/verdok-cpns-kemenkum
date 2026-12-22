@@ -627,6 +627,11 @@ test("Floating inspector shows complete S-1 details (formasi, lokasi, jurusan, k
     ipk: "2.65",
     ipkOcrFound: "3.40",
     tglLulus: "2024-08-12",
+    tglLulusOcr: "2024-08-15",
+    akredRanges: [["2021-05-01", "2026-05-01"], ["2020-03-10", "2025-03-10"]],
+    akredValidity: "valid",
+    akredGrades: ["Unggul"],
+    akredChecked: true,
     mode: "replace",
     docs: {
       transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "Scan Berwarna" }] },
@@ -646,9 +651,16 @@ test("Floating inspector shows complete S-1 details (formasi, lokasi, jurusan, k
   assert.equal(appBar.querySelector(".verdok-fi-applicant-ipk").textContent, "2.65");
   assert.ok(appBar.querySelector(".verdok-fi-applicant-ipk").classList.contains("is-tms"), "IPK < 2.75 must be flagged is-tms");
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="ipk_ocr"]').textContent, "OCR: 3.40");
-  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="lulus"]').textContent, "• Lulus: 12 Agustus 2024");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="tgl_lulus"]').children[0].textContent, "12 Agustus 2024");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="tgl_lulus_ocr"]').textContent, "OCR: 15 Agustus 2024");
+  const rangeEls = appBar.querySelectorAll('[data-verdok-fi-applicant-field="akred_range"]');
+  assert.equal(rangeEls.length, 2);
+  assert.equal(rangeEls[0].textContent, "1 Mei 2021 – 1 Mei 2026");
+  assert.ok(rangeEls[0].classList.contains("is-ms"));
+  assert.equal(rangeEls[1].textContent, "10 Mar 2020 – 10 Mar 2025");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="akred_meta"]').textContent, "Unggul");
 
-  // Matching prodi & IPK >= 2.75 -> no OCR diff badges, IPK marked is-ms, Cum Laude chip tone
+  // Matching prodi & IPK >= 2.75 -> no OCR diff badges, IPK marked is-ms, Cum Laude chip tone, OCR-only grad date, expired akred range
   await h.sendMessage({
     type: "UPDATE_FLOATING_INSPECTOR",
     applicantKey: "3201014604030002",
@@ -662,7 +674,12 @@ test("Floating inspector shows complete S-1 details (formasi, lokasi, jurusan, k
     prodiOcrChecked: true,
     ipk: "3.85",
     ipkOcrFound: "3.85",
+    tglLulusOcr: "2024-09-20",
     tahunLulus: "2024",
+    akredRanges: [["2018-01-01", "2023-01-01"]],
+    akredValidity: "expired_or_mismatch",
+    akredSourceTag: "BAN-PT/LAM",
+    akredChecked: true,
     mode: "replace",
     docs: {
       transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "Scan Berwarna" }] },
@@ -677,9 +694,35 @@ test("Floating inspector shows complete S-1 details (formasi, lokasi, jurusan, k
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="prodi_ocr"]'), null, "Matching prodi must hide OCR diff badge");
   assert.ok(appBar.querySelector(".verdok-fi-applicant-ipk").classList.contains("is-ms"), "IPK >= 2.75 must be marked is-ms");
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="ipk_ocr"]'), null, "Matching IPK must hide OCR diff badge");
-  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="lulus"]').textContent, "• Lulus: 2024");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="tgl_lulus"]').children[0].textContent, "20 September 2024");
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="tgl_lulus_src"]').textContent, "(OCR)");
+  const expRange = appBar.querySelector('[data-verdok-fi-applicant-field="akred_range"]');
+  assert.equal(expRange.textContent, "1 Jan 2018 – 1 Jan 2023");
+  assert.ok(expRange.classList.contains("is-tms"));
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="akred_meta"]').textContent, "BAN-PT/LAM");
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="lokasi_formasi"]'), null);
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="perguruan_tinggi"]'), null);
+
+  // PTN otomatis MS (without attached range)
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201014604030003",
+    applicantNama: "ANDI PTN",
+    applicantTglLahir: "2001-03-04",
+    jenjang: "S-1",
+    formasi: "Umum",
+    akredPtnMs: true,
+    akredChecked: true,
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "Scan Berwarna" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  appBar = h.document.getElementById("verdok-pdf-inspector").querySelector("[data-verdok-fi-applicant]");
+  const ptnBadge = appBar.querySelector('[data-verdok-fi-applicant-field="akred_range"]');
+  assert.equal(ptnBadge.textContent, "PTN (MS Otomatis)");
+  assert.ok(ptnBadge.classList.contains("is-ms"));
 });
 
 test("Floating inspector S-1 card falls back to SSCASN DOM fields when omitted from message", async () => {

@@ -12,7 +12,10 @@ Lembaga Akreditasi Mandiri (LAM-PTKes, LAMDIK, LAMEMBA, LAMINFOKOM, LAM Teknik,
 LAMSAMA, etc.).
 
 Design guarantees:
-- Thread-safe in-memory TTL cache (6h) to keep repeated campus lookups at 0ms.
+- Thread-safe in-memory + persistent disk TTL cache (`data/banpt_cache.json`:
+  10d for accreditation records, 30m for empty responses) so repeated campus
+  lookups stay <1ms even across server restarts.
+- Lazy HTTP client initialization so full cache hits never allocate sockets/TLS.
 - Strict short network timeouts so slow/offline portals never stall verification.
 - Conservative TMS policy: never auto-TMS when data is ambiguous, possibly
   recently renewed at a LAM, or inside Bianglala's SK-date conversion window;
@@ -21,9 +24,13 @@ Design guarantees:
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -35,8 +42,13 @@ BIANGLALA_PORTAL_URL = f"{BIANGLALA_BASE_URL}/bianglala.php"
 BANPT_DIR_PRODI_URL = "https://banpt.or.id/direktori/prodi/pencarian_prodi.php"
 PDDIKTI_URL = "https://pddikti.kemdiktisaintek.go.id/"
 
-_CACHE_TTL_SECONDS = 6 * 3600
-_CACHE_MAX_ITEMS = 1024
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CACHE_PATH = REPO_ROOT / "data" / "banpt_cache.json"
+_DISK_CACHE_VERSION = 1
+
+_CACHE_TTL_SECONDS = 10 * 24 * 3600
+_EMPTY_CACHE_TTL_SECONDS = 30 * 60
+_CACHE_MAX_ITEMS = 4096
 _TOTAL_LOOKUP_BUDGET_SECONDS = 6.5
 _HTTP_TIMEOUT = httpx.Timeout(connect=3.0, read=4.0, write=3.0, pool=3.0)
 
@@ -119,12 +131,135 @@ _LAM_PORTALS: tuple[tuple[re.Pattern[str], str, str], ...] = (
 
 _CACHE_LOCK = threading.Lock()
 _JSON_CACHE: dict[tuple[str, tuple[tuple[str, str], ...]], tuple[float, Any]] = {}
+_DISK_LOADED = False
+_LOADED_CACHE_PATH: Path | None = None
 
 
-def clear_lookup_cache() -> None:
-    """Clear the in-memory Bianglala lookup cache (primarily for unit tests)."""
+def _get_disk_cache_path() -> Path | None:
+    """Return persistent JSON cache path, or None when disabled in unit tests."""
+    override = os.environ.get("VERDOK_BANPT_CACHE_PATH", "").strip()
+    if override:
+        if override.lower() in ("0", "none", "off", "false"):
+            return None
+        return Path(override)
+    if "unittest" in sys.modules or "pytest" in sys.modules:
+        return None
+    return DEFAULT_CACHE_PATH
+
+
+def _cache_ttl_for_data(data: Any) -> int:
+    if isinstance(data, list) and len(data) == 0:
+        return _EMPTY_CACHE_TTL_SECONDS
+    return _CACHE_TTL_SECONDS
+
+
+def _make_cache_key(endpoint: str, params: dict[str, str]) -> tuple[str, tuple[tuple[str, str], ...]]:
+    norm_params = tuple(
+        sorted(
+            (str(k).strip().lower(), re.sub(r"\s+", " ", str(v)).strip().lower())
+            for k, v in params.items()
+        )
+    )
+    return (str(endpoint), norm_params)
+
+
+def _is_cache_entry_fresh(ts: float, data: Any, now: float) -> bool:
+    if ts > now + 60:
+        return False
+    return (now - ts) < _cache_ttl_for_data(data)
+
+
+def _ensure_disk_cache_loaded() -> None:
+    global _DISK_LOADED, _LOADED_CACHE_PATH
+    path = _get_disk_cache_path()
+    with _CACHE_LOCK:
+        if _DISK_LOADED and _LOADED_CACHE_PATH == path:
+            return
+        _LOADED_CACHE_PATH = path
+        _DISK_LOADED = True
+        if path is None or not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(raw, dict) or raw.get("version") != _DISK_CACHE_VERSION:
+            return
+        entries = raw.get("entries")
+        if not isinstance(entries, list):
+            return
+        now = time.time()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            endpoint = str(entry.get("endpoint") or "").strip()
+            params_raw = entry.get("params")
+            ts_raw = entry.get("ts")
+            if not endpoint or not isinstance(params_raw, list) or not isinstance(ts_raw, (int, float)):
+                continue
+            data = entry.get("data")
+            ts = float(ts_raw)
+            if not _is_cache_entry_fresh(ts, data, now):
+                continue
+            norm_params = tuple(
+                sorted(
+                    (str(pair[0]).strip().lower(), re.sub(r"\s+", " ", str(pair[1])).strip().lower())
+                    for pair in params_raw
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2
+                )
+            )
+            key = (endpoint, norm_params)
+            existing = _JSON_CACHE.get(key)
+            if existing is None or ts > existing[0]:
+                _JSON_CACHE[key] = (ts, data)
+        if len(_JSON_CACHE) > _CACHE_MAX_ITEMS:
+            newest = sorted(_JSON_CACHE.items(), key=lambda kv: kv[1][0], reverse=True)[:_CACHE_MAX_ITEMS]
+            _JSON_CACHE.clear()
+            _JSON_CACHE.update(newest)
+
+
+def _save_disk_cache() -> None:
+    path = _get_disk_cache_path()
+    if path is None:
+        return
+    now = time.time()
+    with _CACHE_LOCK:
+        entries = []
+        for (endpoint, norm_params), (ts, data) in _JSON_CACHE.items():
+            if not _is_cache_entry_fresh(ts, data, now):
+                continue
+            entries.append({
+                "endpoint": endpoint,
+                "params": [[k, v] for k, v in norm_params],
+                "ts": round(ts, 3),
+                "data": data,
+            })
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        tmp_path.write_text(
+            json.dumps({"version": _DISK_CACHE_VERSION, "entries": entries}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, path)
+    except Exception:
+        pass
+
+
+def clear_lookup_cache(delete_disk: bool = False) -> None:
+    """Clear the Bianglala lookup cache (in-memory, and optionally on-disk file)."""
+    global _DISK_LOADED, _LOADED_CACHE_PATH
     with _CACHE_LOCK:
         _JSON_CACHE.clear()
+        _DISK_LOADED = False
+        _LOADED_CACHE_PATH = None
+    if delete_disk:
+        path = _get_disk_cache_path()
+        if path is not None and path.exists():
+            try:
+                path.unlink()
+            except Exception:
+                pass
 
 
 def build_portal_links(prodi_name: str = "", pt_name: str = "") -> list[dict[str, str]]:
@@ -196,18 +331,37 @@ def _prodi_name_matches(a: str, b: str) -> bool:
     return False
 
 
-def _make_cached_http_fetcher(client: httpx.Client, deadline: float) -> Callable[[str, dict[str, str]], Any]:
+def _make_cached_http_fetcher(
+    deadline: float,
+    stats: dict[str, Any] | None = None,
+) -> tuple[Callable[[str, dict[str, str]], Any], Callable[[], None]]:
+    """Return `(fetcher, cleanup)` with lazy `httpx.Client` creation and persistent TTL cache."""
+    state: dict[str, Any] = {"client": None, "dirty": False}
+
     def _get_json(endpoint: str, params: dict[str, str]) -> Any:
-        cache_key = (endpoint, tuple(sorted((str(k), str(v)) for k, v in params.items())))
-        now = time.monotonic()
+        _ensure_disk_cache_loaded()
+        cache_key = _make_cache_key(endpoint, params)
+        now = time.time()
         with _CACHE_LOCK:
             hit = _JSON_CACHE.get(cache_key)
-            if hit is not None and (now - hit[0]) < _CACHE_TTL_SECONDS:
+            if hit is not None and _is_cache_entry_fresh(hit[0], hit[1], now):
+                if stats is not None:
+                    stats["cache_hits"] += 1
                 return hit[1]
 
         remaining = deadline - time.monotonic()
         if remaining <= 0.25:
             raise TimeoutError("Batas waktu cek online BAN-PT Bianglala terlampaui")
+
+        client = state["client"]
+        if client is None:
+            client = httpx.Client(
+                timeout=_HTTP_TIMEOUT,
+                follow_redirects=True,
+                verify=False,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; VerdokCPNS/2026)"},
+            )
+            state["client"] = client
 
         per_req_timeout = httpx.Timeout(
             connect=min(3.0, remaining),
@@ -216,6 +370,8 @@ def _make_cached_http_fetcher(client: httpx.Client, deadline: float) -> Callable
             pool=min(3.0, remaining),
         )
         url = f"{BIANGLALA_BASE_URL}/{endpoint}"
+        if stats is not None:
+            stats["http_calls"] += 1
         resp = client.get(url, params=params, timeout=per_req_timeout)
         resp.raise_for_status()
         text = resp.text.strip()
@@ -226,10 +382,23 @@ def _make_cached_http_fetcher(client: httpx.Client, deadline: float) -> Callable
                 oldest = sorted(_JSON_CACHE.items(), key=lambda kv: kv[1][0])[: _CACHE_MAX_ITEMS // 4]
                 for k, _ in oldest:
                     _JSON_CACHE.pop(k, None)
-            _JSON_CACHE[cache_key] = (time.monotonic(), data)
+            _JSON_CACHE[cache_key] = (time.time(), data)
+            state["dirty"] = True
         return data
 
-    return _get_json
+    def _cleanup() -> None:
+        client = state["client"]
+        if client is not None:
+            state["client"] = None
+            try:
+                client.close()
+            except Exception:
+                pass
+        if state["dirty"]:
+            state["dirty"] = False
+            _save_disk_cache()
+
+    return _get_json, _cleanup
 
 
 def _build_pt_search_terms(pt_name: str) -> list[str]:
@@ -657,18 +826,16 @@ def lookup_banpt_lam(
         base_result["detail"] = "Nama Perguruan Tinggi kosong — tidak bisa cek otomatis ke BAN-PT/LAM."
         return base_result
 
-    shared_client: httpx.Client | None = None
+    cache_stats: dict[str, Any] = {"cache_hits": 0, "http_calls": 0}
+    cleanup_fn: Callable[[], None] | None = None
     try:
         if http_get_json is not None:
             fetcher = http_get_json
         else:
-            shared_client = httpx.Client(
-                timeout=_HTTP_TIMEOUT,
-                follow_redirects=True,
-                verify=False,
-                headers={"User-Agent": "Mozilla/5.0 (compatible; VerdokCPNS/2026)"},
+            fetcher, cleanup_fn = _make_cached_http_fetcher(
+                time.monotonic() + _TOTAL_LOOKUP_BUDGET_SECONDS,
+                stats=cache_stats,
             )
-            fetcher = _make_cached_http_fetcher(shared_client, time.monotonic() + _TOTAL_LOOKUP_BUDGET_SECONDS)
         kode_pt, matched_pt, pt_entries = _match_bianglala_pts(clean_pt, fetcher)
         if not pt_entries:
             base_result["status"] = "not_found"
@@ -796,8 +963,7 @@ def lookup_banpt_lam(
         )
         return base_result
     finally:
-        if shared_client is not None:
-            try:
-                shared_client.close()
-            except Exception:
-                pass
+        if http_get_json is None:
+            base_result["cached"] = bool(cache_stats["http_calls"] == 0 and cache_stats["cache_hits"] > 0)
+        if cleanup_fn is not None:
+            cleanup_fn()

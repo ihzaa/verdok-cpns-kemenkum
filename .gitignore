@@ -7,6 +7,8 @@ __pycache__/
 
 # Sensitive applicant data (PII) & runtime logs
 data/pelamar_index.json
+data/banpt_cache.json
+data/banpt_cache.json.tmp
 data/*.xlsx
 data/*.csv
 logs/

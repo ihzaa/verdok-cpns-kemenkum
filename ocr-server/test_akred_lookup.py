@@ -1,5 +1,12 @@
+import json
+import os
+import tempfile
+import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
+import akred_lookup
 from akred_lookup import build_portal_links, clear_lookup_cache, lookup_banpt_lam
 
 
@@ -304,6 +311,121 @@ class TestAkredLookup(unittest.TestCase):
         self.assertEqual(len(res["pt_rows"]), 1)
         self.assertEqual(res["pt_rows"][0]["tgl_sk"], "2022-12-06")
         self.assertEqual(res["prodi_rows"][0]["kedaluwarsa"], "2028-05-01")
+
+
+class TestAkredDiskCache(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cache_path = Path(self._tmp.name) / "banpt_cache.json"
+        self._env_patch = mock.patch.dict(os.environ, {"VERDOK_BANPT_CACHE_PATH": str(self.cache_path)})
+        self._env_patch.start()
+        clear_lookup_cache(delete_disk=True)
+
+    def tearDown(self):
+        clear_lookup_cache(delete_disk=True)
+        self._env_patch.stop()
+        self._tmp.cleanup()
+
+    def _make_fake_client(self, routes: dict, calls: list):
+        class _Resp:
+            def __init__(self, payload):
+                self.text = json.dumps(payload)
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return json.loads(self.text)
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs):
+                calls.append(("__init__", ""))
+
+            def get(self, url, params=None, timeout=None):
+                endpoint = url.rsplit("/", 1)[-1]
+                params = params or {}
+                calls.append((endpoint, dict(params)))
+                key = (endpoint, tuple(sorted(params.items())))
+                if key in routes:
+                    val = routes[key]
+                    if isinstance(val, Exception):
+                        raise val
+                    return _Resp(val)
+                return _Resp([])
+
+            def close(self):
+                pass
+
+        return _FakeClient
+
+    def test_persistent_disk_cache_survives_restart_with_zero_http_and_lazy_client(self):
+        calls = []
+        routes = {
+            ("searchPT.php", (("term", "Universitas Trisakti"),)): ["031016 - Universitas Trisakti"],
+            ("riakpt.php", (("pt", "031016 - Universitas Trisakti"),)): [
+                ["Universitas Trisakti", "INSTITUSI", "", "2022-11-01", "A", "2027-11-15", "Ya"],
+            ],
+            ("searchPS.php", (("pt", "031016 - Universitas Trisakti"), ("term", "Ilmu Hukum"))): [
+                "74201 - S1 Ilmu Hukum"
+            ],
+            ("riakps.php", (("ps", "74201 - S1 Ilmu Hukum"), ("pt", "031016 - Universitas Trisakti"))): [
+                ["Universitas Trisakti", "Ilmu Hukum", "S1", "2023-04-26", "A", "2028-05-09", "Ya"],
+            ],
+        }
+        fake_client_cls = self._make_fake_client(routes, calls)
+
+        with mock.patch.object(akred_lookup.httpx, "Client", fake_client_cls):
+            first = lookup_banpt_lam("Universitas Trisakti", "S-1 Ilmu Hukum", tgl_lulus="2024-08-15")
+            self.assertEqual(first["status"], "verified_ms")
+            self.assertFalse(first["cached"])
+            self.assertTrue(self.cache_path.exists())
+            init_count = sum(1 for ep, _ in calls if ep == "__init__")
+            self.assertEqual(init_count, 1)
+
+            # Simulate server restart: wipe RAM cache while keeping disk cache file
+            clear_lookup_cache(delete_disk=False)
+            calls.clear()
+
+            # Case/whitespace difference still hits normalized cache key with 0 HTTP & 0 Client init
+            second = lookup_banpt_lam("  UNIVERSITAS   TRISAKTI ", "s-1 ilmu hukum", tgl_lulus="2024-08-15")
+            self.assertEqual(second["status"], "verified_ms")
+            self.assertTrue(second["cached"])
+            self.assertEqual(calls, [])
+
+    def test_empty_response_expires_after_short_ttl_and_errors_are_not_cached(self):
+        now = time.time()
+        disk_payload = {
+            "version": 1,
+            "entries": [
+                {
+                    "endpoint": "searchPT.php",
+                    "params": [["term", "kampus kosong lama"]],
+                    "ts": now - (akred_lookup._EMPTY_CACHE_TTL_SECONDS + 10),
+                    "data": [],
+                },
+                {
+                    "endpoint": "searchPT.php",
+                    "params": [["term", "kampus valid lama"]],
+                    "ts": now - (akred_lookup._EMPTY_CACHE_TTL_SECONDS + 10),
+                    "data": ["031555 - Kampus Valid Lama"],
+                },
+            ],
+        }
+        self.cache_path.write_text(json.dumps(disk_payload), encoding="utf-8")
+        akred_lookup._ensure_disk_cache_loaded()
+
+        self.assertNotIn(("searchPT.php", (("term", "kampus kosong lama"),)), akred_lookup._JSON_CACHE)
+        self.assertIn(("searchPT.php", (("term", "kampus valid lama"),)), akred_lookup._JSON_CACHE)
+
+        calls = []
+        fake_client_cls = self._make_fake_client(
+            {("searchPT.php", (("term", "Universitas Error"),)): RuntimeError("boom")},
+            calls,
+        )
+        with mock.patch.object(akred_lookup.httpx, "Client", fake_client_cls):
+            res = lookup_banpt_lam("Universitas Error", "S-1 Hukum", tgl_lulus="2024-01-01")
+            self.assertEqual(res["status"], "error")
+            self.assertNotIn(("searchPT.php", (("term", "universitas error"),)), akred_lookup._JSON_CACHE)
 
 
 if __name__ == "__main__":

@@ -373,6 +373,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 test("sidepanel HTML & JS wire #chkSltaSideBySide and sltaSideBySidePdf storage", () => {
   assert.match(sidepanelHtml, /id="chkSltaSideBySide"/);
   assert.doesNotMatch(sidepanelHtml, /id="chkSltaSideBySide"[^>]*checked/);
+  assert.match(sidepanelHtml, /Mode 2 PDF Kiri-Kanan SLTA \/ S1 Umum/);
   assert.match(sidepanelJs, /"sltaSideBySidePdf"/);
   assert.match(sidepanelJs, /SET_SLTA_SIDE_BY_SIDE/);
 });
@@ -530,6 +531,93 @@ test("SLTA side-by-side skips non-SLTA (S-1 / Akreditasi) detail pages", async (
   assert.equal(res.active, false);
   assert.equal(res.reason, "not_slta");
   assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+});
+
+test("side-by-side 2-PDF mode activates for S-1 Umum with 2 docs and skips S-1 Khusus / D-III", async () => {
+  const buildS1Dom = (body, { prodi = "S-1 ILMU HUKUM", jabatan = "Analis Hukum Ahli Pertama", jenisFormasi = "UMUM", openViewers = true } = {}) => {
+    const addRow = (label, value) => {
+      const row = new StubElement("tr");
+      const k = new StubElement("td", { textContent: label });
+      const v = new StubElement("td", { textContent: value });
+      k.nextElementSibling = v;
+      row.appendChild(k);
+      row.appendChild(v);
+      body.appendChild(row);
+    };
+    addRow("Nama Lengkap", "SITI RAHMAWATI");
+    addRow("Jabatan", jabatan);
+    addRow("Jenis Formasi", jenisFormasi);
+    addRow("Pendidikan", prodi);
+    body.innerText = `Nama Lengkap\nSITI RAHMAWATI\nNIK\n3201020202020002\nJabatan\n${jabatan}\nJenis Formasi\n${jenisFormasi}\nPendidikan\n${prodi}`;
+    const mkCard = (label, src, checked = false) => {
+      const card = new StubElement("div", { className: "doc-card" });
+      const wrap = new StubElement("div", { className: "viewer-wrap" });
+      const cb = new StubElement("input", { type: "checkbox", checked });
+      let viewer = null;
+      const btn = new StubElement("button", {
+        innerText: label,
+        onClick: () => {
+          if (!viewer) {
+            viewer = new StubElement("iframe", { src });
+            wrap.appendChild(viewer);
+          }
+        },
+      });
+      card.appendChild(btn);
+      card.appendChild(cb);
+      if (openViewers) {
+        viewer = new StubElement("iframe", { src });
+        wrap.appendChild(viewer);
+      }
+      card.appendChild(wrap);
+      body.appendChild(card);
+      return { card, btn, cb };
+    };
+    const tr = mkCard("Transkrip Nilai", "blob:https://verifikasi-sscasn.bkn.go.id/s1-tr-1", true);
+    const sl = mkCard("Surat Lamaran & Pernyataan", "blob:https://verifikasi-sscasn.bkn.go.id/s1-sl-1", true);
+    return { tr, sl };
+  };
+
+  // 1) S-1 Umum with 2 docs -> ACTIVE with S1 title
+  const { document, body, sendMessage } = makeSandbox({ storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false } });
+  buildS1Dom(body, { openViewers: false });
+  const res = await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.active, true);
+  assert.equal(res.jenjang, "S-1");
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+  assert.equal(overlay.querySelector('[data-verdok-sbs-title="1"]').textContent, "📑 Mode 2 PDF S1 Umum");
+  assert.equal(overlay.querySelectorAll(".verdok-sbs-pane").length, 2);
+
+  // Auto-open still fires for S-1 Umum
+  await wait(1150);
+  assert.equal(
+    overlay.querySelector('[data-verdok-sbs-iframe="transkrip"]').src,
+    "blob:https://verifikasi-sscasn.bkn.go.id/s1-tr-1#navpanes=0&page=1&view=Fit"
+  );
+  assert.equal(
+    overlay.querySelector('[data-verdok-sbs-iframe="surat_lamaran"]').src,
+    "blob:https://verifikasi-sscasn.bkn.go.id/s1-sl-1#navpanes=0&page=999&view=FitH,9999"
+  );
+
+  // 2) S-1 Formasi Khusus (Cum Laude / Disabilitas / OAP) even with 2 buttons -> SKIPPED
+  for (const jenisFormasi of ["LULUSAN TERBAIK (CUM LAUDE)", "PENYANDANG DISABILITAS", "ORANG ASLI PAPUA"]) {
+    const s = makeSandbox({ storage: { sltaSideBySidePdf: false } });
+    buildS1Dom(s.body, { jenisFormasi, openViewers: true });
+    const r = await s.sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+    assert.equal(r.ok, true);
+    assert.equal(r.active, false, `expected skip for S-1 formasi ${jenisFormasi}`);
+    assert.equal(r.reason, "not_slta");
+    assert.equal(s.document.getElementById("verdok-sbs-overlay"), null);
+  }
+
+  // 3) D-III -> still SKIPPED
+  const d3 = makeSandbox({ storage: { sltaSideBySidePdf: false } });
+  buildS1Dom(d3.body, { prodi: "D-III TEKNIK INFORMATIKA", jabatan: "Pengolah Data dan Informasi", jenisFormasi: "UMUM" });
+  const rD3 = await d3.sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  assert.equal(rD3.active, false);
+  assert.equal(rD3.reason, "not_slta");
 });
 
 test("SLTA side-by-side skips Supervisor detail pages and respects auto-magnifier deferral", async () => {

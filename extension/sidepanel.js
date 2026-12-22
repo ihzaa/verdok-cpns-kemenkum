@@ -1200,6 +1200,21 @@ function hydrateSidePanelFromTabCache(tabId) {
     lokasi_formasi: entry.meta?.lokasi_formasi || "",
     perguruan_tinggi: entry.meta?.perguruan_tinggi || "",
     meterai_info: entry.meta?.meterai_info || "",
+    koreksi_info: entry.meta?.koreksi_info
+      ? { ...entry.meta.koreksi_info }
+      : {
+          is_koreksi: false,
+          alasan_verif_sebelumnya: "",
+          alasan_supervisi: "",
+          is_koreksi_akreditasi: false,
+        },
+    doc_valid_status: entry.meta?.doc_valid_status
+      ? { ...entry.meta.doc_valid_status }
+      : {
+          ktp_valid: null,
+          transkrip_valid: null,
+          surat_lamaran_valid: null,
+        },
   };
   DETECTED_PAGE_DOCS = Array.isArray(entry.detectedDocs) ? entry.detectedDocs.slice() : [];
 
@@ -3304,33 +3319,128 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   // --- Mode Cepat S-1 Formasi Umum (Pipelined Parallel: e-KTP + Transkrip/Akreditasi + Surat Lamaran) ---
   async function runQuickS1Check(prefetchedData = null, opts = {}) {
     const validPrefetch = prefetchedData && Array.isArray(prefetchedData.docs) ? prefetchedData : null;
+    const isBackground = Boolean(opts?.background);
+    const explicitTabId = opts?.tabId || null;
+    const onProgress = typeof opts?.onProgress === "function" ? opts.onProgress : null;
     const prefetchedTranskripBlob = opts?.prefetchedTranskripBlob?.ok ? opts.prefetchedTranskripBlob : null;
     const prefetchedTranskripOcr = opts?.prefetchedTranskripOcr?.ok ? opts.prefetchedTranskripOcr : null;
     const deferPageMutations = Boolean(opts?.deferPageMutations);
     const myEpoch = s1RequestEpoch;
     const tStart = performance.now();
-    const btn = $("btnQuickSlta");
-    const out = $("sltaQuickResults");
-    const statusEl = $("pageStatus");
-    const loader = $("sltaLoader");
-    const loaderText = $("sltaLoaderText");
-    btn.disabled = true;
-    out.innerHTML = "";
-    loader.classList.remove("hidden");
-    loaderText.textContent = "⚡ Membaca biodata S-1 & meluncurkan scan paralel...";
-    statusEl.textContent = "";
+    const btn = !isBackground ? $("btnQuickSlta") : null;
+    const out = isBackground ? document.createElement("div") : $("sltaQuickResults");
+    const statusEl = !isBackground ? $("pageStatus") : null;
+    const loader = !isBackground ? $("sltaLoader") : null;
+    const loaderText = !isBackground ? $("sltaLoaderText") : null;
+    if (btn) btn.disabled = true;
+    if (out) out.innerHTML = "";
+    if (loader) loader.classList.remove("hidden");
+    const initProgressText = "⚡ Membaca biodata S-1 & meluncurkan scan paralel...";
+    if (loaderText) loaderText.textContent = initProgressText;
+    if (onProgress) onProgress(initProgressText);
+    if (statusEl) statusEl.textContent = "";
+
+    let targetTabId = explicitTabId;
+    const tabCtx = isBackground
+      ? {
+          tabId: targetTabId,
+          identity: {
+            nik: "",
+            nama: "",
+            tempat_lahir: "",
+            tgl_lahir: "",
+            tempat_lahir_ijazah: "",
+            tgl_lahir_ijazah: "",
+          },
+          meta: {
+            no_register: "",
+            tgl_lulus: "",
+            tahun_lulus: "",
+            ipk: "",
+            prodi: "",
+            jabatan: "",
+            jenis_formasi: "",
+            lokasi_formasi: "",
+            perguruan_tinggi: "",
+            meterai_info: "",
+            koreksi_info: {
+              is_koreksi: false,
+              alasan_verif_sebelumnya: "",
+              alasan_supervisi: "",
+              is_koreksi_akreditasi: false,
+            },
+            doc_valid_status: {
+              ktp_valid: null,
+              transkrip_valid: null,
+              surat_lamaran_valid: null,
+            },
+          },
+          formSnapshot: {
+            formasi: "Umum",
+            jenjang: "S-1",
+            jabatan: "",
+            prodi: "",
+            tglKtp: "",
+            tglIjazah: "",
+            ipk: "",
+            tglLulus: "",
+            youtube: "",
+          },
+          detectedDocs: [],
+          verifResultNodes: [],
+          checklistNodes: [],
+          pageStatusText: "",
+          errorText: "",
+        }
+      : null;
 
     try {
-      await readFromActiveTab(validPrefetch, { skipGuardSync: deferPageMutations });
+      const readRes = await readFromActiveTab(validPrefetch, {
+        tabId: targetTabId,
+        targetCtx: tabCtx,
+        syncActivePanel: !isBackground,
+        skipGuardSync: deferPageMutations,
+      });
+      if (isBackground && readRes && !readRes.ok) {
+        if (targetTabId && !isSltaOcrTabClosed(targetTabId)) {
+          tabResultsCache.set(targetTabId, {
+            tabId: targetTabId,
+            mode: "s1",
+            stage: "error",
+            errorText: readRes.error || "Gagal membaca halaman.",
+            updatedAt: Date.now(),
+          });
+        }
+        return { ok: false, error: readRes.error || "Gagal membaca halaman." };
+      }
+      if (!targetTabId && readRes?.tabId) {
+        targetTabId = readRes.tabId;
+      }
       if (deferPageMutations && myEpoch !== s1RequestEpoch) {
         return { ok: false, aborted: true, error: "Dibatalkan." };
       }
 
-      const formasi = ($("inFormasi").value || "Umum").trim() || "Umum";
-      const jabatan = ($("inJabatan").value || CURRENT_APPLICANT_META.jabatan || "").trim();
-      const prodi = ($("inProdi").value || CURRENT_APPLICANT_META.prodi || "").trim();
-      const ipk = ($("inIpk").value || CURRENT_APPLICANT_META.ipk || "").trim();
-      const jenjang = ($("inJenjang").value || inferJenjang(prodi)).trim();
+      const ctxIdentity = tabCtx ? tabCtx.identity : CURRENT_SSCASN_IDENTITY;
+      const ctxMeta = tabCtx ? tabCtx.meta : CURRENT_APPLICANT_META;
+      const ctxForm = tabCtx
+        ? tabCtx.formSnapshot
+        : {
+            formasi: ($("inFormasi")?.value || "Umum").trim() || "Umum",
+            jenjang: ($("inJenjang")?.value || "").trim(),
+            jabatan: ($("inJabatan")?.value || "").trim(),
+            prodi: ($("inProdi")?.value || "").trim(),
+            tglKtp: ($("inTglKtp")?.value || "").trim(),
+            tglIjazah: ($("inTglIjazah")?.value || "").trim(),
+            ipk: ($("inIpk")?.value || "").trim(),
+            tglLulus: ($("inTglLulus")?.value || "").trim(),
+            youtube: ($("inYoutube")?.value || "").trim(),
+          };
+
+      const formasi = (ctxForm.formasi || "Umum").trim() || "Umum";
+      const jabatan = (ctxForm.jabatan || ctxMeta.jabatan || "").trim();
+      const prodi = (ctxForm.prodi || ctxMeta.prodi || "").trim();
+      const ipk = (ctxForm.ipk || ctxMeta.ipk || "").trim();
+      const jenjang = (ctxForm.jenjang || inferJenjang(prodi)).trim();
 
       // Strict S-1 Formasi Umum guard (rejects Cum Laude, Disabilitas, OAP, D-IV, D-III, S-2, SLTA)
       const s1Eligibility = window.VerdokRulesEngine?.isS1UmumApplicant
@@ -3344,12 +3454,21 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             detail: `${s1Eligibility.reason} Mode Cepat S-1 khusus untuk S-1 Formasi Umum saja (bukan Formasi Khusus / D-IV / D-III / SLTA / S-2).`,
           })
         );
-        statusEl.textContent = `⚠️ Dilewati: ${s1Eligibility.reason}`;
+        const skipStatus = `⚠️ Dilewati: ${s1Eligibility.reason}`;
+        if (statusEl) statusEl.textContent = skipStatus;
+        if (tabCtx) tabCtx.pageStatusText = skipStatus;
         return { ok: false, nonS1OrKhusus: true, error: s1Eligibility.reason };
       }
 
-      $("inJenjang").value = "S-1";
-      runVerification({ skipGuardSync: deferPageMutations });
+      if (tabCtx) {
+        tabCtx.formSnapshot.jenjang = "S-1";
+        ctxForm.jenjang = "S-1";
+        runVerification({ tabId: targetTabId, targetCtx: tabCtx, syncActivePanel: false, skipGuardSync: deferPageMutations });
+      } else {
+        $("inJenjang").value = "S-1";
+        ctxForm.jenjang = "S-1";
+        runVerification({ tabId: targetTabId, skipGuardSync: deferPageMutations });
+      }
 
       const online = await checkOcrHealth();
       if (!online) {
@@ -3360,26 +3479,43 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             detail: "Usia, Prodi & IPK SSCASN sudah dicek di bawah, tapi scan e-KTP, Transkrip+Akreditasi & Surat Lamaran butuh ./start.sh menyala di http://127.0.0.1:8765.",
           })
         );
+        if (isBackground && targetTabId && !isSltaOcrTabClosed(targetTabId)) {
+          tabResultsCache.set(targetTabId, {
+            tabId: targetTabId,
+            mode: "s1",
+            stage: "error",
+            errorText: "Local OCR Server offline (jalankan ./start.sh).",
+            updatedAt: Date.now(),
+          });
+        }
         return { ok: false, isNetworkOrServerError: true, error: "Local OCR Server offline (jalankan ./start.sh)." };
       }
 
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tab?.id) return { ok: false, error: "Tab aktif tidak ditemukan." };
+      if (!targetTabId) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab?.id) return { ok: false, error: "Tab aktif tidak ditemukan." };
+        targetTabId = tab.id;
+      }
+      if (!isBackground && targetTabId) {
+        currentActiveTabId = targetTabId;
+      }
+      const tab = { id: targetTabId };
 
-      const docKtp = DETECTED_PAGE_DOCS.find((d) => d.docType === "ktp");
-      const docTranskrip = DETECTED_PAGE_DOCS.find((d) => d.docType === "transkrip");
-      const docSurat = DETECTED_PAGE_DOCS.find((d) => d.docType === "surat_lamaran");
+      const pageDocs = tabCtx ? tabCtx.detectedDocs : DETECTED_PAGE_DOCS;
+      const docKtp = pageDocs.find((d) => d.docType === "ktp");
+      const docTranskrip = pageDocs.find((d) => d.docType === "transkrip");
+      const docSurat = pageDocs.find((d) => d.docType === "surat_lamaran");
 
       let hasTms = false;
       let hasWarn = false;
       let docFetchFailed = false;
 
       const sscasnIdentity = {
-        nik: CURRENT_SSCASN_IDENTITY.nik || "",
-        nama: CURRENT_SSCASN_IDENTITY.nama || "",
-        tempat_lahir: CURRENT_SSCASN_IDENTITY.tempat_lahir || "",
-        tgl_lahir: $("inTglKtp").value || CURRENT_SSCASN_IDENTITY.tgl_lahir || "",
-        tgl_lahir_ijazah: $("inTglIjazah").value || CURRENT_SSCASN_IDENTITY.tgl_lahir_ijazah || "",
+        nik: ctxIdentity.nik || "",
+        nama: ctxIdentity.nama || "",
+        tempat_lahir: ctxIdentity.tempat_lahir || "",
+        tgl_lahir: ctxForm.tglKtp || ctxIdentity.tgl_lahir || "",
+        tgl_lahir_ijazah: ctxForm.tglIjazah || ctxIdentity.tgl_lahir_ijazah || "",
       };
 
       const initialRef = {
@@ -3389,9 +3525,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         tgl_lahir: sscasnIdentity.tgl_lahir,
       };
 
-      const tglLulusVal = ($("inTglLulus")?.value || CURRENT_APPLICANT_META.tgl_lulus || "").trim();
-      const tahunLulusVal = (CURRENT_APPLICANT_META.tahun_lulus || (tglLulusVal ? tglLulusVal.slice(0, 4) : "")).trim();
-      const perguruanTinggiVal = cleanMetaField(CURRENT_APPLICANT_META.perguruan_tinggi);
+      const tglLulusVal = (ctxForm.tglLulus || ctxMeta.tgl_lulus || "").trim();
+      const tahunLulusVal = (ctxMeta.tahun_lulus || (tglLulusVal ? tglLulusVal.slice(0, 4) : "")).trim();
+      const perguruanTinggiVal = cleanMetaField(ctxMeta.perguruan_tinggi);
       const s1TranskripRef = {
         ...initialRef,
         ipk: String(ipk || "").trim(),
@@ -3402,8 +3538,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         tahun_lulus: tahunLulusVal,
       };
 
-      const koreksiInfo = CURRENT_APPLICANT_META.koreksi_info || {};
-      const docValidStatus = CURRENT_APPLICANT_META.doc_valid_status || {};
+      const koreksiInfo = ctxMeta.koreksi_info || {};
+      const docValidStatus = ctxMeta.doc_valid_status || {};
       const koreksiFocus = Boolean(opts?.koreksiFocus ?? isS1KoreksiModeActive());
       const koreksiNoteText = `${koreksiInfo.alasan_supervisi || ""} ${koreksiInfo.alasan_verif_sebelumnya || ""}`;
       const koreksiMentionsOtherDocs =
@@ -3423,18 +3559,21 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         sl: skipNonTranskripInKoreksi,
       };
       const updateProgressText = () => {
+        let nextText = "";
         if (skipNonTranskripInKoreksi) {
-          loaderText.textContent = doneFlags.tr
+          nextText = doneFlags.tr
             ? "🔄 Mode Koreksi S-1: Transkrip+Akred ✓"
             : "🔄 Mode Koreksi S-1: fokus scan Transkrip+Akreditasi (Lamaran sudah Valid)...";
-          return;
+        } else {
+          const p = [
+            doneFlags.ktp ? "KTP ✓" : "KTP…",
+            doneFlags.tr ? "Transkrip+Akred ✓" : "Transkrip+Akred…",
+            doneFlags.sl ? "Lamaran ✓" : "Lamaran…",
+          ];
+          nextText = `⚡ Scan S-1 paralel: ${p.join(" | ")}`;
         }
-        const p = [
-          doneFlags.ktp ? "KTP ✓" : "KTP…",
-          doneFlags.tr ? "Transkrip+Akred ✓" : "Transkrip+Akred…",
-          doneFlags.sl ? "Lamaran ✓" : "Lamaran…",
-        ];
-        loaderText.textContent = `⚡ Scan S-1 paralel: ${p.join(" | ")}`;
+        if (loaderText) loaderText.textContent = nextText;
+        if (onProgress) onProgress(nextText);
       };
 
       const postBlobToOcr = async (blobResp, docType, referenceObj, flagKey) => {
@@ -3627,7 +3766,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
         const duplicateViewerUrl = isDuplicateSlOfTr(slBlobResp);
         if (slBlobResp?.ok && !duplicateViewerUrl) {
-          const s1LamaranRef = buildSuratLamaranRef(initialRef, "Umum");
+          const s1LamaranRef = buildSuratLamaranRef(initialRef, "Umum", tabCtx);
           slOcrPromise = postBlobToOcr(slBlobResp, "surat_lamaran", s1LamaranRef, "sl")
             .then((data) => ({ data }))
             .catch((err) => ({
@@ -3844,10 +3983,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
       const commitTmsGuard = async () => {
         await pushTmsGuardContextToTab(tab.id, {
-          applicantKey: ktpRef.nik || CURRENT_SSCASN_IDENTITY.nik || CURRENT_APPLICANT_META.no_register || "",
-          applicantNama: ktpRef.nama || sscasnIdentity?.nama || CURRENT_SSCASN_IDENTITY?.nama || "",
-          applicantTglLahir: ktpRef.tgl_lahir || sscasnIdentity?.tgl_lahir || CURRENT_SSCASN_IDENTITY?.tgl_lahir || "",
-          applicantTglLahirIjazah: sscasnIdentity?.tgl_lahir_ijazah || CURRENT_SSCASN_IDENTITY?.tgl_lahir_ijazah || "",
+          applicantKey: ktpRef.nik || ctxIdentity.nik || ctxMeta.no_register || "",
+          applicantNama: ktpRef.nama || sscasnIdentity?.nama || ctxIdentity?.nama || "",
+          applicantTglLahir: ktpRef.tgl_lahir || sscasnIdentity?.tgl_lahir || ctxIdentity?.tgl_lahir || "",
+          applicantTglLahirIjazah: sscasnIdentity?.tgl_lahir_ijazah || ctxIdentity?.tgl_lahir_ijazah || "",
           jabatan,
           jenjang: "S-1",
           mode: "replace",
@@ -4053,7 +4192,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
 
       const { strictProdiIpk, strictLamaran } = getS1MsHuntTargets();
-      const extraDocs = DETECTED_PAGE_DOCS.filter(
+      const extraDocs = pageDocs.filter(
         (d) => d?.mode === "modal_button" && !["transkrip", "surat_lamaran"].includes(d.docType)
       );
       const strictMsEval = window.VerdokRulesEngine?.evaluateS1StrictMs
@@ -4072,7 +4211,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             perguruanTinggiRef: perguruanTinggiVal,
             docFetchFailed,
             extraDocs,
-            meteraiInfo: CURRENT_APPLICANT_META.meterai_info || "",
+            meteraiInfo: ctxMeta.meterai_info || "",
             strictProdiIpk,
             strictLamaran,
           })
@@ -4154,7 +4293,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           detail: `Mode Cepat S-1 selesai dalam ${elapsedSec} dtk (OpenVINO paralel). Keputusan & klik Submit tetap 100% di tanganmu.`,
         })
       );
-      statusEl.textContent = `⚡ Mode Cepat S-1 selesai dalam ${elapsedSec} dtk!`;
+      const finalStatusText = `⚡ Mode Cepat S-1 selesai dalam ${elapsedSec} dtk!`;
+      if (statusEl) statusEl.textContent = finalStatusText;
+      if (tabCtx) tabCtx.pageStatusText = finalStatusText;
 
       // Prepare visual highlighting ("arsir stabilo") jobs
       const s1HlJobs = [];
@@ -4214,7 +4355,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         commitHighlights();
       };
 
-      return {
+      const summary = {
         ok: true,
         hasTms,
         hasWarn,
@@ -4222,15 +4363,66 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         strictMsEval,
         commitPageActions,
         elapsedSec,
-        applicantKey: CURRENT_SSCASN_IDENTITY.nik || "",
+        applicantKey: ctxIdentity.nik || ktpRef.nik || ctxMeta.no_register || "",
+      };
+
+      let cacheEntry = null;
+      if (targetTabId) {
+        cacheEntry = {
+          tabId: targetTabId,
+          mode: "s1",
+          stage: "ready",
+          applicantKey: summary.applicantKey,
+          nik: ctxIdentity.nik || ktpRef.nik || "",
+          noRegister: ctxMeta.no_register || "",
+          identity: {
+            ...ctxIdentity,
+            nik: ctxIdentity.nik || ktpRef.nik || "",
+          },
+          meta: {
+            ...ctxMeta,
+            koreksi_info: ctxMeta.koreksi_info ? { ...ctxMeta.koreksi_info } : undefined,
+            doc_valid_status: ctxMeta.doc_valid_status ? { ...ctxMeta.doc_valid_status } : undefined,
+          },
+          pageStatusText: finalStatusText,
+          formSnapshot: { ...ctxForm },
+          detectedDocs: Array.isArray(pageDocs) ? pageDocs.slice() : [],
+          quickResultNodes: Array.from(out?.children || []),
+          verifResultNodes: tabCtx
+            ? (tabCtx.verifResultNodes || []).slice()
+            : Array.from($("verifResults")?.children || []),
+          checklistNodes: tabCtx
+            ? (tabCtx.checklistNodes || []).slice()
+            : Array.from($("formasiChecklist")?.children || []),
+          summary,
+          errorText: "",
+          updatedAt: Date.now(),
+        };
+        if (!(isBackground && isSltaOcrTabClosed(targetTabId))) {
+          tabResultsCache.set(targetTabId, cacheEntry);
+        }
+      }
+
+      return {
+        ...summary,
+        cacheEntry,
       };
     } catch (err) {
       lastOcrOnline = false;
-      statusEl.textContent = `Error Mode Cepat S-1: ${err.message}`;
+      if (statusEl) statusEl.textContent = `Error Mode Cepat S-1: ${err.message}`;
+      if (isBackground && targetTabId && !isSltaOcrTabClosed(targetTabId)) {
+        tabResultsCache.set(targetTabId, {
+          tabId: targetTabId,
+          mode: "s1",
+          stage: "error",
+          errorText: err.message,
+          updatedAt: Date.now(),
+        });
+      }
       return { ok: false, isNetworkOrServerError: Boolean(err?.isNetworkOrServerError), error: err.message };
     } finally {
-      loader.classList.add("hidden");
-      btn.disabled = false;
+      if (loader) loader.classList.add("hidden");
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -4314,9 +4506,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let notifAudioCtx = null;
   const MIN_STANDBY_TABS = 2;
   const MAX_STANDBY_TABS = 20;
+  const MAX_S1_STANDBY_TABS = 4;
   const DEFAULT_STANDBY_TABS = 5;
+  const DEFAULT_S1_STANDBY_TABS = 4;
   let autoSltaMultiTabEnabled = false;
   let autoSltaStandbyTarget = DEFAULT_STANDBY_TABS;
+  let autoS1StandbyTarget = DEFAULT_S1_STANDBY_TABS;
   let standbyWindowId = null;
   let standbyListUrl = "";
   let autoStartUrl = "";
@@ -4675,14 +4870,46 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return raw;
   }
 
-  function clampStandbyTabCount(val) {
+  function getMaxStandbyTabs(mode = autoMode) {
+    return mode === "s1" ? MAX_S1_STANDBY_TABS : MAX_STANDBY_TABS;
+  }
+
+  function clampStandbyTabCount(val, mode = autoMode) {
+    const maxTabs = getMaxStandbyTabs(mode);
+    const defaultTabs = mode === "s1" ? DEFAULT_S1_STANDBY_TABS : DEFAULT_STANDBY_TABS;
     const parsed = parseInt(String(val ?? ""), 10);
-    if (!Number.isFinite(parsed)) return DEFAULT_STANDBY_TABS;
-    return Math.min(MAX_STANDBY_TABS, Math.max(MIN_STANDBY_TABS, parsed));
+    if (!Number.isFinite(parsed)) return defaultTabs;
+    return Math.min(maxTabs, Math.max(MIN_STANDBY_TABS, parsed));
+  }
+
+  function getStandbyTarget(mode = autoMode) {
+    return mode === "s1"
+      ? clampStandbyTabCount(autoS1StandbyTarget, "s1")
+      : clampStandbyTabCount(autoSltaStandbyTarget, "slta");
+  }
+
+  function syncStandbyCountDropdown() {
+    const sel = $("inAutoSltaStandbyCount");
+    if (!sel) return;
+    const isS1 = autoMode === "s1";
+    const maxTabs = getMaxStandbyTabs(autoMode);
+    const opts = Array.from(sel.options || sel.children || []);
+    for (const opt of opts) {
+      const n = parseInt(String(opt?.value ?? ""), 10);
+      if (Number.isFinite(n)) {
+        const blocked = n > maxTabs;
+        opt.hidden = blocked;
+        opt.disabled = blocked;
+      }
+    }
+    sel.title = isS1
+      ? `Jumlah tab SSCASN standby paralel S-1 (${MIN_STANDBY_TABS}-${MAX_S1_STANDBY_TABS} tab)`
+      : `Jumlah tab SSCASN standby paralel (${MIN_STANDBY_TABS}-${MAX_STANDBY_TABS} tab)`;
+    sel.value = String(getStandbyTarget(autoMode));
   }
 
   function isMultiTabSltaActive() {
-    if (autoMode !== "slta") return false;
+    if (autoMode !== "slta" && autoMode !== "s1") return false;
     return $("chkAutoSltaMultiTab")
       ? Boolean($("chkAutoSltaMultiTab").checked)
       : autoSltaMultiTabEnabled;
@@ -5702,7 +5929,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const sltaCap = autoMode === "slta" ? getValidCapturedSltaFilter() : null;
     const maxExtraWins =
       autoMode === "slta" && isMultiTabSltaActive() && Boolean(autoApiDirectEnabled)
-        ? Math.max(0, autoSltaStandbyTarget - Math.max(1, tabPool.size))
+        ? Math.max(0, getStandbyTarget() - Math.max(1, tabPool.size))
         : 0;
     return {
       enabled: Boolean(autoSltaEnabled),
@@ -6090,7 +6317,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (wrapS1) wrapS1.classList.toggle("hidden", !isS1);
     const wrapMultiTab = $("wrapSltaMultiTab");
     const multiTabOn = isMultiTabSltaActive();
-    if (wrapMultiTab) wrapMultiTab.classList.toggle("hidden", isS1);
+    if (wrapMultiTab) wrapMultiTab.classList.remove("hidden");
+    syncStandbyCountDropdown();
     updateMultiTabBadge();
     renderS1TmsHuntUi();
     if (btnSltaPill) btnSltaPill.classList.toggle("active", !isS1);
@@ -6160,6 +6388,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       multiTabBadge.classList.add("hidden");
       return;
     }
+    const target = getStandbyTarget();
     if (tabPool.size > 0 || ocrRunningTabId !== null || ocrQueue.length > 0) {
       let readyCount = 0;
       for (const [tid, entry] of tabPool.entries()) {
@@ -6172,9 +6401,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         : ocrQueue.length > 0
         ? ` • antri ${ocrQueue.length}`
         : "";
-      multiTabBadge.textContent = `(${readyCount}/${autoSltaStandbyTarget} siap${queueInfo})`;
+      multiTabBadge.textContent = `(${readyCount}/${target} siap${queueInfo})`;
     } else {
-      multiTabBadge.textContent = `(${autoSltaStandbyTarget} tab)`;
+      multiTabBadge.textContent = `(${target} tab)`;
     }
     multiTabBadge.classList.remove("hidden");
   }
@@ -6193,13 +6422,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return true;
   }
 
-  function enqueueSltaOcrTab(tabId, { prioritize = false, pageData = null } = {}) {
+  function enqueueSltaOcrTab(tabId, { prioritize = false, pageData = null, mode = autoMode } = {}) {
     if (!tabId) return false;
     if (ocrRunningTabId === tabId || tabResultsCache.get(tabId)?.stage === "ready") {
       return false;
     }
+    const itemMode = mode === "s1" ? "s1" : "slta";
     ocrClosedTabIds.delete(tabId);
-    if (tabPool.has(tabId)) {
+    const poolEntry = tabPool.get(tabId);
+    if (poolEntry) {
+      poolEntry.mode = itemMode;
       ocrTrackedInPoolTabs.add(tabId);
     }
     if (pageData) {
@@ -6218,7 +6450,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       ocrQueue.push(tabId);
     }
 
-    const poolEntry = tabPool.get(tabId);
     if (poolEntry && poolEntry.stage !== "ocr_running") {
       poolEntry.stage = "ocr_queued";
     }
@@ -6287,6 +6518,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
         ocrRunningTabId = nextTabId;
         const poolEntry = tabPool.get(nextTabId);
+        const itemMode = poolEntry?.mode === "s1" ? "s1" : poolEntry?.mode === "slta" ? "slta" : autoMode;
+        const itemModeTag = itemMode === "s1" ? "S-1" : "SLTA";
         if (poolEntry) {
           poolEntry.stage = "ocr_running";
         }
@@ -6299,7 +6532,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         let summary = null;
         let thrownErr = null;
         try {
-          summary = await runQuickSltaCheck(pageData, {
+          const checkOpts = {
             tabId: nextTabId,
             background: true,
             onProgress: (progressText) => {
@@ -6307,7 +6540,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
                 setActiveOcrLoader(progressText);
               }
             },
-          });
+          };
+          summary =
+            itemMode === "s1"
+              ? await runQuickS1Check(pageData, { ...checkOpts, koreksiFocus: isS1KoreksiModeActive() })
+              : await runQuickSltaCheck(pageData, checkOpts);
         } catch (err) {
           thrownErr = err;
         } finally {
@@ -6326,11 +6563,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             if (summary?.ok) {
               if (entryAfter) {
                 entryAfter.stage = "ready";
+                entryAfter.mode = itemMode;
                 if (summary.applicantKey) entryAfter.applicantKey = summary.applicantKey;
                 if (summary.cacheEntry?.nik) entryAfter.nik = summary.cacheEntry.nik;
                 if (summary.cacheEntry?.noRegister) entryAfter.noRegister = summary.cacheEntry.noRegister;
               }
-              if (!wasClosed && nextTabId === currentActiveTabId) {
+              if (!wasClosed && nextTabId === currentActiveTabId && itemMode === autoMode) {
                 hydrateSidePanelFromTabCache(nextTabId);
               }
             } else {
@@ -6340,13 +6578,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               if (!isOffline && nextTabId === currentActiveTabId) {
                 const statusEl = $("pageStatus");
                 if (statusEl) {
-                  statusEl.textContent = `Gagal memindai dokumen Tab ini${errMsg ? `: ${errMsg}` : ""}. Klik Mode Cepat SLTA untuk coba ulang.`;
+                  statusEl.textContent = `Gagal memindai dokumen Tab ini${errMsg ? `: ${errMsg}` : ""}. Klik Mode Cepat ${itemModeTag} untuk coba ulang.`;
                 }
               }
               if (isOffline) {
                 clearSltaOcrQueue();
                 if (autoSltaEnabled) {
-                  stopAutoSlta(`Auto SLTA dijeda: ${errMsg || "Local OCR Server offline (jalankan ./start.sh)."}`);
+                  stopAutoSlta(`Auto ${itemModeTag} dijeda: ${errMsg || "Local OCR Server offline (jalankan ./start.sh)."}`);
                 }
               }
             }
@@ -6456,13 +6694,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       return await spawningStandbyTabPromise;
     }
     if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
-    if (!standbyListUrl || tabPool.size >= autoSltaStandbyTarget || activeRoamTabId !== null) {
+    if (!standbyListUrl || tabPool.size >= getStandbyTarget() || activeRoamTabId !== null) {
       return null;
     }
     const epoch = multiTabSessionEpoch;
     const run = async () => {
       if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
-      if (!standbyListUrl || tabPool.size >= autoSltaStandbyTarget || activeRoamTabId !== null) {
+      if (!standbyListUrl || tabPool.size >= getStandbyTarget() || activeRoamTabId !== null) {
         return null;
       }
       const createOpts = {
@@ -6484,7 +6722,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         !autoSltaEnabled ||
         !isMultiTabSltaActive() ||
         activeRoamTabId !== null ||
-        tabPool.size >= autoSltaStandbyTarget
+        tabPool.size >= getStandbyTarget()
       ) {
         try {
           chrome.tabs?.remove?.(newTab.id)?.catch?.(() => {});
@@ -6604,7 +6842,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       !autoSltaEnabled ||
       !isMultiTabSltaActive() ||
       !standbyListUrl ||
-      tabPool.size >= autoSltaStandbyTarget
+      tabPool.size >= getStandbyTarget()
     ) {
       return null;
     }
@@ -6633,7 +6871,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       epoch !== multiTabSessionEpoch ||
       !autoSltaEnabled ||
       !isMultiTabSltaActive() ||
-      tabPool.size >= autoSltaStandbyTarget ||
+      tabPool.size >= getStandbyTarget() ||
       hasApplicantInTabPool({ id: win.id, nik, noRegister })
     ) {
       try {
@@ -6671,7 +6909,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     });
     updateMultiTabBadge();
     void deliverPreLockPayloadToTab(newTab.id);
-    preLockStatusText = `⚡ [Pre-Lock API] NIK ${nik || win.id} dikunci (${tabPool.size}/${autoSltaStandbyTarget} tab) — membuka detail paralel...`;
+    preLockStatusText = `⚡ [Pre-Lock API] NIK ${nik || win.id} dikunci (${tabPool.size}/${getStandbyTarget()} tab) — membuka detail paralel...`;
     setAutoSltaStatus(preLockStatusText);
     return newTab.id;
   }
@@ -6679,7 +6917,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   async function pumpStandbyApiPreLock() {
     if (preLockPumpRunning) return;
     if (!canUseStandbyApiPreLock()) return;
-    if (activeRoamTabId !== null || tabPool.size >= autoSltaStandbyTarget) return;
+    if (activeRoamTabId !== null || tabPool.size >= getStandbyTarget()) return;
     if (Date.now() < preLockCooldownUntil) return;
 
     const epoch = multiTabSessionEpoch;
@@ -6691,19 +6929,20 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         isMultiTabSltaActive() &&
         autoApiDirectEnabled &&
         activeRoamTabId === null &&
-        tabPool.size < autoSltaStandbyTarget
+        tabPool.size < getStandbyTarget()
       ) {
         const cap = getValidCapturedSltaFilter();
         const relayTabId = pickPreLockRelayTabId();
         if (!cap || !relayTabId || !standbyListUrl) break;
 
+        const target = getStandbyTarget();
         const { excludeNiks, excludeRegs } = getCombinedExcludeLists(null);
-        const slotsNeeded = Math.max(1, autoSltaStandbyTarget - tabPool.size);
+        const slotsNeeded = Math.max(1, target - tabPool.size);
         const slotNum = tabPool.size + 1;
         preLockStatusText =
           slotsNeeded > 1
-            ? `⚡ [Pre-Lock API] Memburu ${slotsNeeded} slot paralel (${slotNum}–${autoSltaStandbyTarget}/${autoSltaStandbyTarget}) langsung via API...`
-            : `⚡ [Pre-Lock API] Mengunci slot ${slotNum}/${autoSltaStandbyTarget} langsung via API (tanpa tunggu halaman)...`;
+            ? `⚡ [Pre-Lock API] Memburu ${slotsNeeded} slot paralel (${slotNum}–${target}/${target}) langsung via API...`
+            : `⚡ [Pre-Lock API] Mengunci slot ${slotNum}/${target} langsung via API (tanpa tunggu halaman)...`;
         setAutoSltaStatus(preLockStatusText);
 
         let res = null;
@@ -6762,7 +7001,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           break;
         }
 
-        if (tabPool.size >= autoSltaStandbyTarget) break;
+        if (tabPool.size >= getStandbyTarget()) break;
 
         const winsList = Array.isArray(res.wins) && res.wins.length > 0 ? res.wins : [res];
         let openedAny = false;
@@ -6779,7 +7018,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
     } finally {
       preLockPumpRunning = false;
-      if (tabPool.size >= autoSltaStandbyTarget) {
+      if (tabPool.size >= getStandbyTarget()) {
         preLockStatusText = "";
       }
     }
@@ -6787,7 +7026,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   async function triggerStandbySlotFill() {
     if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
-    if (activeRoamTabId !== null || tabPool.size >= autoSltaStandbyTarget) return null;
+    if (activeRoamTabId !== null || tabPool.size >= getStandbyTarget()) return null;
     if (canUseStandbyApiPreLock()) {
       void pumpStandbyApiPreLock();
       return "prelock";
@@ -6919,12 +7158,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     ) {
       return;
     }
-    if (autoMode !== "slta") return;
+    if (autoMode !== "slta" && autoMode !== "s1") return;
     if (!tabId) return;
+    const modeTag = autoMode === "s1" ? "S-1" : "SLTA";
     currentActiveTabId = tabId;
     const cached = tabResultsCache.get(tabId);
     const poolEntry = tabPool.get(tabId);
-    if (cached?.stage === "ready") {
+    if (cached?.stage === "ready" && (cached.mode || "slta") === autoMode) {
       hydrateSidePanelFromTabCache(tabId);
       if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
       return;
@@ -6940,17 +7180,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
     if (poolEntry?.role === "prelock") {
       if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
-      resetActiveSidePanelResults("⚡ Pelamar SLTA sudah dikunci via API — membuka halaman detail...");
+      resetActiveSidePanelResults(`⚡ Pelamar ${modeTag} sudah dikunci via API — membuka halaman detail...`);
       return;
     }
     if (poolEntry?.role === "list") {
       if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
-      resetActiveSidePanelResults("Tab ini sedang mencari pelamar SLTA berikutnya di daftar...");
+      resetActiveSidePanelResults(`Tab ini sedang mencari pelamar ${modeTag} berikutnya di daftar...`);
       return;
     }
     if (poolEntry?.role === "detail" && poolEntry?.stage === "error") {
       if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
-      resetActiveSidePanelResults("Gagal memindai dokumen Tab ini. Klik Mode Cepat SLTA untuk coba ulang.");
+      resetActiveSidePanelResults(`Gagal memindai dokumen Tab ini. Klik Mode Cepat ${modeTag} untuk coba ulang.`);
     }
   }
 
@@ -6992,7 +7232,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaEnabled &&
       isMultiTabSltaActive() &&
       activeRoamTabId === null &&
-      tabPool.size < autoSltaStandbyTarget
+      tabPool.size < getStandbyTarget()
     ) {
       void triggerStandbySlotFill();
     }
@@ -7124,6 +7364,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.deriveListUrlFromDetail = deriveListUrlFromDetail;
     globalThis.getPoolExcludedApplicants = getPoolExcludedApplicants;
     globalThis.getCombinedExcludeLists = getCombinedExcludeLists;
+    globalThis.getStandbyTarget = getStandbyTarget;
+    globalThis.getMaxStandbyTabs = getMaxStandbyTabs;
+    globalThis.clampStandbyTabCount = clampStandbyTabCount;
     globalThis.spawnNextStandbyListTab = spawnNextStandbyListTab;
     globalThis.pumpStandbyApiPreLock = pumpStandbyApiPreLock;
     globalThis.reconcilePreLockTabs = reconcilePreLockTabs;
@@ -7392,7 +7635,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         await reconcileDetailTabsReturnedToList();
         await reconcilePreLockTabs();
         if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
-        if (activeRoamTabId === null && tabPool.size < autoSltaStandbyTarget) {
+        const standbyTarget = getStandbyTarget();
+        if (activeRoamTabId === null && tabPool.size < standbyTarget) {
           await triggerStandbySlotFill();
           if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
         }
@@ -7403,18 +7647,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
           } else if (preLockPumpRunning && preLockStatusText) {
             setAutoSltaStatus(preLockStatusText);
-          } else if (tabPool.size < autoSltaStandbyTarget) {
+          } else if (tabPool.size < standbyTarget) {
             setAutoSltaStatus(
               preLockStatusText ||
-                `⏳ Membuka tab standby (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu / coba lagi...`
+                `⏳ Membuka tab standby (${tabPool.size}/${standbyTarget} tab) — menunggu / coba lagi...`
             );
           } else if (openingCount > 0) {
             setAutoSltaStatus(
-              `⚡ Pool penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — ${openingCount} tab pre-lock sedang membuka /detail paralel...`
+              `⚡ Pool penuh (${tabPool.size}/${standbyTarget} tab) — ${openingCount} tab pre-lock sedang membuka /detail paralel...`
             );
           } else {
             setAutoSltaStatus(
-              `✅ Pool standby penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu OCR & verifikasi manual.`
+              `✅ Pool standby penuh (${tabPool.size}/${standbyTarget} tab) — menunggu OCR & verifikasi manual.`
             );
           }
           return;
@@ -7979,9 +8223,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             return;
           }
 
+          const modeTag = isS1 ? "S-1" : "SLTA";
+          const standbyTarget = getStandbyTarget();
           tabPool.set(targetTabId, {
             tabId: targetTabId,
             role: "detail",
+            mode: autoMode,
             stage: "ocr_queued",
             nik,
             noRegister,
@@ -7991,6 +8238,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           enqueueSltaOcrTab(targetTabId, {
             prioritize: targetTabId === currentActiveTabId,
             pageData: st.pageData || null,
+            mode: autoMode,
           });
           activeRoamTabId = null;
           resetTransientListRoamState();
@@ -7999,15 +8247,15 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           if (fillMode === "prelock") {
             setAutoSltaStatus(
               preLockStatusText ||
-                `⚡ Pelamar SLTA ditemukan (${tabPool.size}/${autoSltaStandbyTarget} tab) — langsung Pre-Lock API paralel...`
+                `⚡ Pelamar ${modeTag} ditemukan (${tabPool.size}/${standbyTarget} tab) — langsung Pre-Lock API paralel...`
             );
           } else if (activeRoamTabId !== null) {
             setAutoSltaStatus(
-              `⚡ Pelamar SLTA ditemukan (${tabPool.size}/${autoSltaStandbyTarget} tab) — membuka tab standby berikutnya...`
+              `⚡ Pelamar ${modeTag} ditemukan (${tabPool.size}/${standbyTarget} tab) — membuka tab standby berikutnya...`
             );
           } else {
             setAutoSltaStatus(
-              `✅ Pool standby penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu OCR & verifikasi manual.`
+              `✅ Pool standby penuh (${tabPool.size}/${standbyTarget} tab) — menunggu OCR & verifikasi manual.`
             );
           }
           return;
@@ -8479,15 +8727,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     } else if (msg?.type === "SSCASN_API_FILTER_CAPTURED" && msg.mode === "slta") {
       saveCapturedSltaFilter(msg);
       if (
+        autoMode === "slta" &&
         autoSltaEnabled &&
         isMultiTabSltaActive() &&
         activeRoamTabId === null &&
-        tabPool.size < autoSltaStandbyTarget
+        tabPool.size < getStandbyTarget()
       ) {
         void triggerStandbySlotFill();
       }
     } else if (msg?.type === "SSCASN_API_BONUS_LOCK_WON" && autoSltaEnabled) {
-      if (isMultiTabSltaActive() && autoApiDirectEnabled && tabPool.size < autoSltaStandbyTarget) {
+      if (isMultiTabSltaActive() && autoApiDirectEnabled && tabPool.size < getStandbyTarget()) {
         if (!standbyListUrl && sender?.tab?.url) {
           standbyListUrl = autoStartUrl || deriveListUrlFromDetail(sender.tab.url);
         }
@@ -8562,6 +8811,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoNotifSound",
       "autoSltaMultiTab",
       "autoSltaStandbyCount",
+      "autoS1StandbyCount",
       "autoPickOrder",
       "verdokCapturedSltaFilter",
       "autoStartUrl",
@@ -8632,7 +8882,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoNotifSoundEnabled =
         typeof res?.autoNotifSound === "boolean" ? res.autoNotifSound : true;
       autoSltaMultiTabEnabled = Boolean(res?.autoSltaMultiTab);
-      autoSltaStandbyTarget = clampStandbyTabCount(res?.autoSltaStandbyCount);
+      autoSltaStandbyTarget = clampStandbyTabCount(res?.autoSltaStandbyCount, "slta");
+      autoS1StandbyTarget = clampStandbyTabCount(res?.autoS1StandbyCount, "s1");
       autoRapidBurstEnabled = false;
       autoApiDirectEnabled = false;
       autoPickOrderExplicit = typeof res?.autoPickOrder === "string" && Boolean(res.autoPickOrder.trim());
@@ -8656,7 +8907,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkS1KoreksiMode")) $("chkS1KoreksiMode").checked = s1KoreksiModeEnabled;
       if ($("chkAutoNotifSound")) $("chkAutoNotifSound").checked = autoNotifSoundEnabled;
       if ($("chkAutoSltaMultiTab")) $("chkAutoSltaMultiTab").checked = autoSltaMultiTabEnabled;
-      if ($("inAutoSltaStandbyCount")) $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
+      syncStandbyCountDropdown();
       if (typeof res?.autoStartUrl === "string") {
         autoStartUrl = res.autoStartUrl;
         if ($("inAutoStartUrl") && !autoStartUrlInputDirty) {
@@ -8784,19 +9035,25 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
   if ($("inAutoSltaStandbyCount")) {
     $("inAutoSltaStandbyCount").addEventListener("change", () => {
-      autoSltaStandbyTarget = clampStandbyTabCount($("inAutoSltaStandbyCount").value);
-      $("inAutoSltaStandbyCount").value = String(autoSltaStandbyTarget);
-      chrome.storage?.local?.set?.({ autoSltaStandbyCount: autoSltaStandbyTarget });
+      const target = clampStandbyTabCount($("inAutoSltaStandbyCount").value, autoMode);
+      if (autoMode === "s1") {
+        autoS1StandbyTarget = target;
+        chrome.storage?.local?.set?.({ autoS1StandbyCount: autoS1StandbyTarget });
+      } else {
+        autoSltaStandbyTarget = target;
+        chrome.storage?.local?.set?.({ autoSltaStandbyCount: autoSltaStandbyTarget });
+      }
+      $("inAutoSltaStandbyCount").value = String(target);
       updateAutoSltaUi();
       if (autoSltaEnabled && isMultiTabSltaActive()) {
-        if (activeRoamTabId === null && tabPool.size < autoSltaStandbyTarget) {
+        if (activeRoamTabId === null && tabPool.size < target) {
           setAutoSltaStatus(
-            `⏳ Target dinaikkan (${tabPool.size}/${autoSltaStandbyTarget} tab) — membuka tab standby...`
+            `⏳ Target dinaikkan (${tabPool.size}/${target} tab) — membuka tab standby...`
           );
           void triggerStandbySlotFill();
-        } else if (activeRoamTabId === null && tabPool.size >= autoSltaStandbyTarget) {
+        } else if (activeRoamTabId === null && tabPool.size >= target) {
           setAutoSltaStatus(
-            `✅ Pool standby penuh (${tabPool.size}/${autoSltaStandbyTarget} tab) — menunggu OCR & verifikasi manual.`
+            `✅ Pool standby penuh (${tabPool.size}/${target} tab) — menunggu OCR & verifikasi manual.`
           );
         }
       }

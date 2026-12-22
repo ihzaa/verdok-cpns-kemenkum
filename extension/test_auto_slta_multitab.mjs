@@ -379,15 +379,26 @@ test("manifest.json declares tabs permission and sidepanel.html exposes Multi-Ta
   assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab visible in SLTA mode");
   assert.equal(h.getEl("sltaMultiTabBadge").classList.contains("hidden"), true, "#sltaMultiTabBadge hidden while Multi-Tab is OFF");
 
-  // Switching to S-1 mode hides #wrapSltaMultiTab
+  // Switching to S-1 mode keeps #wrapSltaMultiTab visible and caps dropdown options at 4
   h.getEl("btnModeS1").trigger("click");
   await h.flush();
-  assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), true, "#wrapSltaMultiTab must be hidden in S-1 mode");
+  assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab must stay visible in S-1 mode");
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4", "S-1 standby count defaults to max 4 in standard");
+  for (const opt of h.getEl("inAutoSltaStandbyCount").options) {
+    const n = parseInt(opt.value, 10);
+    assert.equal(Boolean(opt.disabled), n > 4, `option ${opt.value} disabled state mismatch in S-1`);
+    assert.equal(Boolean(opt.hidden), n > 4, `option ${opt.value} hidden state mismatch in S-1`);
+  }
 
-  // Switching back to SLTA mode reveals #wrapSltaMultiTab
+  // Switching back to SLTA mode restores #wrapSltaMultiTab options 2..20 and saved value 5
   h.getEl("btnModeSlta").trigger("click");
   await h.flush();
   assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab visible again in SLTA mode");
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "5", "SLTA standby count restored to 5");
+  for (const opt of h.getEl("inAutoSltaStandbyCount").options) {
+    assert.equal(Boolean(opt.disabled), false, `option ${opt.value} must be enabled in SLTA`);
+    assert.equal(Boolean(opt.hidden), false, `option ${opt.value} must be visible in SLTA`);
+  }
 });
 
 test("Multi-Tab Standby toggle and count persist to chrome.storage.local and clamp 2..20", async () => {

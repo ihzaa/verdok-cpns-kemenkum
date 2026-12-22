@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generate rules_2026.json from official Kemenkum CPNS 2026 Excel template.
-Source: Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2 (1).xlsx (18 Dec 2026)
+Source: Template_Penolakan_TMS_Verdok_CPNS_Kemenkum_2026_v2.xlsx (22 Dec 2026)
 """
 
 import json
@@ -71,6 +71,7 @@ def parse_tms_templates(rows: list[dict[str, str]]) -> list[dict[str, str]]:
     seen_ids: set[str] = set()
     current_group = ""
     current_doc = ""
+    last_sub = ""
     for r in rows:
         rownum = int(r["_row"])
         if rownum < 5:
@@ -79,10 +80,13 @@ def parse_tms_templates(rows: list[dict[str, str]]) -> list[dict[str, str]]:
             if r["A"].upper().startswith("NOTES"):
                 break
             current_group = r["A"].replace(".0", "")
+            last_sub = ""
         sub = r.get("B", "").strip().lower()
+        if sub:
+            last_sub = sub
         if r.get("C"):
-            current_doc = r["C"]
-        doc = r.get("C") or current_doc
+            current_doc = re.sub(r"\bELEKTROKTNIK\b", "ELEKTRONIK", r["C"], flags=re.IGNORECASE)
+        doc = re.sub(r"\bELEKTROKTNIK\b", "ELEKTRONIK", r.get("C") or current_doc, flags=re.IGNORECASE)
         reason = r.get("D", "")
         note = r.get("E", "")
         if not reason:
@@ -91,8 +95,10 @@ def parse_tms_templates(rows: list[dict[str, str]]) -> list[dict[str, str]]:
         if rownum in (5, 6, 7):
             continue
         # Keep Excel ID (e.g. 2m) unique while filing TRANSKRIP row under group 3 chip;
-        # disambiguate duplicate Excel letters (e.g. 10 Dec 8c cap basah vs 8c Akta) cleanly.
-        base_id = f"{current_group}{sub}"
+        # when Col B sub-letter is blank (e.g. 22 Dec inserted TTD/barcode rows), inherit
+        # previous sub-letter so IDs stay meaningful (2j2, 3e2, 3i2) instead of "2"/"3"/"32".
+        effective_sub = sub or last_sub
+        base_id = f"{current_group}{effective_sub}"
         tid = base_id
         suffix = 2
         while tid in seen_ids:
@@ -118,11 +124,12 @@ def clean_prodi_label(text: str) -> str:
     while s.endswith("))") and s.count(")") > s.count("("):
         s = s[:-1]
     s = re.sub(r"^S([12])\s+", r"S-\1 ", s)
-    # Fix known source typos in KOMPULIR KUALDIK sheet (8-18 Dec 2026)
+    # Fix known source typos in KOMPULIR KUALDIK sheet (8-22 Dec 2026)
     s = re.sub(r"\bPubik\b", "Publik", s)
     s = re.sub(r"\bTestil\b", "Tekstil", s)
     s = re.sub(r"\bGeometika\b", "Geomatika", s)
     s = re.sub(r"\bMekanisme\s+Pertanian\b", "Mekanisasi Pertanian", s)
+    s = re.sub(r"\bAgro\s+Teknologi\b", "Agroteknologi", s, flags=re.IGNORECASE)
     if s.lower() in ("s-1 nologi", "s-1 teknologi"):
         s = "S-1 Agroteknologi"
     return s

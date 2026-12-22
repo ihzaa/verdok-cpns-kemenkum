@@ -394,6 +394,28 @@ class TestS1TranskripHelpers(unittest.TestCase):
         text_yud = "Yudisium : 15-08-2023\nIPK : 3.40"
         self.assertEqual(extract_graduation_date_from_transkrip(text_yud), "2023-08-15")
 
+        # Regression: must NEVER grab applicant DOB from adjacent or same-line 2-column OCR
+        text_adj_dob = (
+            "Tanggal Lulus\n"
+            "Tempat/Tanggal Lahir : Padang, 14 Agustus 2004\n"
+        )
+        self.assertEqual(extract_graduation_date_from_transkrip(text_adj_dob), "")
+
+        text_same_line_dob = (
+            "Tanggal Lulus :  Tanggal Lahir : 14 Agustus 2004\n"
+            "Yudisium : 29 Juli 2026\n"
+        )
+        self.assertEqual(extract_graduation_date_from_transkrip(text_same_line_dob), "2026-07-29")
+
+        text_scrambled_dob = (
+            "Tanggal Lulus : 14 Agustus 2004\n"
+            "IPK : 3.70\n"
+        )
+        self.assertEqual(
+            extract_graduation_date_from_transkrip(text_scrambled_dob, birth_dates={"2004-08-14"}),
+            "",
+        )
+
     def test_classify_transkrip_vs_akreditasi_pages(self):
         p0 = "TRANSKRIP AKADEMIK\nTerakreditasi B\nNama: BUDI\nMata Kuliah SKS Nilai\nIPK : 3.55"
         p1 = (

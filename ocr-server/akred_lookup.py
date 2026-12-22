@@ -621,6 +621,7 @@ def lookup_banpt_lam(
     tahun_lulus: str = "",
     *,
     http_get_json: Callable[[str, dict[str, str]], Any] | None = None,
+    include_rows: bool = False,
 ) -> dict[str, Any]:
     """Look up a private university's PT and S-1 Prodi accreditation history in BAN-PT Bianglala (including LAM data).
 
@@ -683,7 +684,11 @@ def lookup_banpt_lam(
         # Bonus confirmation: if Bianglala's official PDDIKTI kode_pt proves this is a state PTN/PTKIN/PTKN/PTKL
         # (only when every matched kode_pt agrees so a namesake PTS is never promoted to PTN).
         matched_kodes = [e.split(" - ", 1)[0].strip() for e in pt_entries if " - " in e]
-        if matched_kodes and all(is_official_state_kode_pt(k, matched_pt) for k in matched_kodes):
+        if (
+            not include_rows
+            and matched_kodes
+            and all(is_official_state_kode_pt(k, matched_pt) for k in matched_kodes)
+        ):
             base_result["status"] = "verified_ptn"
             base_result["source"] = f"Kode PT Negeri BAN-PT ({kode_pt})"
             base_result["detail"] = (

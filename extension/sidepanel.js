@@ -1346,6 +1346,7 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
       const isAkredCheckAttempted = Boolean(
         trSourceData?.checks?.akred_present ||
           trSourceData?.checks?.akred_ptn_ms ||
+          effAkChecks?.akred_lookup_used ||
           akSourceData ||
           (Array.isArray(akredRanges) && akredRanges.length > 0) ||
           akredValidity
@@ -1395,6 +1396,19 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
           ? effAkChecks.akred_grades.map((g) => String(g || "").trim()).filter(Boolean)
           : [];
       const effAkredPtnMs = Boolean(effAkChecks?.akred_ptn_ms || akredPtnMs);
+      const effAkredLookupUsed = Boolean(effAkChecks?.akred_lookup_used);
+      const effAkredLookupStatus = String(effAkChecks?.akred_lookup_status || "").trim();
+      const effAkredLookupMs = Boolean(effAkChecks?.akred_lookup_ms);
+      const effAkredLookupSource = String(effAkChecks?.akred_lookup_source || "").trim();
+      const effAkredLookupPtRows = Array.isArray(effAkChecks?.akred_lookup_pt_rows)
+        ? effAkChecks.akred_lookup_pt_rows
+        : [];
+      const effAkredLookupProdiRows = Array.isArray(effAkChecks?.akred_lookup_prodi_rows)
+        ? effAkChecks.akred_lookup_prodi_rows
+        : [];
+      const effAkredLookupLinks = Array.isArray(effAkChecks?.akred_lookup_links)
+        ? effAkChecks.akred_lookup_links
+        : [];
       const inspectorPayload = {
         type: "UPDATE_FLOATING_INSPECTOR",
         applicantKey: cleanKey,
@@ -1416,6 +1430,17 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
         ...(effAkredGrades.length > 0 ? { akredGrades: effAkredGrades } : {}),
         ...(effAkredPtnMs ? { akredPtnMs: true } : {}),
         ...(effAkredSourceTag ? { akredSourceTag: effAkredSourceTag } : {}),
+        ...(effAkredLookupUsed
+          ? {
+              akredLookupUsed: true,
+              ...(effAkredLookupStatus ? { akredLookupStatus: effAkredLookupStatus } : {}),
+              ...(effAkredLookupMs ? { akredLookupMs: true } : {}),
+              ...(effAkredLookupSource ? { akredLookupSource: effAkredLookupSource } : {}),
+              ...(effAkredLookupPtRows.length > 0 ? { akredLookupPtRows: effAkredLookupPtRows } : {}),
+              ...(effAkredLookupProdiRows.length > 0 ? { akredLookupProdiRows: effAkredLookupProdiRows } : {}),
+              ...(effAkredLookupLinks.length > 0 ? { akredLookupLinks: effAkredLookupLinks } : {}),
+            }
+          : {}),
         ...(isAkredCheckAttempted ? { akredChecked: true } : {}),
         ...(hasProdiOcrInfo ? { prodiOcrFound: effProdiOcrFound, prodiOcrChecked: true } : {}),
         jenjang,

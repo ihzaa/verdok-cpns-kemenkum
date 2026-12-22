@@ -225,6 +225,15 @@
     akredPtnMs: false,
     akredSourceTag: "",
     akredChecked: false,
+    akredLookupUsed: false,
+    akredLookupStatus: "",
+    akredLookupMs: false,
+    akredLookupSource: "",
+    akredLookupPtRows: [],
+    akredLookupProdiRows: [],
+    akredLookupLinks: [],
+    akredLookupBusy: false,
+    akredLookupError: "",
     domS1Scraped: false,
     prodiOcrFound: "",
     prodiOcrChecked: false,
@@ -1177,6 +1186,69 @@
         background: #fee2e2;
         color: #991b1b;
         border-color: #fca5a5;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-tag {
+        font-size: 9.5px;
+        font-weight: 700;
+        color: #64748b;
+        text-transform: uppercase;
+        letter-spacing: 0.2px;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-verdict {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.3;
+        background: #f1f5f9;
+        color: #334155;
+        border: 1px solid #cbd5e1;
+        white-space: nowrap;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-verdict.is-ms {
+        background: #dcfce7;
+        color: #166534;
+        border-color: #86efac;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-verdict.is-warn {
+        background: #fef3c7;
+        color: #92400e;
+        border-color: #fde68a;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-verdict.is-tms {
+        background: #fee2e2;
+        color: #991b1b;
+        border-color: #fca5a5;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-btn {
+        appearance: none;
+        padding: 1px 7px;
+        border-radius: 4px;
+        border: 1px solid #93c5fd;
+        background: #ffffff;
+        color: #1d4ed8;
+        font-size: 10px;
+        font-weight: 700;
+        cursor: pointer;
+        line-height: 1.35;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-btn:hover:not(:disabled) {
+        background: #dbeafe;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-btn:disabled {
+        opacity: 0.65;
+        cursor: wait;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-link {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #1d4ed8;
+        text-decoration: none;
+        padding: 0 2px;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-link:hover {
+        text-decoration: underline;
       }
       #verdok-pdf-inspector .verdok-fi-docs {
         flex-shrink: 0;
@@ -5946,6 +6018,268 @@
     return `${a} – ${b}`;
   }
 
+  const BANPT_POS_GRADE_RE =
+    /^(?:unggul|baik\s+sekali|baik|sangat\s+baik|[abc]|terakreditasi(?:\s+(?:unggul|sementara|pertama|minimum))?|\d+(?:[.,]\d+)?)$/i;
+  const BANPT_NEG_GRADE_RE =
+    /(?:tidak\s+terakreditasi|belum\s+terakreditasi|tidak\s+memenuhi\s+syarat|dicabut|ditolak|^\s*(?:tm|-)\s*$)/i;
+
+  function cleanBanptIsoDate(raw = "") {
+    const s = String(raw || "").trim().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
+  }
+
+  function shiftBanptIsoYears(iso, deltaYears) {
+    const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return "";
+    const baseY = parseInt(m[1], 10);
+    if (baseY < 1950 || baseY > 2100) return "";
+    const y = baseY + deltaYears;
+    const mo = parseInt(m[2], 10);
+    let d = parseInt(m[3], 10);
+    if (mo === 2 && d === 29 && !(y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0))) d = 28;
+    return `${String(y).padStart(4, "0")}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  }
+
+  function classifyBanptGradeKind(peringkat) {
+    const p = String(peringkat || "").replace(/\s+/g, " ").trim();
+    if (!p || BANPT_NEG_GRADE_RE.test(p)) return "negative";
+    if (BANPT_POS_GRADE_RE.test(p)) return "positive";
+    if (/terakreditasi/i.test(p) && !BANPT_NEG_GRADE_RE.test(p)) return "positive";
+    return "unknown";
+  }
+
+  function normalizeBanptRows(rawRows) {
+    if (!Array.isArray(rawRows)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const r of rawRows) {
+      if (!r || typeof r !== "object") continue;
+      const tglSk = cleanBanptIsoDate(r.tgl_sk || "");
+      const kedaluwarsa = cleanBanptIsoDate(r.kedaluwarsa || "");
+      if (!tglSk && !kedaluwarsa) continue;
+      const aktif = String(r.aktif || "").trim().toLowerCase();
+      const sig = `${tglSk}|${kedaluwarsa}|${aktif}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      out.push({
+        tgl_sk: tglSk,
+        kedaluwarsa,
+        aktif,
+        gradeKind: classifyBanptGradeKind(r.peringkat),
+      });
+    }
+    out.sort((a, b) => (a.tgl_sk || "9999-99-99").localeCompare(b.tgl_sk || "9999-99-99"));
+    return out;
+  }
+
+  function evaluateBanptGroupForGrad(rows, gradIso, gradYear) {
+    if (!rows.length) return { status: "empty", row: null, tone: "" };
+    const posRows = rows.filter(
+      (r) =>
+        r.gradeKind === "positive" &&
+        r.tgl_sk &&
+        r.kedaluwarsa &&
+        !(r.kedaluwarsa >= "9000-01-01" && r.aktif !== "ya")
+    );
+    const negRows = rows.filter((r) => r.gradeKind === "negative");
+    const visibleRows = rows.filter((r) => r.tgl_sk && r.kedaluwarsa && r.kedaluwarsa < "9000-01-01");
+    const latestVisible = visibleRows.length > 0 ? visibleRows[visibleRows.length - 1] : rows[rows.length - 1];
+
+    if (gradIso) {
+      const hit = posRows.find((r) => r.tgl_sk <= gradIso && gradIso <= r.kedaluwarsa);
+      if (hit) return { status: "valid", row: hit, tone: "ms" };
+
+      if (posRows.length >= 2) {
+        let maxEnd = posRows[0].kedaluwarsa;
+        let prev = posRows[0];
+        for (let i = 1; i < posRows.length; i++) {
+          const nxt = posRows[i];
+          if (maxEnd < gradIso && gradIso < nxt.tgl_sk) {
+            const hasNeg = negRows.some(
+              (nr) =>
+                (nr.tgl_sk && maxEnd < nr.tgl_sk && nr.tgl_sk < nxt.tgl_sk) ||
+                (nr.kedaluwarsa && maxEnd < nr.kedaluwarsa && nr.kedaluwarsa < nxt.tgl_sk) ||
+                (nr.tgl_sk && nr.tgl_sk <= gradIso && (!nr.kedaluwarsa || gradIso <= nr.kedaluwarsa))
+            );
+            if (!hasNeg) return { status: "jeda", row: prev, tone: "warn" };
+          }
+          if (nxt.kedaluwarsa > maxEnd) {
+            maxEnd = nxt.kedaluwarsa;
+            prev = nxt;
+          }
+        }
+      }
+
+      const ambig = posRows.find((r) => {
+        const estStart = shiftBanptIsoYears(r.kedaluwarsa, -5);
+        return Boolean(estStart && estStart <= gradIso && gradIso < r.tgl_sk);
+      });
+      if (ambig) return { status: "conversion_ambiguous", row: ambig, tone: "warn" };
+
+      const negHit = negRows.find(
+        (r) =>
+          (r.tgl_sk && r.kedaluwarsa && r.tgl_sk <= gradIso && gradIso <= r.kedaluwarsa) ||
+          (r.tgl_sk && !r.kedaluwarsa && r.tgl_sk <= gradIso)
+      );
+      if (negHit) return { status: "explicit_tms", row: negHit, tone: "tms" };
+
+      if (posRows.length > 0) {
+        const latestPos = posRows.reduce((best, r) => (r.kedaluwarsa > best.kedaluwarsa ? r : best), posRows[0]);
+        const earliestPos = posRows.reduce((best, r) => (r.tgl_sk < best.tgl_sk ? r : best), posRows[0]);
+        const earliestEst = posRows.reduce((minE, r) => {
+          const e = shiftBanptIsoYears(r.kedaluwarsa, -5) || r.tgl_sk;
+          return e < minE ? e : minE;
+        }, earliestPos.tgl_sk);
+        if (gradIso > latestPos.kedaluwarsa) {
+          return { status: "after_latest_expiry", row: latestPos, tone: "warn" };
+        }
+        if (gradIso < earliestPos.tgl_sk && gradIso < earliestEst) {
+          return { status: "before_first_sk", row: earliestPos, tone: "tms" };
+        }
+      }
+      return { status: "unverified", row: latestVisible, tone: "warn" };
+    }
+
+    if (gradYear) {
+      const yStart = `${gradYear}-01-01`;
+      const yEnd = `${gradYear}-12-31`;
+      const fullHit = posRows.find((r) => r.tgl_sk <= yStart && yEnd <= r.kedaluwarsa);
+      if (fullHit) return { status: "valid_full_year", row: fullHit, tone: "ms" };
+      const partialHit = posRows.find((r) => r.tgl_sk.slice(0, 4) <= gradYear && gradYear <= r.kedaluwarsa.slice(0, 4));
+      if (partialHit) return { status: "partial_year_check", row: partialHit, tone: "warn" };
+      if (posRows.length > 0) {
+        const latestPos = posRows.reduce((best, r) => (r.kedaluwarsa > best.kedaluwarsa ? r : best), posRows[0]);
+        if (gradYear > latestPos.kedaluwarsa.slice(0, 4)) {
+          return { status: "after_latest_expiry", row: latestPos, tone: "warn" };
+        }
+      }
+      return { status: "unverified", row: latestVisible, tone: "warn" };
+    }
+
+    return { status: "no_grad_date", row: latestVisible, tone: "warn" };
+  }
+
+  function buildBanptSummary({
+    used = false,
+    status = "",
+    ptRows = [],
+    prodiRows = [],
+    links = [],
+    tglLulus = "",
+    tglLulusOcr = "",
+    tahunLulus = "",
+  } = {}) {
+    const safeLinks = (Array.isArray(links) ? links : []).filter(
+      (x) => x && typeof x.url === "string" && /^https:\/\//i.test(x.url)
+    );
+    const primaryUrl = safeLinks[0]?.url || "";
+    const primaryLinkLabel = safeLinks[0]?.label || "Bianglala BAN-PT";
+
+    if (!used) {
+      return {
+        used: false,
+        status: "",
+        items: [],
+        verdict: "",
+        tone: "",
+        url: primaryUrl,
+        linkLabel: primaryLinkLabel,
+      };
+    }
+
+    const gradIso = cleanBanptIsoDate(normalizeInspectorIsoDate(tglLulus || tglLulusOcr));
+    const gradYear = gradIso
+      ? gradIso.slice(0, 4)
+      : (String(tahunLulus || "").match(/\b((?:19|20)\d{2})\b/) || [])[1] || "";
+
+    const normProdi = normalizeBanptRows(prodiRows);
+    const normPt = normalizeBanptRows(ptRows);
+    const prodiEval = evaluateBanptGroupForGrad(normProdi, gradIso, gradYear);
+    const ptEval = evaluateBanptGroupForGrad(normPt, gradIso, gradYear);
+
+    const items = [];
+    if (prodiEval.row) {
+      const lbl = formatInspectorAkredRangeLabel([prodiEval.row.tgl_sk, prodiEval.row.kedaluwarsa]);
+      if (lbl && !/^9999-/.test(prodiEval.row.kedaluwarsa)) {
+        items.push({ scope: "Prodi", label: lbl, tone: prodiEval.tone });
+      }
+    }
+    if (ptEval.row) {
+      const lbl = formatInspectorAkredRangeLabel([ptEval.row.tgl_sk, ptEval.row.kedaluwarsa]);
+      if (lbl && !/^9999-/.test(ptEval.row.kedaluwarsa)) {
+        items.push({ scope: "PT", label: lbl, tone: ptEval.tone });
+      }
+    }
+
+    const statuses = [prodiEval.status, ptEval.status];
+    let verdict = "";
+    let tone = "";
+    if (items.length > 0) {
+      if (statuses.includes("valid")) {
+        verdict = "✓ Sesuai tgl lulus";
+        tone = "ms";
+      } else if (statuses.includes("valid_full_year")) {
+        verdict = "✓ Sesuai thn lulus";
+        tone = "ms";
+      } else if (statuses.includes("jeda")) {
+        verdict = "⚠ Jeda SK";
+        tone = "warn";
+      } else if (statuses.includes("conversion_ambiguous")) {
+        verdict = "? Cek tgl SK";
+        tone = "warn";
+      } else if (statuses.includes("partial_year_check")) {
+        verdict = "⚠ Cek tgl eksak";
+        tone = "warn";
+      } else if (statuses.includes("after_latest_expiry")) {
+        verdict = "⚠ Cek pembaruan";
+        tone = "warn";
+      } else if (
+        statuses.includes("explicit_tms") ||
+        (prodiEval.status === "before_first_sk" && ptEval.status === "before_first_sk")
+      ) {
+        verdict = "✗ Di luar masa berlaku";
+        tone = "tms";
+      } else if (status === "verified_ms") {
+        verdict = "✓ Sesuai tgl lulus";
+        tone = "ms";
+      } else if (status === "unaccredited_tms") {
+        verdict = "✗ Di luar masa berlaku";
+        tone = "tms";
+      } else {
+        verdict = "Cek manual";
+        tone = "warn";
+      }
+    } else if (status === "verified_ptn") {
+      verdict = "PTN (MS)";
+      tone = "ms";
+    } else if (status === "verified_ms") {
+      verdict = "✓ Sesuai tgl lulus";
+      tone = "ms";
+    } else if (status === "unaccredited_tms") {
+      verdict = "✗ Di luar masa berlaku";
+      tone = "tms";
+    } else if (status === "not_found") {
+      verdict = "Tidak ditemukan";
+      tone = "warn";
+    } else if (status === "error") {
+      verdict = "Gagal cek online";
+      tone = "warn";
+    } else {
+      verdict = "Cek manual";
+      tone = "warn";
+    }
+
+    return {
+      used: true,
+      status,
+      items,
+      verdict,
+      tone,
+      url: primaryUrl,
+      linkLabel: primaryLinkLabel,
+    };
+  }
+
   function normalizeInspectorProdiCompare(raw = "") {
     return String(raw || "")
       .toLowerCase()
@@ -5997,6 +6331,16 @@
     const akredPtnMs = Boolean(floatingInspectorState.akredPtnMs);
     const akredSourceTag = String(floatingInspectorState.akredSourceTag || "").trim();
     const akredChecked = Boolean(floatingInspectorState.akredChecked);
+    const banpt = buildBanptSummary({
+      used: Boolean(floatingInspectorState.akredLookupUsed),
+      status: String(floatingInspectorState.akredLookupStatus || "").trim(),
+      ptRows: floatingInspectorState.akredLookupPtRows,
+      prodiRows: floatingInspectorState.akredLookupProdiRows,
+      links: floatingInspectorState.akredLookupLinks,
+      tglLulus,
+      tglLulusOcr,
+      tahunLulus,
+    });
     const curKey = String(floatingInspectorState.applicantKey || "").trim();
     const isS1 = isS1FloatingInspector();
 
@@ -6161,6 +6505,7 @@
       akredPtnMs,
       akredSourceTag,
       akredChecked,
+      banpt,
     };
   }
 
@@ -6429,6 +6774,15 @@
     floatingInspectorState.akredPtnMs = false;
     floatingInspectorState.akredSourceTag = "";
     floatingInspectorState.akredChecked = false;
+    floatingInspectorState.akredLookupUsed = false;
+    floatingInspectorState.akredLookupStatus = "";
+    floatingInspectorState.akredLookupMs = false;
+    floatingInspectorState.akredLookupSource = "";
+    floatingInspectorState.akredLookupPtRows = [];
+    floatingInspectorState.akredLookupProdiRows = [];
+    floatingInspectorState.akredLookupLinks = [];
+    floatingInspectorState.akredLookupBusy = false;
+    floatingInspectorState.akredLookupError = "";
     floatingInspectorState.domS1Scraped = false;
     floatingInspectorState.prodiOcrFound = "";
     floatingInspectorState.prodiOcrChecked = false;
@@ -6637,6 +6991,78 @@
       sev !== "MS"
     );
     return { ok: true, result: resp.result };
+  }
+
+  function requestBanptDatesLookup(payload) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      try {
+        if (!chrome?.runtime?.sendMessage) {
+          done({ ok: false, error: "Extension runtime tidak tersedia." });
+          return;
+        }
+        const maybePromise = chrome.runtime.sendMessage({ type: "LOOKUP_BANPT_DATES", ...payload }, (resp) => {
+          const lastErr = chrome?.runtime?.lastError;
+          if (lastErr) {
+            done({ ok: false, error: lastErr.message || "Gagal menghubungi server lokal." });
+            return;
+          }
+          done(resp || { ok: false, error: "Tidak ada respons BAN-PT." });
+        });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(
+            (resp) => done(resp || { ok: false, error: "Tidak ada respons BAN-PT." }),
+            (err) => done({ ok: false, error: String(err) })
+          );
+        }
+      } catch (err) {
+        done({ ok: false, error: String(err) });
+      }
+    });
+  }
+
+  async function handleFloatingBanptCheck() {
+    const info = resolveFloatingInspectorApplicantInfo();
+    const ptName = String(info.perguruanTinggi || "").trim();
+    if (!ptName) {
+      floatingInspectorState.akredLookupError = "Nama kampus belum terbaca.";
+      renderFloatingInspector();
+      return;
+    }
+    const reqKey = String(floatingInspectorState.applicantKey || "").trim();
+    floatingInspectorState.akredLookupBusy = true;
+    floatingInspectorState.akredLookupError = "";
+    renderFloatingInspector();
+    const resp = await requestBanptDatesLookup({
+      perguruanTinggi: ptName,
+      prodi: String(info.prodi || "").trim(),
+      tglLulus: String(info.tglLulus || "").trim(),
+      tahunLulus: String(info.tahunLulus || "").trim(),
+    });
+    if (reqKey && floatingInspectorState.applicantKey && floatingInspectorState.applicantKey !== reqKey) {
+      return;
+    }
+    floatingInspectorState.akredLookupBusy = false;
+    if (!resp?.ok || !resp?.lookup) {
+      floatingInspectorState.akredLookupError = resp?.error || "Gagal cek BAN-PT.";
+      renderFloatingInspector();
+      return;
+    }
+    const lk = resp.lookup;
+    floatingInspectorState.akredLookupUsed = true;
+    floatingInspectorState.akredLookupStatus = String(lk.status || "").trim();
+    floatingInspectorState.akredLookupMs = lk.status === "verified_ms" || lk.status === "verified_ptn";
+    floatingInspectorState.akredLookupSource = String(lk.source || "BAN-PT Bianglala").trim();
+    floatingInspectorState.akredLookupPtRows = Array.isArray(lk.pt_rows) ? lk.pt_rows : [];
+    floatingInspectorState.akredLookupProdiRows = Array.isArray(lk.prodi_rows) ? lk.prodi_rows : [];
+    floatingInspectorState.akredLookupLinks = Array.isArray(lk.links) ? lk.links : [];
+    floatingInspectorState.akredLookupError = "";
+    renderFloatingInspector();
   }
 
   function renderFloatingInspector() {
@@ -6926,6 +7352,67 @@
             el.appendChild(metaNote);
           }
         });
+
+        if (applicantInfo.banpt?.used || applicantInfo.perguruanTinggi) {
+          appendRow("BAN-PT", "banpt", (el) => {
+            el.classList?.add?.("verdok-fi-applicant-inline");
+            const bp = applicantInfo.banpt;
+            if (bp?.used) {
+              for (const item of bp.items) {
+                const tag = document.createElement("span");
+                tag.className = "verdok-fi-banpt-tag";
+                tag.textContent = item.scope;
+                el.appendChild(tag);
+
+                const rBadge = document.createElement("span");
+                rBadge.className = `verdok-fi-applicant-range${item.tone ? ` is-${item.tone}` : ""}`;
+                rBadge.setAttribute("data-verdok-fi-applicant-field", "banpt_range");
+                rBadge.textContent = item.label;
+                el.appendChild(rBadge);
+              }
+              if (bp.verdict) {
+                const vBadge = document.createElement("span");
+                vBadge.className = `verdok-fi-banpt-verdict${bp.tone ? ` is-${bp.tone}` : ""}`;
+                vBadge.setAttribute("data-verdok-fi-applicant-field", "banpt_verdict");
+                vBadge.textContent = bp.verdict;
+                el.appendChild(vBadge);
+              }
+              if (bp.url) {
+                const link = document.createElement("a");
+                link.className = "verdok-fi-banpt-link";
+                link.setAttribute("data-verdok-fi-applicant-field", "banpt_link");
+                link.href = bp.url;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.title = `Buka ${bp.linkLabel || "BAN-PT"}`;
+                link.textContent = "↗";
+                el.appendChild(link);
+              }
+            } else {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "verdok-fi-banpt-btn";
+              btn.setAttribute("data-verdok-fi-applicant-field", "banpt_check_btn");
+              btn.disabled = Boolean(floatingInspectorState.akredLookupBusy);
+              btn.textContent = floatingInspectorState.akredLookupBusy
+                ? "Mengecek BAN-PT…"
+                : floatingInspectorState.akredLookupError
+                  ? "Coba lagi BAN-PT"
+                  : "Cek tgl BAN-PT";
+              btn.addEventListener("click", (ev) => {
+                ev?.stopPropagation?.();
+                void handleFloatingBanptCheck();
+              });
+              el.appendChild(btn);
+              if (floatingInspectorState.akredLookupError) {
+                const errSpan = document.createElement("span");
+                errSpan.className = "verdok-fi-banpt-verdict is-warn";
+                errSpan.textContent = floatingInspectorState.akredLookupError;
+                el.appendChild(errSpan);
+              }
+            }
+          });
+        }
       }
 
       card.appendChild(appBar);
@@ -7388,6 +7875,15 @@
       floatingInspectorState.akredPtnMs = false;
       floatingInspectorState.akredSourceTag = "";
       floatingInspectorState.akredChecked = false;
+      floatingInspectorState.akredLookupUsed = false;
+      floatingInspectorState.akredLookupStatus = "";
+      floatingInspectorState.akredLookupMs = false;
+      floatingInspectorState.akredLookupSource = "";
+      floatingInspectorState.akredLookupPtRows = [];
+      floatingInspectorState.akredLookupProdiRows = [];
+      floatingInspectorState.akredLookupLinks = [];
+      floatingInspectorState.akredLookupBusy = false;
+      floatingInspectorState.akredLookupError = "";
       floatingInspectorState.domS1Scraped = false;
       floatingInspectorState.prodiOcrFound = "";
       floatingInspectorState.prodiOcrChecked = false;
@@ -7445,6 +7941,27 @@
     if (msg.akredPtnMs === true) floatingInspectorState.akredPtnMs = true;
     if (incomingAkredSourceTag) floatingInspectorState.akredSourceTag = incomingAkredSourceTag;
     if (msg.akredChecked === true) floatingInspectorState.akredChecked = true;
+    if (msg.akredLookupUsed === true) {
+      floatingInspectorState.akredLookupUsed = true;
+      floatingInspectorState.akredLookupBusy = false;
+      floatingInspectorState.akredLookupError = "";
+      if (typeof msg.akredLookupStatus === "string") {
+        floatingInspectorState.akredLookupStatus = msg.akredLookupStatus.trim();
+      }
+      if (msg.akredLookupMs === true) floatingInspectorState.akredLookupMs = true;
+      if (typeof msg.akredLookupSource === "string") {
+        floatingInspectorState.akredLookupSource = msg.akredLookupSource.trim();
+      }
+      if (Array.isArray(msg.akredLookupPtRows)) {
+        floatingInspectorState.akredLookupPtRows = msg.akredLookupPtRows;
+      }
+      if (Array.isArray(msg.akredLookupProdiRows)) {
+        floatingInspectorState.akredLookupProdiRows = msg.akredLookupProdiRows;
+      }
+      if (Array.isArray(msg.akredLookupLinks)) {
+        floatingInspectorState.akredLookupLinks = msg.akredLookupLinks;
+      }
+    }
     if (typeof msg.prodiOcrFound === "string") {
       floatingInspectorState.prodiOcrFound = msg.prodiOcrFound.trim();
       floatingInspectorState.prodiOcrChecked = true;

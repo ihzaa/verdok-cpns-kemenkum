@@ -278,6 +278,33 @@ class TestAkredLookup(unittest.TestCase):
         self.assertNotEqual(res["prodi_eval"], "jeda_full_year")
         self.assertNotEqual(res["status"], "verified_ms")
 
+    def test_include_rows_fetches_dates_even_for_state_ptn_ptkin(self):
+        fetcher = _make_mock_fetcher({
+            ("searchPT", "Universitas Islam Negeri Imam Bonjol Padang"): [
+                "201013 - Universitas Islam Negeri Imam Bonjol Padang"
+            ],
+            ("riakpt", "201013 - Universitas Islam Negeri Imam Bonjol Padang"): [
+                ["UIN Imam Bonjol Padang", "Institusi", "PT", "2022-12-06", "Baik", "2027-12-06", "Ya"],
+            ],
+            ("searchPS", "201013 - Universitas Islam Negeri Imam Bonjol Padang", "Sistem Informasi"): [
+                "57201 - S1 Sistem Informasi"
+            ],
+            ("riakps", "201013 - Universitas Islam Negeri Imam Bonjol Padang", "57201 - S1 Sistem Informasi"): [
+                ["UIN Imam Bonjol Padang", "Sistem Informasi", "S1", "2023-05-01", "Baik Sekali", "2028-05-01", "Ya"],
+            ],
+        })
+        res = lookup_banpt_lam(
+            pt_name="Universitas Islam Negeri Imam Bonjol Padang",
+            prodi_name="S-1 SISTEM INFORMASI",
+            tgl_lulus="2026-07-29",
+            http_get_json=fetcher,
+            include_rows=True,
+        )
+        self.assertEqual(res["status"], "verified_ms")
+        self.assertEqual(len(res["pt_rows"]), 1)
+        self.assertEqual(res["pt_rows"][0]["tgl_sk"], "2022-12-06")
+        self.assertEqual(res["prodi_rows"][0]["kedaluwarsa"], "2028-05-01")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -782,4 +782,96 @@ test("Floating inspector keeps SLTA applicant strip compact without S-1 extra ro
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="formasi"]'), null);
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="prodi"]'), null);
   assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="ipk"]'), null);
+  assert.equal(appBar.querySelector('[data-verdok-fi-applicant-field="banpt"]'), null);
+});
+
+test("Floating inspector BAN-PT row shows dates & grad-date match WITHOUT accreditation grades", async () => {
+  const h = createHarness();
+  let lastLookupMsg = null;
+  h.chrome.runtime.sendMessage = (msg, cb) => {
+    if (msg?.type === "LOOKUP_BANPT_DATES") {
+      lastLookupMsg = msg;
+      cb({
+        ok: true,
+        lookup: {
+          status: "verified_ms",
+          source: "BAN-PT Bianglala (PT & Prodi/LAM)",
+          pt_rows: [{ tgl_sk: "2022-12-06", kedaluwarsa: "2027-12-06", peringkat: "Baik", aktif: "Ya" }],
+          prodi_rows: [{ tgl_sk: "2023-05-01", kedaluwarsa: "2028-05-01", peringkat: "Baik Sekali", aktif: "Ya" }],
+          links: [{ label: "Bianglala BAN-PT", url: "https://service.banpt.or.id/bianglala/bianglala.php" }],
+        },
+      });
+    }
+  };
+
+  // 1. Before lookup: shows "Cek tgl BAN-PT" button even when PDF already has a red range
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "1301015408040001",
+    applicantNama: "RIRIN AFIFAH",
+    applicantTglLahir: "2004-08-14",
+    jenjang: "S-1",
+    formasi: "Umum",
+    prodi: "S-1 SISTEM INFORMASI",
+    perguruanTinggi: "Universitas Islam Negeri Imam Bonjol Padang",
+    tglLulus: "2026-07-29",
+    tglLulusOcr: "2004-08-14",
+    akredRanges: [["2022-12-06", "2027-12-06"]],
+    akredValidity: "expired_or_mismatch",
+    akredGrades: ["Baik"],
+    akredChecked: true,
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "WARN", title: "Cek" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  let banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
+  assert.ok(banptRow, "BAN-PT row must appear when perguruanTinggi is known");
+  const checkBtn = banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_check_btn"]');
+  assert.ok(checkBtn);
+  assert.equal(checkBtn.textContent, "Cek tgl BAN-PT");
+
+  checkBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(lastLookupMsg.perguruanTinggi, "Universitas Islam Negeri Imam Bonjol Padang");
+  assert.equal(lastLookupMsg.tglLulus, "2026-07-29");
+  banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
+  const rangeEls = banptRow.querySelectorAll('[data-verdok-fi-applicant-field="banpt_range"]');
+  assert.equal(rangeEls.length, 2);
+  assert.equal(rangeEls[0].textContent, "1 Mei 2023 – 1 Mei 2028");
+  assert.equal(rangeEls[1].textContent, "6 Des 2022 – 6 Des 2027");
+  const verdict = banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_verdict"]');
+  assert.equal(verdict.textContent, "✓ Sesuai tgl lulus");
+  assert.ok(verdict.classList.contains("is-ms"), "Must evaluate against SSCASN tglLulus (2026-07-29), not wrong OCR DOB");
+  assert.ok(!/baik|unggul|sekali/i.test(banptRow.textContent), "BAN-PT row must NOT display accreditation grades");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_link"]').href, "https://service.banpt.or.id/bianglala/bianglala.php");
+
+  // 2. Backend lookup pushed directly via UPDATE_FLOATING_INSPECTOR (out-of-range / after latest expiry)
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "1301015408040002",
+    applicantNama: "PTS EXPIRED",
+    jenjang: "S-1",
+    perguruanTinggi: "Universitas Swasta Contoh",
+    tglLulus: "2026-07-29",
+    akredLookupUsed: true,
+    akredLookupStatus: "manual_check",
+    akredLookupProdiRows: [{ tgl_sk: "2019-01-10", kedaluwarsa: "2024-01-10", peringkat: "B", aktif: "Tidak" }],
+    akredLookupPtRows: [],
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "WARN", title: "Cek" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_range"]').textContent, "10 Jan 2019 – 10 Jan 2024");
+  const warnVerdict = banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_verdict"]');
+  assert.equal(warnVerdict.textContent, "⚠ Cek pembaruan");
+  assert.ok(warnVerdict.classList.contains("is-warn"));
+  assert.ok(!/\b[ABC]\b/.test(banptRow.textContent), "Must NOT display grade letter");
 });

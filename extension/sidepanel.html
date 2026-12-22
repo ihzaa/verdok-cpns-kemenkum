@@ -8,17 +8,25 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-title">Verdok Kemenkum 2026</div>
-      <div class="brand-sub">READ-ONLY CO-PILOT • TIDAK AUTO-SUBMIT</div>
-    </div>
-    <div class="topbar-actions">
-      <button id="btnCheckUpdate" type="button" class="btn-topbar-update" title="Cek &amp; tarik update terbaru dari GitHub">
-        ↻ Update
-      </button>
+    <div class="topbar-main">
+      <div class="brand">
+        <div class="brand-title">Verdok Kemenkum 2026</div>
+        <div class="brand-sub">READ-ONLY CO-PILOT • TIDAK AUTO-SUBMIT</div>
+      </div>
       <div id="ocrBadge" class="badge badge-offline" title="Status Local OCR Server (127.0.0.1:8765)">
         OCR: Offline
       </div>
+    </div>
+    <div class="topbar-update-row">
+      <div class="topbar-update-group">
+        <button id="btnCheckUpdate" type="button" class="btn-topbar-update" title="Cek &amp; tarik update terbaru dari GitHub">
+          ↻ Update
+        </button>
+        <span id="updateStatusBadge" class="update-status-pill is-idle" title="Cek otomatis setiap 5 menit saat OCR Server online">
+          Belum dicek
+        </span>
+      </div>
+      <span id="updateLastChecked" class="update-last-checked">Cek tiap 5 mnt</span>
     </div>
   </header>
 
@@ -49,7 +57,10 @@
           <span class="daily-counter-title">📊 Counter Harian</span>
           <span id="dailyCounterDate" class="daily-counter-date">—</span>
         </div>
-        <button id="btnResetDailyCounter" type="button" class="btn-link-reset" title="Reset hitungan counter hari ini ke 0">Reset</button>
+        <div class="daily-counter-actions">
+          <button id="btnToggleDailyLog" type="button" class="btn-link-log" aria-expanded="false" aria-controls="dailyCounterLogPanel" title="Tampilkan atau sembunyikan log submit hari ini">Log</button>
+          <button id="btnResetDailyCounter" type="button" class="btn-link-reset" title="Reset hitungan counter hari ini ke 0">Reset</button>
+        </div>
       </div>
       <div class="daily-counter-stats">
         <div class="daily-stat-total">
@@ -62,6 +73,19 @@
         </div>
       </div>
       <div id="dailyCounterMeta" class="daily-counter-meta hidden"></div>
+      <div id="dailyCounterLogPanel" class="daily-log-panel hidden">
+        <div class="daily-log-toolbar">
+          <input id="dailyLogSearch" type="search" class="daily-log-search" placeholder="Cari NIK / No. Reg / Nama / jam..." autocomplete="off" />
+          <div class="daily-log-filters" role="group" aria-label="Filter status log">
+            <button type="button" class="daily-log-filter active" data-filter="ALL">Semua</button>
+            <button type="button" class="daily-log-filter" data-filter="MS">MS</button>
+            <button type="button" class="daily-log-filter" data-filter="TMS">TMS</button>
+          </div>
+          <button id="btnExportDailyLog" type="button" class="btn-link-export" title="Download log submit hari ini ke CSV">CSV</button>
+        </div>
+        <div id="dailyLogCount" class="daily-log-count"></div>
+        <div id="dailyLogList" class="daily-log-list" role="list"></div>
+      </div>
     </section>
 
     <section class="card" style="background:#f8fbff; border-color:#bdd0ea;">

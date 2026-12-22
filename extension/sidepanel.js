@@ -104,13 +104,17 @@ function getTmsById(id) {
 // --- Daily Processed Counter (Counter Harian, local date, deduplicated per applicant) ---
 const DAILY_COUNTER_STORAGE_KEY = "dailyProcessedCounter";
 const DAILY_COUNTER_MAX_ITEMS = 2000;
+const DAILY_LOG_MAX_RENDERED_ROWS = 200;
 const DAILY_COUNTER_MONTHS_ID = [
   "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
   "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
 ];
 
 function getDailyCounterDateKey(dateObj = new Date()) {
-  const d = dateObj instanceof Date && !Number.isNaN(dateObj.getTime()) ? dateObj : new Date();
+  const d =
+    dateObj && typeof dateObj.getTime === "function" && !Number.isNaN(dateObj.getTime())
+      ? dateObj
+      : new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
@@ -142,6 +146,198 @@ let dailyCounterState = {
   yesterday: null,
 };
 let dailyCounterResetArmedTimer = null;
+let dailyLogOpen = false;
+let dailyLogFilter = "ALL";
+let dailyLogQuery = "";
+
+function formatDailyLogTime(ts) {
+  const num = Number(ts || 0);
+  if (!Number.isFinite(num) || num <= 0) return "—";
+  const d = new Date(num);
+  if (Number.isNaN(d.getTime())) return "—";
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+function getDailyCounterLogEntries({ filter = "ALL", query = "" } = {}, now = new Date()) {
+  ensureDailyCounterCurrentDate(now);
+  const normFilter = filter === "MS" || filter === "TMS" ? filter : "ALL";
+  const normQuery = String(query || "").trim().toLowerCase();
+  const rows = [];
+  for (const [key, entry] of Object.entries(dailyCounterState.items || {})) {
+    if (!key || !entry || typeof entry !== "object") continue;
+    const status = entry.status === "TMS" ? "TMS" : "MS";
+    const mode = entry.mode === "s1" ? "s1" : "slta";
+    const at = Number(entry.at || 0);
+    if (normFilter !== "ALL" && status !== normFilter) continue;
+    if (normQuery) {
+      const timeStr = formatDailyLogTime(at).toLowerCase();
+      const modeLabel = mode === "s1" ? "s-1 s1" : "slta";
+      const hay = `${key.toLowerCase()} ${timeStr} ${status.toLowerCase()} ${modeLabel}`;
+      if (!hay.includes(normQuery)) continue;
+    }
+    rows.push({ key, status, mode, at });
+  }
+  rows.sort((a, b) => (b.at - a.at) || a.key.localeCompare(b.key));
+  return rows;
+}
+
+function escapeCsvCell(val) {
+  const raw = String(val ?? "");
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function buildDailyCounterCsv(entries = [], dateKey = dailyCounterState.date) {
+  const lines = ["tanggal,jam,key,status,mode"];
+  for (const row of entries) {
+    lines.push(
+      [
+        escapeCsvCell(dateKey),
+        escapeCsvCell(formatDailyLogTime(row.at)),
+        escapeCsvCell(row.key),
+        escapeCsvCell(row.status),
+        escapeCsvCell(row.mode === "s1" ? "S-1" : "SLTA"),
+      ].join(",")
+    );
+  }
+  return lines.join("\r\n");
+}
+
+function renderDailyCounterLog(now = new Date()) {
+  const panelEl = $("dailyCounterLogPanel");
+  const toggleBtn = $("btnToggleDailyLog");
+  if (toggleBtn) {
+    toggleBtn.setAttribute?.("aria-expanded", dailyLogOpen ? "true" : "false");
+    toggleBtn.textContent = dailyLogOpen ? "Tutup Log" : "Log";
+  }
+  if (panelEl) {
+    panelEl.classList.toggle("hidden", !dailyLogOpen);
+  }
+  const filterBtns =
+    typeof document?.querySelectorAll === "function"
+      ? document.querySelectorAll(".daily-log-filter")
+      : [];
+  for (const btn of filterBtns) {
+    const val = btn.dataset?.filter || "ALL";
+    btn.classList?.toggle?.("active", val === dailyLogFilter);
+  }
+  if (!dailyLogOpen) return [];
+
+  const allEntries = getDailyCounterLogEntries({ filter: "ALL", query: "" }, now);
+  const filtered = getDailyCounterLogEntries({ filter: dailyLogFilter, query: dailyLogQuery }, now);
+  const countEl = $("dailyLogCount");
+  const listEl = $("dailyLogList");
+
+  if (countEl) {
+    if (allEntries.length === 0) {
+      countEl.textContent = "Belum ada submit hari ini.";
+    } else if (dailyLogFilter !== "ALL" || String(dailyLogQuery || "").trim()) {
+      countEl.textContent = `Menampilkan ${filtered.length} dari ${allEntries.length} entri (terbaru di atas)`;
+    } else {
+      countEl.textContent = `${allEntries.length} entri hari ini (terbaru di atas) • klik NIK untuk salin`;
+    }
+  }
+
+  if (listEl && typeof document?.createElement === "function") {
+    listEl.textContent = "";
+    if (filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "daily-log-empty";
+      empty.textContent =
+        allEntries.length === 0
+          ? "Belum ada pelamar yang di-Submit hari ini."
+          : "Tidak ada entri yang cocok dengan filter/pencarian.";
+      listEl.appendChild(empty);
+      return filtered;
+    }
+
+    const slice = filtered.slice(0, DAILY_LOG_MAX_RENDERED_ROWS);
+    for (const item of slice) {
+      const row = document.createElement("div");
+      row.className = "daily-log-row";
+      row.setAttribute?.("role", "listitem");
+
+      const keyEl = document.createElement("span");
+      keyEl.className = "daily-log-key";
+      keyEl.textContent = item.key;
+      keyEl.title = `Klik untuk salin: ${item.key}`;
+      keyEl.addEventListener?.("click", () => {
+        try {
+          if (typeof navigator?.clipboard?.writeText === "function") {
+            Promise.resolve(navigator.clipboard.writeText(item.key))
+              .then(() => {
+                if (typeof showToast === "function") showToast(`Disalin: ${item.key}`);
+              })
+              .catch(() => {});
+          }
+        } catch {
+          // ignore clipboard errors
+        }
+      });
+
+      const right = document.createElement("span");
+      right.className = "daily-log-meta-right";
+
+      const modeEl = document.createElement("span");
+      modeEl.className = "daily-log-mode";
+      modeEl.textContent = item.mode === "s1" ? "S-1" : "SLTA";
+
+      const badgeEl = document.createElement("span");
+      badgeEl.className = `daily-log-badge ${item.status === "TMS" ? "is-tms" : "is-ms"}`;
+      badgeEl.textContent = item.status;
+
+      const timeEl = document.createElement("span");
+      timeEl.className = "daily-log-time";
+      timeEl.textContent = formatDailyLogTime(item.at);
+
+      right.appendChild(modeEl);
+      right.appendChild(badgeEl);
+      right.appendChild(timeEl);
+      row.appendChild(keyEl);
+      row.appendChild(right);
+      listEl.appendChild(row);
+    }
+
+    if (filtered.length > slice.length) {
+      const more = document.createElement("div");
+      more.className = "daily-log-more";
+      more.textContent = `…dan ${filtered.length - slice.length} entri lainnya. Gunakan pencarian atau export CSV.`;
+      listEl.appendChild(more);
+    }
+  }
+  return filtered;
+}
+
+function setDailyLogOpen(open, now = new Date()) {
+  dailyLogOpen = Boolean(open);
+  return renderDailyCounterLog(now);
+}
+
+function exportDailyCounterCsv(now = new Date()) {
+  ensureDailyCounterCurrentDate(now);
+  const entries = getDailyCounterLogEntries({ filter: dailyLogFilter, query: dailyLogQuery }, now);
+  if (entries.length === 0) {
+    if (typeof showToast === "function") showToast("Tidak ada data log untuk diexport.");
+    return false;
+  }
+  const csv = `\uFEFF${buildDailyCounterCsv(entries, dailyCounterState.date)}`;
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `verdok-counter-log-${dailyCounterState.date}.csv`;
+  document.body?.appendChild?.(a);
+  a.click?.();
+  a.remove?.();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  if (typeof showToast === "function") {
+    showToast(`Export CSV (${entries.length} entri) selesai.`);
+  }
+  return true;
+}
 
 function ensureDailyCounterCurrentDate(now = new Date()) {
   const today = getDailyCounterDateKey(now);
@@ -242,6 +438,7 @@ function renderDailyCounter(now = new Date()) {
       metaEl.classList.add("hidden");
     }
   }
+  renderDailyCounterLog(now);
   return stats;
 }
 
@@ -257,7 +454,7 @@ function recordDailyProcessed(payload = {}, now = new Date()) {
   dailyCounterState.items[key] = {
     status,
     mode,
-    at: now instanceof Date ? now.getTime() : Date.now(),
+    at: now && typeof now.getTime === "function" && !Number.isNaN(now.getTime()) ? now.getTime() : Date.now(),
   };
   pruneDailyCounterItems();
   saveDailyCounterState();
@@ -313,11 +510,18 @@ if (typeof globalThis !== "undefined") {
   globalThis.resetDailyCounter = resetDailyCounter;
   globalThis.loadDailyCounterFromStorage = loadDailyCounterFromStorage;
   globalThis.renderDailyCounter = renderDailyCounter;
+  globalThis.formatDailyLogTime = formatDailyLogTime;
+  globalThis.getDailyCounterLogEntries = getDailyCounterLogEntries;
+  globalThis.buildDailyCounterCsv = buildDailyCounterCsv;
+  globalThis.renderDailyCounterLog = renderDailyCounterLog;
+  globalThis.setDailyLogOpen = setDailyLogOpen;
 }
 
 let lastOcrOnline = false;
 let lastOcrCheckAt = 0;
 let onOcrServerOnlineHook = null;
+let autoCheckUpdateHook = null;
+let onUpdateServerOfflineHook = null;
 
 async function checkOcrHealth(force = false) {
   const badge = $("ocrBadge");
@@ -333,8 +537,13 @@ async function checkOcrHealth(force = false) {
       lastOcrCheckAt = Date.now();
       badge.textContent = info.warmed ? "OCR: Online ⚡" : "OCR: Online (Lokal)";
       badge.className = "badge badge-online";
-      if (wasOffline && typeof onOcrServerOnlineHook === "function") {
-        void onOcrServerOnlineHook();
+      if (wasOffline) {
+        if (typeof onOcrServerOnlineHook === "function") {
+          void onOcrServerOnlineHook();
+        }
+        if (typeof autoCheckUpdateHook === "function") {
+          void autoCheckUpdateHook();
+        }
       }
       return true;
     }
@@ -345,6 +554,9 @@ async function checkOcrHealth(force = false) {
   lastOcrCheckAt = Date.now();
   badge.textContent = "OCR: Offline";
   badge.className = "badge badge-offline";
+  if (typeof onUpdateServerOfflineHook === "function") {
+    onUpdateServerOfflineHook();
+  }
   return false;
 }
 
@@ -9081,6 +9293,31 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     });
   }
 
+  if ($("btnToggleDailyLog")) {
+    $("btnToggleDailyLog").addEventListener("click", () => {
+      setDailyLogOpen(!dailyLogOpen);
+    });
+  }
+  if ($("dailyLogSearch")) {
+    $("dailyLogSearch").addEventListener("input", (e) => {
+      dailyLogQuery = String(e.target?.value || "");
+      renderDailyCounterLog();
+    });
+  }
+  if (typeof document?.querySelectorAll === "function") {
+    for (const btn of document.querySelectorAll(".daily-log-filter")) {
+      btn.addEventListener("click", () => {
+        dailyLogFilter = btn.dataset?.filter || "ALL";
+        renderDailyCounterLog();
+      });
+    }
+  }
+  if ($("btnExportDailyLog")) {
+    $("btnExportDailyLog").addEventListener("click", () => {
+      exportDailyCounterCsv();
+    });
+  }
+
   if ($("btnResetDailyCounter")) {
     $("btnResetDailyCounter").addEventListener("click", () => {
       const btn = $("btnResetDailyCounter");
@@ -9823,6 +10060,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
 function initUpdatePanel() {
   const btnCheck = $("btnCheckUpdate");
+  const statusBadge = $("updateStatusBadge");
+  const lastCheckedEl = $("updateLastChecked");
   const banner = $("updateBanner");
   const titleEl = $("updateBannerTitle");
   const bodyEl = $("updateBannerBody");
@@ -9834,7 +10073,86 @@ function initUpdatePanel() {
 
   if (!btnCheck || !banner || !titleEl || !bodyEl) return;
 
+  const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+  const AUTO_CHECK_GRACE_MS = 15 * 1000;
+  const AUTO_CHECK_KEY = "lastAutoUpdateCheckAt";
+  const UPDATE_STATUS_KEY = "lastUpdateCheckResult";
   let busy = false;
+  let autoCheckRunning = false;
+  let hasLiveStatus = false;
+  let checkSeq = 0;
+  let lastRemoteCommit = "";
+  let dismissedRemoteCommit = "";
+  let lastKnownStatus = null;
+
+  const formatClock = (ts) => {
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return "";
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  };
+
+  const setUpdatePill = (state, text, { title = "", checkedAt = 0, fromCache = false } = {}) => {
+    if (!fromCache) hasLiveStatus = true;
+    if (statusBadge) {
+      statusBadge.classList.remove("is-idle", "is-checking", "is-ok", "is-available", "is-warn", "is-offline", "is-error");
+      statusBadge.classList.add(`is-${state}`);
+      statusBadge.textContent = text;
+      if (title) statusBadge.title = title;
+    }
+    btnCheck.classList.toggle("has-update", state === "available");
+    if (lastCheckedEl && checkedAt > 0) {
+      const clock = formatClock(checkedAt);
+      if (clock) {
+        lastCheckedEl.textContent = `Cek ${clock}`;
+        lastCheckedEl.title = `Terakhir dicek pukul ${clock} • Otomatis cek tiap 5 menit`;
+      }
+    }
+  };
+
+  const persistStatus = (summary) => {
+    lastKnownStatus = summary;
+    try {
+      chrome.storage?.local?.set?.({
+        [AUTO_CHECK_KEY]: summary.checkedAt,
+        [UPDATE_STATUS_KEY]: summary,
+      });
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const applySummaryToPill = (summary, { fromCache = false } = {}) => {
+    if (!summary || !summary.state) return;
+    const verParts = [summary.mode, summary.branch, summary.localCommit].filter(Boolean).join(" • ");
+    const clock = summary.checkedAt ? formatClock(summary.checkedAt) : "";
+    const meta = [verParts ? `(${verParts})` : "", clock ? `• Dicek ${clock}` : ""].filter(Boolean).join(" ");
+
+    if (summary.state === "available") {
+      const count = Number(summary.behindCount || 0);
+      const label = count > 0 ? `⬆ Update tersedia (${count})` : "⬆ Update tersedia";
+      setUpdatePill("available", label, {
+        title: `Update tersedia ${meta}. Klik '↻ Update' untuk melihat detail.`,
+        checkedAt: summary.checkedAt,
+        fromCache,
+      });
+      return;
+    }
+    if (summary.state === "ok") {
+      setUpdatePill("ok", "✓ Up to date", {
+        title: `Sudah versi terbaru ${meta}`.trim(),
+        checkedAt: summary.checkedAt,
+        fromCache,
+      });
+      return;
+    }
+    if (summary.state === "warn") {
+      setUpdatePill("warn", "⚠ Perlu cek manual", {
+        title: `Riwayat lokal berbeda ${meta}`.trim(),
+        checkedAt: summary.checkedAt,
+        fromCache,
+      });
+    }
+  };
 
   const setBanner = ({ tone = "info", title = "", body = "", commits = [], showApply = false, showReload = false } = {}) => {
     banner.classList.remove("hidden", "is-available", "is-ok", "is-error");
@@ -9871,50 +10189,36 @@ function initUpdatePanel() {
     if (btnApply) btnApply.disabled = nextBusy;
   };
 
-  const handleCheckUpdate = async () => {
-    if (busy) return;
-    setBusy(true, "⏳ Cek...");
-    setBanner({
-      tone: "info",
-      title: "Memeriksa update...",
-      body: "Menghubungi GitHub lewat Local OCR Server...",
-    });
+  const renderCheckResult = (data, { silent = false, checkedAt = Date.now() } = {}) => {
+    const modeLabel = String(data.mode || "").toUpperCase();
+    const branch = data.branch || "main";
+    const localCommit = String(data.local_commit || "").trim();
+    const remoteCommit = String(data.remote_commit || "").trim();
+    const behindCount = Number(data.behind_count || 0) || (Array.isArray(data.commits) ? data.commits.length : 0);
 
-    try {
-      const online = await checkOcrHealth(true);
-      if (!online) {
+    if (data.diverged) {
+      lastRemoteCommit = remoteCommit || "diverged";
+      const summary = { state: "warn", mode: modeLabel, branch, localCommit, remoteCommit, behindCount, checkedAt };
+      persistStatus(summary);
+      applySummaryToPill(summary);
+      if (!silent || dismissedRemoteCommit !== lastRemoteCommit) {
         setBanner({
           tone: "error",
-          title: "Local OCR Server Offline",
-          body: "Jalankan start.bat / ./start.sh agar tombol Update bisa bekerja, atau double-click update.bat / jalankan ./update.sh langsung.",
+          title: `Perlu sinkron manual (${modeLabel} • ${branch})`,
+          body: data.message || "Riwayat Git lokal berbeda dari GitHub.",
+          commits: data.commits || [],
+          showApply: false,
         });
-        return;
       }
+      return;
+    }
 
-      const resp = await fetch(`${OCR_SERVER}/update/status`, {
-        signal: AbortSignal.timeout(20000),
-      });
-      if (resp.status === 404) {
-        setBanner({
-          tone: "error",
-          title: "Server perlu di-restart",
-          body: "OCR server yang sedang jalan belum memiliki endpoint /update. Restart start.bat / ./start.sh atau jalankan update.bat / ./update.sh.",
-        });
-        return;
-      }
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        setBanner({
-          tone: "error",
-          title: "Gagal memeriksa update",
-          body: data.error || data.detail || `HTTP ${resp.status}`,
-        });
-        return;
-      }
-
-      const modeLabel = String(data.mode || "").toUpperCase();
-      const branch = data.branch || "main";
-      if (data.update_available) {
+    if (data.update_available) {
+      lastRemoteCommit = remoteCommit || String((data.commits || [])[0] || "available");
+      const summary = { state: "available", mode: modeLabel, branch, localCommit, remoteCommit, behindCount, checkedAt };
+      persistStatus(summary);
+      applySummaryToPill(summary);
+      if (!silent || dismissedRemoteCommit !== lastRemoteCommit) {
         const hasDirty = Array.isArray(data.dirty_files) && data.dirty_files.length > 0;
         const extra = hasDirty
           ? ` ⚠️ Ada perubahan lokal di: ${data.dirty_files.slice(0, 3).join(", ")}.`
@@ -9926,14 +10230,78 @@ function initUpdatePanel() {
           commits: data.commits || [],
           showApply: true,
         });
-      } else {
-        setBanner({
-          tone: "ok",
-          title: `Sudah terbaru (${modeLabel} • ${branch})`,
-          body: data.message || "Tidak ada pembaruan baru.",
-        });
       }
+      return;
+    }
+
+    lastRemoteCommit = "";
+    dismissedRemoteCommit = "";
+    const summary = { state: "ok", mode: modeLabel, branch, localCommit, remoteCommit, behindCount: 0, checkedAt };
+    persistStatus(summary);
+    applySummaryToPill(summary);
+    if (!silent) {
+      setBanner({
+        tone: "ok",
+        title: `Sudah terbaru (${modeLabel} • ${branch})`,
+        body: data.message || "Tidak ada pembaruan baru.",
+      });
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    if (busy) return;
+    const mySeq = ++checkSeq;
+    dismissedRemoteCommit = "";
+    setBusy(true, "⏳ Cek...");
+    setUpdatePill("checking", "Mengecek...", { title: "Memeriksa pembaruan terbaru dari GitHub..." });
+    setBanner({
+      tone: "info",
+      title: "Memeriksa update...",
+      body: "Menghubungi GitHub lewat Local OCR Server...",
+    });
+
+    try {
+      const online = await checkOcrHealth(true);
+      if (mySeq !== checkSeq) return;
+      if (!online) {
+        setUpdatePill("offline", "Server offline", { title: "Local OCR Server belum berjalan." });
+        setBanner({
+          tone: "error",
+          title: "Local OCR Server Offline",
+          body: "Jalankan start.bat / ./start.sh agar tombol Update bisa bekerja, atau double-click update.bat / jalankan ./update.sh langsung.",
+        });
+        return;
+      }
+
+      const resp = await fetch(`${OCR_SERVER}/update/status`, {
+        signal: AbortSignal.timeout(20000),
+      });
+      if (mySeq !== checkSeq) return;
+      if (resp.status === 404) {
+        setUpdatePill("error", "⚠ Restart server", { title: "OCR server belum memiliki endpoint /update." });
+        setBanner({
+          tone: "error",
+          title: "Server perlu di-restart",
+          body: "OCR server yang sedang jalan belum memiliki endpoint /update. Restart start.bat / ./start.sh atau jalankan update.bat / ./update.sh.",
+        });
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (mySeq !== checkSeq) return;
+      if (!resp.ok || !data.ok) {
+        setUpdatePill("error", "⚠ Gagal cek", { title: data.error || data.detail || `HTTP ${resp.status}` });
+        setBanner({
+          tone: "error",
+          title: "Gagal memeriksa update",
+          body: data.error || data.detail || `HTTP ${resp.status}`,
+        });
+        return;
+      }
+
+      renderCheckResult(data, { silent: false, checkedAt: Date.now() });
     } catch (err) {
+      if (mySeq !== checkSeq) return;
+      setUpdatePill("error", "⚠ Gagal cek", { title: err?.message || "Tidak dapat menghubungi server lokal / GitHub." });
       setBanner({
         tone: "error",
         title: "Gagal memeriksa update",
@@ -9944,9 +10312,82 @@ function initUpdatePanel() {
     }
   };
 
+  const runAutoCheckIfDue = async ({ force = false } = {}) => {
+    if (busy || autoCheckRunning) return;
+    if (!lastOcrOnline) {
+      setUpdatePill("offline", "Server offline", { title: "Local OCR Server offline. Akan otomatis cek saat server online." });
+      return;
+    }
+    const mySeq = ++checkSeq;
+    autoCheckRunning = true;
+    try {
+      const saved = await chrome.storage?.local?.get?.([AUTO_CHECK_KEY, UPDATE_STATUS_KEY]).catch(() => ({}));
+      if (mySeq !== checkSeq || busy) return;
+      const lastAt = Number(saved?.[AUTO_CHECK_KEY] || 0);
+      const savedSummary = saved?.[UPDATE_STATUS_KEY];
+      if (!force && lastAt > 0 && Date.now() - lastAt < AUTO_CHECK_INTERVAL_MS - AUTO_CHECK_GRACE_MS) {
+        if (savedSummary && savedSummary.state) {
+          lastKnownStatus = savedSummary;
+          applySummaryToPill(savedSummary, { fromCache: true });
+        }
+        return;
+      }
+
+      setUpdatePill("checking", "Mengecek...", { title: "Cek otomatis pembaruan dari GitHub..." });
+      const resp = await fetch(`${OCR_SERVER}/update/status`, {
+        signal: AbortSignal.timeout(15000),
+      });
+      if (mySeq !== checkSeq || busy) return;
+      if (!resp.ok) {
+        if (lastKnownStatus) applySummaryToPill(lastKnownStatus);
+        else setUpdatePill("error", "⚠ Gagal cek", { title: `HTTP ${resp.status}` });
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (mySeq !== checkSeq || busy) return;
+      if (!data?.ok) {
+        if (lastKnownStatus) applySummaryToPill(lastKnownStatus);
+        else setUpdatePill("error", "⚠ Gagal cek", { title: data?.error || data?.detail || "Respons tidak valid" });
+        return;
+      }
+
+      renderCheckResult(data, { silent: true, checkedAt: Date.now() });
+    } catch {
+      if (mySeq !== checkSeq || busy) return;
+      if (lastKnownStatus) applySummaryToPill(lastKnownStatus);
+      else setUpdatePill("error", "⚠ Gagal cek", { title: "Tidak dapat menghubungi server lokal / GitHub." });
+    } finally {
+      autoCheckRunning = false;
+    }
+  };
+
+  autoCheckUpdateHook = () => runAutoCheckIfDue({ force: false });
+  onUpdateServerOfflineHook = () => {
+    if (!busy && !autoCheckRunning) {
+      setUpdatePill("offline", "Server offline", { title: "Local OCR Server offline. Akan otomatis cek saat server online." });
+    }
+  };
+
+  // Restore cached badge immediately on panel open (without overwriting live state)
+  Promise.resolve(chrome.storage?.local?.get?.([UPDATE_STATUS_KEY]))
+    .then((saved) => {
+      const savedSummary = saved?.[UPDATE_STATUS_KEY];
+      if (savedSummary && savedSummary.state && !lastKnownStatus && !hasLiveStatus) {
+        lastKnownStatus = savedSummary;
+        applySummaryToPill(savedSummary, { fromCache: true });
+      }
+    })
+    .catch(() => {});
+
+  // Re-check periodically every 5 minutes while the sidepanel stays open
+  setInterval(() => {
+    void runAutoCheckIfDue({ force: false });
+  }, AUTO_CHECK_INTERVAL_MS);
+
   const handleApplyUpdate = async () => {
     if (busy) return;
     setBusy(true, "⏳ Update...");
+    setUpdatePill("checking", "Mengupdate...", { title: "Sedang mengunduh dan menerapkan update..." });
     if (btnApply) btnApply.textContent = "⏳ Menarik update...";
     setBanner({
       tone: "info",
@@ -9962,6 +10403,7 @@ function initUpdatePanel() {
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) {
+        setUpdatePill("error", "⚠ Update gagal", { title: data.error || data.detail || `HTTP ${resp.status}` });
         setBanner({
           tone: "error",
           title: "Update gagal",
@@ -9969,6 +10411,20 @@ function initUpdatePanel() {
         });
         return;
       }
+
+      lastRemoteCommit = "";
+      dismissedRemoteCommit = "";
+      const summary = {
+        state: "ok",
+        mode: String(data.mode || lastKnownStatus?.mode || "").toUpperCase(),
+        branch: data.branch || lastKnownStatus?.branch || "main",
+        localCommit: String(data.after_commit || lastKnownStatus?.localCommit || "").trim(),
+        remoteCommit: String(data.after_commit || "").trim(),
+        behindCount: 0,
+        checkedAt: Date.now(),
+      };
+      persistStatus(summary);
+      applySummaryToPill(summary);
 
       const notes = [data.message || "Update selesai."];
       if (Array.isArray(data.preserved_files) && data.preserved_files.length > 0) {
@@ -9995,6 +10451,7 @@ function initUpdatePanel() {
       });
       showToast(data.updated ? "Update selesai!" : "Sudah versi terbaru!");
     } catch (err) {
+      setUpdatePill("error", "⚠ Update gagal", { title: err?.message || "Koneksi terputus saat menarik update." });
       setBanner({
         tone: "error",
         title: "Update gagal",
@@ -10018,7 +10475,10 @@ function initUpdatePanel() {
     });
   }
   if (btnClose) {
-    btnClose.addEventListener("click", () => banner.classList.add("hidden"));
+    btnClose.addEventListener("click", () => {
+      if (lastRemoteCommit) dismissedRemoteCommit = lastRemoteCommit;
+      banner.classList.add("hidden");
+    });
   }
 }
 

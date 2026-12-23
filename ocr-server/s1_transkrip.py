@@ -2334,6 +2334,9 @@ def recheck_accreditation_validity_online(
         "akred_lookup_source": "",
         "akred_lookup_detail": "",
         "akred_lookup_links": default_links,
+        "akred_lookup_kode_pt": "",
+        "akred_lookup_matched_pt": "",
+        "akred_lookup_matched_prodi": "",
         "akred_lookup_pt_rows": [],
         "akred_lookup_prodi_rows": [],
         "promoted_pt_info": None,
@@ -2394,6 +2397,9 @@ def recheck_accreditation_validity_online(
     out["akred_lookup_source"] = source
     out["akred_lookup_detail"] = detail
     out["akred_lookup_links"] = links
+    out["akred_lookup_kode_pt"] = str(lookup_res.get("kode_pt") or "").strip()
+    out["akred_lookup_matched_pt"] = str(lookup_res.get("matched_pt") or "").strip()
+    out["akred_lookup_matched_prodi"] = str(lookup_res.get("matched_prodi") or "").strip()
     out["akred_lookup_pt_rows"] = list(lookup_res.get("pt_rows") or [])
     out["akred_lookup_prodi_rows"] = list(lookup_res.get("prodi_rows") or [])
 
@@ -2965,6 +2971,9 @@ def evaluate_s1_transkrip_document(
     akred_lookup_source = ""
     akred_lookup_detail = ""
     akred_lookup_links: list[dict[str, str]] = []
+    akred_lookup_kode_pt = ""
+    akred_lookup_matched_pt = ""
+    akred_lookup_matched_prodi = ""
     akred_lookup_pt_rows: list[dict[str, str]] = []
     akred_lookup_prodi_rows: list[dict[str, str]] = []
 
@@ -3061,6 +3070,9 @@ def evaluate_s1_transkrip_document(
                     akred_lookup_source = str(lookup_res.get("source") or "BAN-PT Bianglala")
                     akred_lookup_detail = str(lookup_res.get("detail") or "")
                     akred_lookup_links = list(lookup_res.get("links") or build_portal_links(eff_prodi_for_lookup, eff_pt_for_lookup))
+                    akred_lookup_kode_pt = str(lookup_res.get("kode_pt") or "").strip()
+                    akred_lookup_matched_pt = str(lookup_res.get("matched_pt") or "").strip()
+                    akred_lookup_matched_prodi = str(lookup_res.get("matched_prodi") or "").strip()
                     akred_lookup_pt_rows = list(lookup_res.get("pt_rows") or [])
                     akred_lookup_prodi_rows = list(lookup_res.get("prodi_rows") or [])
 
@@ -3311,6 +3323,9 @@ def evaluate_s1_transkrip_document(
                     akred_lookup_source = recheck["akred_lookup_source"]
                     akred_lookup_detail = recheck["akred_lookup_detail"]
                     akred_lookup_links = recheck["akred_lookup_links"]
+                    akred_lookup_kode_pt = recheck["akred_lookup_kode_pt"]
+                    akred_lookup_matched_pt = recheck["akred_lookup_matched_pt"]
+                    akred_lookup_matched_prodi = recheck["akred_lookup_matched_prodi"]
                     akred_lookup_pt_rows = recheck["akred_lookup_pt_rows"]
                     akred_lookup_prodi_rows = recheck["akred_lookup_prodi_rows"]
                 elif recheck["akred_lookup_links"] and not akred_lookup_links:
@@ -3355,6 +3370,9 @@ def evaluate_s1_transkrip_document(
         "akred_lookup_source": akred_lookup_source,
         "akred_lookup_detail": akred_lookup_detail,
         "akred_lookup_links": akred_lookup_links,
+        "akred_lookup_kode_pt": akred_lookup_kode_pt,
+        "akred_lookup_matched_pt": akred_lookup_matched_pt,
+        "akred_lookup_matched_prodi": akred_lookup_matched_prodi,
         "akred_lookup_pt_rows": akred_lookup_pt_rows,
         "akred_lookup_prodi_rows": akred_lookup_prodi_rows,
         "akred_pt_ok": akred_info["has_pt"],

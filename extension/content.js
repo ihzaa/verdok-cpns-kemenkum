@@ -229,6 +229,9 @@
     akredLookupStatus: "",
     akredLookupMs: false,
     akredLookupSource: "",
+    akredLookupKodePt: "",
+    akredLookupMatchedPt: "",
+    akredLookupMatchedProdi: "",
     akredLookupPtRows: [],
     akredLookupProdiRows: [],
     akredLookupLinks: [],
@@ -1222,12 +1225,71 @@
         color: #991b1b;
         border-color: #fca5a5;
       }
+      #verdok-pdf-inspector .verdok-fi-banpt-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 6px;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-entry {
+        display: grid;
+        grid-template-columns: 38px minmax(0, 1fr);
+        align-items: start;
+        gap: 1px 5px;
+        padding: 2px 5px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid #dbeafe;
+      }
       #verdok-pdf-inspector .verdok-fi-banpt-tag {
-        font-size: 9.5px;
-        font-weight: 700;
-        color: #64748b;
+        font-size: 9px;
+        font-weight: 800;
+        color: #475569;
         text-transform: uppercase;
-        letter-spacing: 0.2px;
+        letter-spacing: 0.25px;
+        line-height: 1.5;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-entry-body {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px 5px;
+        min-width: 0;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-name {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #0f172a;
+        line-height: 1.3;
+        word-break: break-word;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-name.is-muted {
+        font-weight: 600;
+        color: #475569;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-code {
+        font-size: 9.5px;
+        font-weight: 600;
+        color: #64748b;
+        white-space: nowrap;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-note {
+        font-size: 9.5px;
+        font-weight: 600;
+        color: #64748b;
+      }
+      #verdok-pdf-inspector .verdok-fi-banpt-query {
+        font-size: 10px;
+        font-weight: 600;
+        color: #475569;
+        line-height: 1.3;
+        word-break: break-word;
       }
       #verdok-pdf-inspector .verdok-fi-banpt-verdict {
         display: inline-block;
@@ -6192,9 +6254,25 @@
     return { status: "no_grad_date", row: latestVisible, tone: "warn" };
   }
 
+  function formatBanptEntityLabel(rawLabel = "", codeFallback = "") {
+    const raw = String(rawLabel || "").trim();
+    const fallbackCode = String(codeFallback || "").trim();
+    if (!raw) return { name: "", code: fallbackCode, raw: "" };
+    const m = raw.match(/^((?=[A-Za-z0-9./-]*\d)[A-Za-z0-9./-]{3,16})\s+-\s+(.+)$/);
+    if (m) {
+      return { name: m[2].trim(), code: fallbackCode || m[1].trim(), raw };
+    }
+    return { name: raw, code: fallbackCode, raw };
+  }
+
   function buildBanptSummary({
     used = false,
     status = "",
+    kodePt = "",
+    matchedPt = "",
+    matchedProdi = "",
+    queryPt = "",
+    queryProdi = "",
     ptRows = [],
     prodiRows = [],
     links = [],
@@ -6207,6 +6285,10 @@
     );
     const primaryUrl = safeLinks[0]?.url || "";
     const primaryLinkLabel = safeLinks[0]?.label || "Bianglala BAN-PT";
+    const cleanQueryPt = String(queryPt || "").trim();
+    const cleanQueryProdi = String(queryProdi || "").trim();
+    const parsedPt = formatBanptEntityLabel(matchedPt, kodePt);
+    const parsedProdi = formatBanptEntityLabel(matchedProdi, "");
 
     if (!used) {
       return {
@@ -6217,6 +6299,11 @@
         tone: "",
         url: primaryUrl,
         linkLabel: primaryLinkLabel,
+        matchedPt: parsedPt.name,
+        kodePt: parsedPt.code,
+        matchedProdi: parsedProdi.name,
+        queryPt: cleanQueryPt,
+        queryProdi: cleanQueryProdi,
       };
     }
 
@@ -6230,24 +6317,75 @@
     const prodiEval = evaluateBanptGroupForGrad(normProdi, gradIso, gradYear);
     const ptEval = evaluateBanptGroupForGrad(normPt, gradIso, gradYear);
 
+    const prodiRange =
+      prodiEval.row && !/^9999-/.test(prodiEval.row.kedaluwarsa)
+        ? formatInspectorAkredRangeLabel([prodiEval.row.tgl_sk, prodiEval.row.kedaluwarsa])
+        : "";
+    const ptRange =
+      ptEval.row && !/^9999-/.test(ptEval.row.kedaluwarsa)
+        ? formatInspectorAkredRangeLabel([ptEval.row.tgl_sk, ptEval.row.kedaluwarsa])
+        : "";
+
     const items = [];
-    if (prodiEval.row) {
-      const lbl = formatInspectorAkredRangeLabel([prodiEval.row.tgl_sk, prodiEval.row.kedaluwarsa]);
-      if (lbl && !/^9999-/.test(prodiEval.row.kedaluwarsa)) {
-        items.push({ scope: "Prodi", label: lbl, tone: prodiEval.tone });
+    const hasRangeItems = Boolean(prodiRange || ptRange);
+
+    if (prodiRange || parsedProdi.name || (cleanQueryProdi && status !== "verified_ptn")) {
+      const isMatched = Boolean(parsedProdi.name);
+      const displayName = parsedProdi.name || cleanQueryProdi;
+      let missingNote = "";
+      if (!prodiRange) {
+        if (status === "not_found") missingNote = "belum dicek (PT tidak ditemukan)";
+        else if (status === "error") missingNote = "gagal cek";
+        else if (isMatched) missingNote = "tanpa rentang tgl SK";
+        else if (parsedPt.name) missingNote = "belum ditemukan di BAN-PT";
+        else missingNote = "dicari";
       }
+      items.push({
+        scope: "Prodi",
+        label: prodiRange,
+        tone: prodiEval.tone,
+        name: displayName,
+        code: isMatched ? parsedProdi.code : "",
+        matched: isMatched,
+        rawTitle: isMatched
+          ? `Cocok di BAN-PT: ${parsedProdi.raw}`
+          : displayName
+            ? `Dicari dari data SSCASN/OCR: ${displayName}`
+            : "",
+        missingNote,
+      });
     }
-    if (ptEval.row) {
-      const lbl = formatInspectorAkredRangeLabel([ptEval.row.tgl_sk, ptEval.row.kedaluwarsa]);
-      if (lbl && !/^9999-/.test(ptEval.row.kedaluwarsa)) {
-        items.push({ scope: "PT", label: lbl, tone: ptEval.tone });
+
+    if (ptRange || parsedPt.name || cleanQueryPt) {
+      const isMatched = Boolean(parsedPt.name);
+      const displayName = parsedPt.name || cleanQueryPt;
+      let missingNote = "";
+      if (!ptRange && status !== "verified_ptn") {
+        if (status === "not_found") missingNote = "tidak ditemukan di BAN-PT";
+        else if (status === "error") missingNote = "gagal cek";
+        else if (isMatched) missingNote = "tanpa rentang tgl SK";
+        else missingNote = "dicari";
       }
+      items.push({
+        scope: "PT",
+        label: ptRange,
+        tone: ptEval.tone,
+        name: displayName,
+        code: isMatched ? parsedPt.code : "",
+        matched: isMatched,
+        rawTitle: isMatched
+          ? `Cocok di BAN-PT: ${parsedPt.code ? `${parsedPt.code} - ` : ""}${parsedPt.name}`
+          : displayName
+            ? `Dicari dari data SSCASN/OCR: ${displayName}`
+            : "",
+        missingNote,
+      });
     }
 
     const statuses = [prodiEval.status, ptEval.status];
     let verdict = "";
     let tone = "";
-    if (items.length > 0) {
+    if (hasRangeItems) {
       if (statuses.includes("valid")) {
         verdict = "✓ Sesuai tgl lulus";
         tone = "ms";
@@ -6310,6 +6448,11 @@
       tone,
       url: primaryUrl,
       linkLabel: primaryLinkLabel,
+      matchedPt: parsedPt.name,
+      kodePt: parsedPt.code,
+      matchedProdi: parsedProdi.name,
+      queryPt: cleanQueryPt,
+      queryProdi: cleanQueryProdi,
     };
   }
 
@@ -6367,6 +6510,11 @@
     const banpt = buildBanptSummary({
       used: Boolean(floatingInspectorState.akredLookupUsed),
       status: String(floatingInspectorState.akredLookupStatus || "").trim(),
+      kodePt: String(floatingInspectorState.akredLookupKodePt || "").trim(),
+      matchedPt: String(floatingInspectorState.akredLookupMatchedPt || "").trim(),
+      matchedProdi: String(floatingInspectorState.akredLookupMatchedProdi || "").trim(),
+      queryPt: perguruanTinggi,
+      queryProdi: prodi,
       ptRows: floatingInspectorState.akredLookupPtRows,
       prodiRows: floatingInspectorState.akredLookupProdiRows,
       links: floatingInspectorState.akredLookupLinks,
@@ -6811,6 +6959,9 @@
     floatingInspectorState.akredLookupStatus = "";
     floatingInspectorState.akredLookupMs = false;
     floatingInspectorState.akredLookupSource = "";
+    floatingInspectorState.akredLookupKodePt = "";
+    floatingInspectorState.akredLookupMatchedPt = "";
+    floatingInspectorState.akredLookupMatchedProdi = "";
     floatingInspectorState.akredLookupPtRows = [];
     floatingInspectorState.akredLookupProdiRows = [];
     floatingInspectorState.akredLookupLinks = [];
@@ -7106,6 +7257,9 @@
     floatingInspectorState.akredLookupStatus = String(lk.status || "").trim();
     floatingInspectorState.akredLookupMs = lk.status === "verified_ms" || lk.status === "verified_ptn";
     floatingInspectorState.akredLookupSource = String(lk.source || "BAN-PT Bianglala").trim();
+    floatingInspectorState.akredLookupKodePt = String(lk.kode_pt || "").trim();
+    floatingInspectorState.akredLookupMatchedPt = String(lk.matched_pt || "").trim();
+    floatingInspectorState.akredLookupMatchedProdi = String(lk.matched_prodi || "").trim();
     floatingInspectorState.akredLookupPtRows = Array.isArray(lk.pt_rows) ? lk.pt_rows : [];
     floatingInspectorState.akredLookupProdiRows = Array.isArray(lk.prodi_rows) ? lk.prodi_rows : [];
     floatingInspectorState.akredLookupLinks = Array.isArray(lk.links) ? lk.links : [];
@@ -7526,38 +7680,86 @@
         if (applicantInfo.banpt?.used || applicantInfo.perguruanTinggi) {
           maybeAutoTriggerBanptCheck(applicantInfo);
           appendRow("BAN-PT", "banpt", (el) => {
-            el.classList?.add?.("verdok-fi-applicant-inline");
+            el.classList?.add?.("verdok-fi-banpt-stack");
             const bp = applicantInfo.banpt;
             if (bp?.used) {
+              if (bp.verdict || bp.url) {
+                const head = document.createElement("div");
+                head.className = "verdok-fi-banpt-head";
+                if (bp.verdict) {
+                  const vBadge = document.createElement("span");
+                  vBadge.className = `verdok-fi-banpt-verdict${bp.tone ? ` is-${bp.tone}` : ""}`;
+                  vBadge.setAttribute("data-verdok-fi-applicant-field", "banpt_verdict");
+                  vBadge.textContent = bp.verdict;
+                  head.appendChild(vBadge);
+                }
+                if (bp.url) {
+                  const link = document.createElement("a");
+                  link.className = "verdok-fi-banpt-link";
+                  link.setAttribute("data-verdok-fi-applicant-field", "banpt_link");
+                  link.href = bp.url;
+                  link.target = "_blank";
+                  link.rel = "noopener noreferrer";
+                  link.title = `Buka ${bp.linkLabel || "BAN-PT"}`;
+                  link.textContent = "BAN-PT ↗";
+                  head.appendChild(link);
+                }
+                el.appendChild(head);
+              }
               for (const item of bp.items) {
+                const entry = document.createElement("div");
+                entry.className = "verdok-fi-banpt-entry";
+                entry.setAttribute(
+                  "data-verdok-fi-applicant-field",
+                  item.scope === "PT" ? "banpt_pt" : "banpt_prodi"
+                );
+
                 const tag = document.createElement("span");
                 tag.className = "verdok-fi-banpt-tag";
                 tag.textContent = item.scope;
-                el.appendChild(tag);
+                entry.appendChild(tag);
 
-                const rBadge = document.createElement("span");
-                rBadge.className = `verdok-fi-applicant-range${item.tone ? ` is-${item.tone}` : ""}`;
-                rBadge.setAttribute("data-verdok-fi-applicant-field", "banpt_range");
-                rBadge.textContent = item.label;
-                el.appendChild(rBadge);
-              }
-              if (bp.verdict) {
-                const vBadge = document.createElement("span");
-                vBadge.className = `verdok-fi-banpt-verdict${bp.tone ? ` is-${bp.tone}` : ""}`;
-                vBadge.setAttribute("data-verdok-fi-applicant-field", "banpt_verdict");
-                vBadge.textContent = bp.verdict;
-                el.appendChild(vBadge);
-              }
-              if (bp.url) {
-                const link = document.createElement("a");
-                link.className = "verdok-fi-banpt-link";
-                link.setAttribute("data-verdok-fi-applicant-field", "banpt_link");
-                link.href = bp.url;
-                link.target = "_blank";
-                link.rel = "noopener noreferrer";
-                link.title = `Buka ${bp.linkLabel || "BAN-PT"}`;
-                link.textContent = "↗";
-                el.appendChild(link);
+                const body = document.createElement("div");
+                body.className = "verdok-fi-banpt-entry-body";
+
+                if (item.name) {
+                  const nameSpan = document.createElement("span");
+                  nameSpan.className = `verdok-fi-banpt-name${item.matched ? "" : " is-muted"}`;
+                  nameSpan.setAttribute(
+                    "data-verdok-fi-applicant-field",
+                    item.scope === "PT" ? "banpt_pt_name" : "banpt_prodi_name"
+                  );
+                  if (item.rawTitle) nameSpan.title = item.rawTitle;
+                  nameSpan.textContent = item.name;
+                  body.appendChild(nameSpan);
+
+                  if (item.code) {
+                    const codeSpan = document.createElement("span");
+                    codeSpan.className = "verdok-fi-banpt-code";
+                    codeSpan.setAttribute(
+                      "data-verdok-fi-applicant-field",
+                      item.scope === "PT" ? "banpt_pt_code" : "banpt_prodi_code"
+                    );
+                    codeSpan.textContent = `(${item.code})`;
+                    body.appendChild(codeSpan);
+                  }
+                }
+
+                if (item.label) {
+                  const rBadge = document.createElement("span");
+                  rBadge.className = `verdok-fi-applicant-range${item.tone ? ` is-${item.tone}` : ""}`;
+                  rBadge.setAttribute("data-verdok-fi-applicant-field", "banpt_range");
+                  rBadge.textContent = item.label;
+                  body.appendChild(rBadge);
+                } else if (item.missingNote) {
+                  const noteSpan = document.createElement("span");
+                  noteSpan.className = "verdok-fi-banpt-note";
+                  noteSpan.textContent = `— ${item.missingNote}`;
+                  body.appendChild(noteSpan);
+                }
+
+                entry.appendChild(body);
+                el.appendChild(entry);
               }
             } else if (floatingInspectorState.akredLookupBusy) {
               const loadingSpan = document.createElement("span");
@@ -7565,6 +7767,14 @@
               loadingSpan.setAttribute("data-verdok-fi-applicant-field", "banpt_status");
               loadingSpan.textContent = "Mengecek BAN-PT…";
               el.appendChild(loadingSpan);
+              const qParts = [applicantInfo.perguruanTinggi, applicantInfo.prodi].filter(Boolean);
+              if (qParts.length > 0) {
+                const qSpan = document.createElement("span");
+                qSpan.className = "verdok-fi-banpt-query";
+                qSpan.setAttribute("data-verdok-fi-applicant-field", "banpt_query");
+                qSpan.textContent = `Dicari: ${qParts.join(" · ")}`;
+                el.appendChild(qSpan);
+              }
             } else if (floatingInspectorState.akredLookupError) {
               const errSpan = document.createElement("span");
               errSpan.className = "verdok-fi-banpt-verdict is-warn";
@@ -8040,6 +8250,9 @@
       floatingInspectorState.akredLookupStatus = "";
       floatingInspectorState.akredLookupMs = false;
       floatingInspectorState.akredLookupSource = "";
+      floatingInspectorState.akredLookupKodePt = "";
+      floatingInspectorState.akredLookupMatchedPt = "";
+      floatingInspectorState.akredLookupMatchedProdi = "";
       floatingInspectorState.akredLookupPtRows = [];
       floatingInspectorState.akredLookupProdiRows = [];
       floatingInspectorState.akredLookupLinks = [];
@@ -8116,6 +8329,15 @@
       if (msg.akredLookupMs === true) floatingInspectorState.akredLookupMs = true;
       if (typeof msg.akredLookupSource === "string") {
         floatingInspectorState.akredLookupSource = msg.akredLookupSource.trim();
+      }
+      if (typeof msg.akredLookupKodePt === "string") {
+        floatingInspectorState.akredLookupKodePt = msg.akredLookupKodePt.trim();
+      }
+      if (typeof msg.akredLookupMatchedPt === "string") {
+        floatingInspectorState.akredLookupMatchedPt = msg.akredLookupMatchedPt.trim();
+      }
+      if (typeof msg.akredLookupMatchedProdi === "string") {
+        floatingInspectorState.akredLookupMatchedProdi = msg.akredLookupMatchedProdi.trim();
       }
       if (Array.isArray(msg.akredLookupPtRows)) {
         floatingInspectorState.akredLookupPtRows = msg.akredLookupPtRows;

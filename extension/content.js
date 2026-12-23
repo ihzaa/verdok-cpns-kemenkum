@@ -11980,6 +11980,7 @@
             source: "verdok-content",
             type: "VERDOK_API_PRELOCK_RUN",
             requestId,
+            progressId: String(msg.progressId || ""),
             filterReq: msg.filterReq || null,
             apiBase: msg.apiBase || "",
             mode: msg.mode || "slta",
@@ -13361,6 +13362,29 @@
         applyHookInFlightState(ev.data);
         return;
       }
+      if (ev.data.type === "VERDOK_API_PRELOCK_PROGRESS") {
+        apiHookPongAt = Date.now();
+        const reqId = String(ev.data.requestId || "");
+        if (!reqId || !pendingPreLockResolvers.has(reqId)) return;
+        try {
+          Promise.resolve(
+            chrome?.runtime?.sendMessage?.({
+              type: "SSCASN_API_PRELOCK_PROGRESS",
+              progressId: String(ev.data.progressId || ""),
+              mode: ev.data.mode === "s1" ? "s1" : "slta",
+              sweep: Number(ev.data.sweep) || 1,
+              maxSweeps: Number(ev.data.maxSweeps) || 25,
+              genderSlice: String(ev.data.genderSlice ?? ""),
+              totalCards: Number(ev.data.totalCards) || 0,
+              eligibleCards: Number(ev.data.eligibleCards) || 0,
+              errorText: String(ev.data.errorText || "").slice(0, 160),
+            })
+          ).catch(() => {});
+        } catch {
+          // ignore messaging errors in isolated harnesses
+        }
+        return;
+      }
       if (ev.data.type === "VERDOK_API_PRELOCK_RESULT") {
         apiHookPongAt = Date.now();
         const reqId = String(ev.data.requestId || "");
@@ -13471,8 +13495,20 @@
           Promise.resolve(
             chrome?.runtime?.sendMessage?.({
               type: "SSCASN_API_BONUS_LOCK_WON",
-              mode: apiDirectConfig.mode === "s1" ? "s1" : "slta",
-              targetJabatan: apiDirectConfig.mode === "s1" ? apiDirectConfig.targetJabatan || "ALL_S1" : "",
+              mode:
+                ev.data.mode === "s1" || ev.data.mode === "slta"
+                  ? ev.data.mode
+                  : apiDirectConfig.mode === "s1"
+                    ? "s1"
+                    : "slta",
+              targetJabatan:
+                ev.data.mode === "s1"
+                  ? ev.data.targetJabatan || apiDirectConfig.targetJabatan || "ALL_S1"
+                  : ev.data.mode === "slta"
+                    ? ""
+                    : apiDirectConfig.mode === "s1"
+                      ? apiDirectConfig.targetJabatan || "ALL_S1"
+                      : "",
               id: ev.data.id || "",
               nik: ev.data.nik || "",
               noRegister: ev.data.noRegister || "",

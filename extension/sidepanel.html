@@ -249,8 +249,8 @@
           <input id="chkAutoApiDirect" type="checkbox" style="width:auto; margin:0;" />
           <span style="margin:0; font-size:11px; color:#0f3d7a;">⚡ <b>Mode API Langsung (0ms)</b> — tembak JSON <code>take-detail</code> sebelum DOM Angular render (uncheck = mode DOM)</span>
         </label>
-        <select id="inAutoGenderFilter" class="slta-multitab-select" title="Filter Jenis Kelamin untuk Mode API Langsung (Auto = rotasi Semua → Laki-laki → Perempuan saat semua kartu terkunci)">
-          <option value="auto" selected>JK: Auto (L↔P)</option>
+        <select id="inAutoGenderFilter" class="slta-multitab-select" title="Filter Jenis Kelamin untuk Mode API Langsung (Auto = jika stok <9 kartu otomatis fokus Semua; jika ≥9 kartu otomatis rotasi Semua → Laki-laki → Perempuan)">
+          <option value="auto" selected>JK: Auto (Dinamis)</option>
           <option value="all">JK: Semua</option>
           <option value="1">JK: Laki-laki</option>
           <option value="2">JK: Perempuan</option>

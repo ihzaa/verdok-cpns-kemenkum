@@ -5014,7 +5014,29 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let preLockCooldownUntil = 0;
   let preLockStatusText = "";
   let preLockHandoffSeq = 0;
+  let activePreLockProgressId = "";
+  let preLockLastFailureReason = "";
   const reconcilingPreLockTabIds = new Set();
+
+  function formatPreLockGenderTag(genderSlice) {
+    const g = String(genderSlice ?? "").trim();
+    if (g === "1") return " [L]";
+    if (g === "2") return " [P]";
+    return " [All]";
+  }
+
+  function formatPreLockReasonShort(errText) {
+    const raw = String(errText || "").replace(/\s+/g, " ").trim();
+    if (!raw) return "";
+    const m =
+      raw.match(/sedang\s+diverifikasi\s+oleh\s+verifikator\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
+      raw.match(/verifikator\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
+      raw.match(/dikunci\s+oleh\s*[:\-]?\s*([^\n\r.;]+)/i);
+    if (m && m[1]) {
+      return `dikunci ${String(m[1]).trim().slice(0, 48)}`;
+    }
+    return raw.length > 72 ? `${raw.slice(0, 69)}...` : raw;
+  }
 
   function normalizeStandbyListUrl(url) {
     return String(url || "").trim().split(/[?#]/)[0].replace(/\/+$/, "");
@@ -7690,13 +7712,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         const slotsNeeded = Math.max(1, lockTarget - totalLocked);
         const batchMaxWins = Math.min(slotsNeeded, PRELOCK_BATCH_MAX_WINS);
         const slotNum = totalLocked + 1;
+        const progressId = `plp_${Date.now()}_${++preLockHandoffSeq}`;
+        activePreLockProgressId = progressId;
+        const prevReasonSuffix = preLockLastFailureReason ? ` (sebelumnya: ${preLockLastFailureReason})` : "";
         if (tabPool.size >= autoSltaStandbyTarget && isPreBookSltaActive()) {
-          preLockStatusText = `🎯 [Booking API] Mem-booking ${slotsNeeded} cadangan pelamar (${totalLocked}/${lockTarget} terkunci) agar siap ganti tab...`;
+          preLockStatusText = `🎯 [Booking API] Mem-booking ${slotsNeeded} cadangan pelamar (${totalLocked}/${lockTarget} terkunci) agar siap ganti tab...${prevReasonSuffix}`;
         } else {
           preLockStatusText =
             slotsNeeded > 1
-              ? `⚡ [Pre-Lock API] Memburu ${batchMaxWins} slot paralel (${slotNum}–${Math.min(lockTarget, totalLocked + batchMaxWins)}/${lockTarget}) langsung via API...`
-              : `⚡ [Pre-Lock API] Mengunci slot ${slotNum}/${lockTarget} langsung via API (tanpa tunggu halaman)...`;
+              ? `⚡ [Pre-Lock API] Memburu ${batchMaxWins} slot paralel (${slotNum}–${Math.min(lockTarget, totalLocked + batchMaxWins)}/${lockTarget}) langsung via API...${prevReasonSuffix}`
+              : `⚡ [Pre-Lock API] Mengunci slot ${slotNum}/${lockTarget} langsung via API (tanpa tunggu halaman)...${prevReasonSuffix}`;
         }
         setAutoSltaStatus(preLockStatusText);
 
@@ -7704,6 +7729,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         try {
           res = await sendTabMessageSafe(relayTabId, {
             type: "PRELOCK_ONE_SLTA_APPLICANT",
+            progressId,
             filterReq: cap.filterReq,
             apiBase: cap.apiBase,
             mode: runMode,
@@ -7718,6 +7744,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           });
         } catch (err) {
           res = { ok: false, error: String(err?.message || err || "Gagal menghubungi tab relay") };
+        } finally {
+          if (activePreLockProgressId === progressId) {
+            activePreLockProgressId = "";
+          }
         }
 
         if (
@@ -7754,8 +7784,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             break;
           }
           consecutiveTransientRetries += 1;
+          preLockLastFailureReason = formatPreLockReasonShort(res?.error || "Mencari pelamar bebas");
           preLockCooldownUntil = Date.now() + 100;
-          preLockStatusText = `⚡ [Pre-Lock API] ${res?.error || "Mencari pelamar bebas"} — mencoba ulang...`;
+          preLockStatusText = `⚡ [Pre-Lock API] ${preLockLastFailureReason || "Mencari pelamar bebas"} — mencoba ulang...`;
           setAutoSltaStatus(preLockStatusText);
           if (consecutiveTransientRetries <= 5 && res?.code !== "empty") {
             await new Promise((r) => setTimeout(r, 100));
@@ -7764,6 +7795,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           break;
         }
         consecutiveTransientRetries = 0;
+        preLockLastFailureReason = "";
 
         const currentLockTarget = getEffectiveSltaLockTarget();
         if (tabPool.size >= autoSltaStandbyTarget && tabPool.size + preBookQueue.length >= currentLockTarget) {
@@ -7816,7 +7848,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       preLockPumpRunning = false;
       if (tabPool.size >= autoSltaStandbyTarget && tabPool.size + preBookQueue.length >= getEffectiveSltaLockTarget()) {
         preLockStatusText = "";
+        preLockLastFailureReason = "";
       }
+      activePreLockProgressId = "";
     }
   }
 
@@ -9828,6 +9862,22 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       ) {
         void triggerStandbySlotFill();
       }
+    } else if (msg?.type === "SSCASN_API_PRELOCK_PROGRESS" && autoSltaEnabled && preLockPumpRunning) {
+      if (msg.mode && msg.mode !== autoMode) return;
+      if (!activePreLockProgressId || String(msg.progressId || "") !== activePreLockProgressId) return;
+      const prefix =
+        tabPool.size >= autoSltaStandbyTarget && isPreBookSltaActive()
+          ? "🎯 [Booking API]"
+          : "⚡ [Pre-Lock API]";
+      const genderTag = formatPreLockGenderTag(msg.genderSlice);
+      const cardsLabel =
+        msg.eligibleCards === msg.totalCards
+          ? `${msg.totalCards} kartu`
+          : `${msg.eligibleCards}/${msg.totalCards} cocok`;
+      const reasonShort = formatPreLockReasonShort(msg.errorText);
+      if (reasonShort) preLockLastFailureReason = reasonShort;
+      preLockStatusText = `${prefix} Sweep #${msg.sweep || 1}/${msg.maxSweeps || 25}${genderTag} · ${cardsLabel}${reasonShort ? ` — ${reasonShort}` : ""}...`;
+      setAutoSltaStatus(preLockStatusText);
     } else if (msg?.type === "SSCASN_API_BONUS_LOCK_WON" && autoSltaEnabled) {
       if (msg.mode && msg.mode !== autoMode) return;
       if (

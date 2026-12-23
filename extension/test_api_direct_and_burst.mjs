@@ -1669,3 +1669,185 @@ test("api_hook.js keeps rolling reprobe pool across gender slices and cools thin
   assert.ok(reprobedIdsDuringSlowSlice.includes("male-only-1"), "Rolling reprobe pool must include male-only-1 too");
   assert.equal(filterGenders.filter((g) => g === "1").length, 1, "Thin '1' gender slice must be cooled down instead of re-fetched across 5 sweeps");
 });
+
+test("api_hook.js sets FILTER_LOOP_TIMEOUT_MS=5000, unblocks /filter immediately when reprobe hangs, forwards late reprobe win as bonus lock, and emits PRELOCK_PROGRESS", async () => {
+  assert.match(apiHookCode, /const\s+FILTER_LOOP_TIMEOUT_MS\s*=\s*5000\s*;/);
+
+  // 1) Non-blocking waitForFilterWithReprobe + late reprobe win forwarded as VERDOK_API_BONUS_LOCK_WON
+  let filterCall = 0;
+  let resolveSlowReprobe = null;
+  const freshWonAt = { ts: 0 };
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        filterCall += 1;
+        if (filterCall === 1) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                { id: "old-hang", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "7001", pendaftarId: { nik: "3171010101000011", nama: "OLD" } },
+              ]),
+          };
+        }
+        // Second /filter resolves in 180ms (long enough for 100ms reprobe to start, way faster than slow reprobe!)
+        await new Promise((r) => setTimeout(r, 180));
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "new-fast", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "7002", pendaftarId: { nik: "3171010101000012", nama: "NEW" } },
+            ]),
+        };
+      }
+      if (url.endsWith("/old-hang")) {
+        // First sweep fails locked immediately; second sweep (reprobe) hangs until manually released AFTER /filter resolves
+        if (filterCall === 1) {
+          return {
+            ok: false,
+            status: 500,
+            text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, FRANSISKUS" }),
+          };
+        }
+        return await new Promise((resolve) => {
+          resolveSlowReprobe = () =>
+            resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, id: "old-hang" }) });
+        });
+      }
+      if (url.endsWith("/new-fast")) {
+        freshWonAt.ts = Date.now();
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, id: "new-fast" }) };
+      }
+      return { ok: false, status: 500, text: async () => JSON.stringify({ message: "locked" }) };
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  const startTs = Date.now();
+  h.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-nonblock-1",
+    progressId: "plp-test-1",
+    filterReq: {
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter",
+      bodyText: JSON.stringify({ byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
+      contentType: "application/json",
+    },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    genderFilter: "all",
+    maxSweeps: 3,
+    maxWins: 5,
+    pollDelayMs: 10,
+  });
+
+  await new Promise((r) => setTimeout(r, 320));
+  assert.ok(typeof resolveSlowReprobe === "function", "Slow reprobe on old-hang must still be in flight");
+  const prelockRes = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-nonblock-1");
+  assert.equal(prelockRes?.ok, true, "Must win new-fast WITHOUT waiting for hung old-hang reprobe");
+  assert.equal(prelockRes?.id, "new-fast");
+  assert.ok(freshWonAt.ts - startTs < 450, `Expected fast win (<450ms), got ${freshWonAt.ts - startTs}ms`);
+
+  const progressMsgs = h.postedMessages.filter((m) => m.type === "VERDOK_API_PRELOCK_PROGRESS" && m.requestId === "req-nonblock-1");
+  assert.ok(progressMsgs.length >= 2, "Must emit VERDOK_API_PRELOCK_PROGRESS per sweep");
+  assert.equal(progressMsgs[0].progressId, "plp-test-1");
+  assert.equal(progressMsgs[0].sweep, 1);
+  assert.equal(progressMsgs[0].maxSweeps, 3);
+  assert.equal(progressMsgs[0].totalCards, 1);
+  assert.equal(progressMsgs[0].eligibleCards, 1);
+
+  // Release the hung reprobe late -> MUST forward as VERDOK_API_BONUS_LOCK_WON (zero orphan lock!)
+  resolveSlowReprobe();
+  await new Promise((r) => setTimeout(r, 40));
+  const bonus = h.postedMessages.find((m) => m.type === "VERDOK_API_BONUS_LOCK_WON" && m.id === "old-hang");
+  assert.ok(bonus, "Late 200 OK from non-blocking reprobe must be emitted as VERDOK_API_BONUS_LOCK_WON");
+});
+
+test("content.js forwards VERDOK_API_PRELOCK_PROGRESS only for active pendingPreLockResolvers and sidepanel.js handles SSCASN_API_PRELOCK_PROGRESS", () => {
+  const contentSrc = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+  const sidepanelSrc = fs.readFileSync(path.join(__dirname, "sidepanel.js"), "utf8");
+  assert.match(contentSrc, /VERDOK_API_PRELOCK_PROGRESS/);
+  assert.match(contentSrc, /if\s*\(!reqId\s*\|\|\s*!pendingPreLockResolvers\.has\(reqId\)\)\s*return;/);
+  assert.match(contentSrc, /type:\s*"SSCASN_API_PRELOCK_PROGRESS"/);
+  assert.match(sidepanelSrc, /msg\?\.type === "SSCASN_API_PRELOCK_PROGRESS" && autoSltaEnabled && preLockPumpRunning/);
+  assert.match(sidepanelSrc, /String\(msg\.progressId \|\| ""\) !== activePreLockProgressId/);
+  assert.match(sidepanelSrc, /preLockLastFailureReason/);
+});
+
+test("api_hook.js dynamic Auto JK stays on ALL when paginatedRequest.size=10 returns <9 cards, and auto-rotates to L/P once >=9 cards return", async () => {
+  assert.match(apiHookCode, /const\s+DYNAMIC_GENDER_SPLIT_THRESHOLD\s*=\s*9\s*;/);
+  const seenGenders = [];
+  let phase = "small";
+
+  const makeItems = (n, prefix) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `${prefix}-${i + 1}`,
+      formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil",
+      noRegister: `8${i + 1}`,
+      pendaftarId: { nik: `31710101010000${String(i + 1).padStart(2, "0")}`, nama: `${prefix}${i + 1}` },
+    }));
+
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url, init) => {
+      if (url.includes("/verifikator/filter")) {
+        const parsed = JSON.parse(init.body);
+        const g = parsed.byJenisKelamin || "";
+        seenGenders.push(g);
+        if (phase === "small") {
+          // Only 6 cards (< 9) -> must keep polling "" (ALL), never split into "1" or "2"
+          if (seenGenders.length === 3) phase = "full";
+          return { ok: true, status: 200, text: async () => JSON.stringify(makeItems(6, "small")) };
+        }
+        // Now 9 cards (>= 9) -> must immediately rotate to "1" and "2"!
+        if (g === "2") {
+          return { ok: true, status: 200, text: async () => JSON.stringify(makeItems(1, "win-f")) };
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify(makeItems(9, "full")) };
+      }
+      if (url.includes("/win-f-1")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, id: "win-f-1" }) };
+      }
+      return {
+        ok: false,
+        status: 500,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, FRANSISKUS" }),
+      };
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-dyn-jk",
+    filterReq: {
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter-v2",
+      bodyText: JSON.stringify({
+        byJabatanId: "slta-uuid",
+        byJenisFormasiId: "1",
+        paginatedRequest: { tipeResult: "SHUFFLE", size: 10, page: 1 },
+      }),
+      contentType: "application/json",
+    },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    genderFilter: "auto",
+    maxSweeps: 8,
+    maxWins: 5,
+    pollDelayMs: 5,
+  });
+
+  await new Promise((r) => setTimeout(r, 350));
+  assert.deepEqual(seenGenders.slice(0, 4), ["", "", "", ""], "While ALL returns 6 (<9), sweeps must stay on ALL without splitting");
+  assert.ok(seenGenders.includes("1") && seenGenders.includes("2"), `Once ALL returns 9 (>=9), must resume rotating L/P (got: ${seenGenders.join(",")})`);
+  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-dyn-jk");
+  assert.equal(res?.ok, true);
+  assert.equal(res?.id, "win-f-1");
+});

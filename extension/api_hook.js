@@ -76,6 +76,8 @@
   let recentLockedIds = Object.create(null); // id -> { at, until }
   let inFlightFilterFetches = new Map(); // `${url}\n${bodyText}` -> Promise<listRes>
   let emptyGenderUntil = Object.create(null); // "" | "1" | "2" -> until
+  let lastAllFilterCount = -1;
+  let lastAllFilterCountAt = 0;
   let preLockGenderCursor = 0;
   let activeBatchId = 0;
   let batchRunning = false;
@@ -89,6 +91,7 @@
   const WON_LOCK_TTL_MS = 20000;
   const PRELOCK_WON_TTL_MS = 90000;
   const API_FETCH_TIMEOUT_MS = 15000;
+  const FILTER_LOOP_TIMEOUT_MS = 5000;
   const TAKE_DETAIL_RACE_TIMEOUT_MS = 6000;
   const FILTER_BG_REPROBE_START_MS = 100;
   const FILTER_BG_REPROBE_INTERVAL_MS = 85;
@@ -114,6 +117,8 @@
   const NO_ELIGIBLE_GENDER_COOLDOWN_MS = 1500;
   const THIN_GENDER_THRESHOLD = 2;
   const THIN_GENDER_COOLDOWN_MS = 6000;
+  const DYNAMIC_GENDER_SPLIT_THRESHOLD = 9;
+  const ALL_FILTER_COUNT_TTL_MS = 15000;
   const REPROBE_POOL_TTL_MS = 30000;
   const MAX_REPROBE_POOL_SIZE = 24;
   const SEEN_APPLICANT_TTL_MS = 5 * 60 * 1000;
@@ -310,10 +315,35 @@
     return GENDER_ROTATION_ORDER;
   }
 
-  function pickSweepGender(genderFilter, stepIndex, baseGender) {
+  function recordAllFilterCount(count) {
+    const n = Number(count);
+    if (!Number.isFinite(n) || n < 0) return;
+    lastAllFilterCount = Math.floor(n);
+    lastAllFilterCountAt = Date.now();
+  }
+
+  function getDynamicGenderSplitThreshold(baseReq) {
+    const parsed = baseReq && typeof baseReq.bodyText === "string" ? parseJsonSafe(baseReq.bodyText) : null;
+    const pageSize = Number(parsed?.paginatedRequest?.size);
+    if (Number.isFinite(pageSize) && pageSize >= 2) {
+      return Math.min(DYNAMIC_GENDER_SPLIT_THRESHOLD, pageSize - 1);
+    }
+    return 0;
+  }
+
+  function shouldStayOnAllGender(baseReq) {
+    const threshold = getDynamicGenderSplitThreshold(baseReq);
+    if (threshold <= 0) return false;
+    if (lastAllFilterCount < 0) return false;
+    if (Date.now() - lastAllFilterCountAt >= ALL_FILTER_COUNT_TTL_MS) return false;
+    return lastAllFilterCount < threshold;
+  }
+
+  function pickSweepGender(genderFilter, stepIndex, baseGender, baseReq = null) {
     if (genderFilter === "1") return { gender: "1", advance: 1 };
     if (genderFilter === "2") return { gender: "2", advance: 1 };
     if (genderFilter === "all") return { gender: undefined, advance: 1 };
+    if (shouldStayOnAllGender(baseReq)) return { gender: "", advance: 1 };
     const cycle = buildAutoGenderCycle(baseGender);
     const now = Date.now();
     const len = cycle.length;
@@ -864,7 +894,13 @@
     return { ok: false, status: resp.status, message: msg || `HTTP ${resp.status}`, item };
   }
 
-  async function fetchNextFilterList(authHeader, filterReqOverride = null, genderOverride = undefined, signal = undefined) {
+  async function fetchNextFilterList(
+    authHeader,
+    filterReqOverride = null,
+    genderOverride = undefined,
+    signal = undefined,
+    timeoutMs = API_FETCH_TIMEOUT_MS
+  ) {
     if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia" };
     const baseReq = filterReqOverride || lastFilterReq;
     if (!baseReq || !baseReq.url || !baseReq.bodyText) {
@@ -890,7 +926,8 @@
             body: req.bodyText,
             credentials: "omit",
           },
-          sharedCtrl?.signal
+          sharedCtrl?.signal,
+          timeoutMs
         );
         const text = await resp.text();
         if (!resp.ok) {
@@ -1054,15 +1091,17 @@
         batch.push(reprobeItems[cursor % reprobeItems.length]);
         cursor += 1;
       }
-      await Promise.all(
-        batch.map(async (item) => {
-          if (stopped || !isActive()) return;
-          const id = getItemId(item);
+      const batchPromises = batch.map((item) => {
+        if (stopped || !isActive()) return Promise.resolve();
+        const id = getItemId(item);
+        return (async () => {
           try {
             const res = await tryLockOne(item, authHeader, signal, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS);
             if (res.ok) {
-              won = true;
-              stopped = true;
+              if (!won) {
+                won = true;
+                stopped = true;
+              }
               onWin?.(res, item);
               return;
             }
@@ -1079,8 +1118,11 @@
           } catch {
             // ignore transient timeout/abort during opportunistic re-probe
           }
-        })
-      );
+        })();
+      });
+      // Do NOT let a slow/hung reprobe block a newly resolved POST /filter response;
+      // any late in-flight win still invokes onWin so it is never orphaned.
+      await Promise.race([Promise.all(batchPromises), trackedFilter]);
       if (won || fatal || filterDone || stopped || !isActive()) break;
       await waitMsOrFilter(FILTER_BG_REPROBE_INTERVAL_MS);
     }
@@ -1176,6 +1218,7 @@
 
   async function runBackgroundPreLock(req = {}) {
     const requestId = String(req.requestId || "");
+    const progressId = String(req.progressId || "");
     cancelActivePreLock();
     const runId = activePreLockRunId;
     activePreLockRequestId = requestId;
@@ -1184,6 +1227,13 @@
 
     const reply = (payload) => {
       emitToContent("VERDOK_API_PRELOCK_RESULT", { requestId, ...payload });
+    };
+    const emitProgress = (payload) => {
+      emitToContent("VERDOK_API_PRELOCK_PROGRESS", {
+        requestId,
+        progressId,
+        ...payload,
+      });
     };
 
     try {
@@ -1253,7 +1303,7 @@
           return;
         }
 
-        const picked = pickSweepGender(genderFilter, preLockStep, baseGender);
+        const picked = pickSweepGender(genderFilter, preLockStep, baseGender, filterReq);
         preLockStep += picked.advance;
         const targetGender = picked.gender;
         const activeGender = targetGender !== undefined ? targetGender : baseGender;
@@ -1261,8 +1311,15 @@
         let listRes;
         const reprobeWins = [];
         let reprobeFatal = null;
+        let reprobeWaitExited = false;
         try {
-          const filterPromise = fetchNextFilterList(authHeader, filterReq, targetGender, runAbort?.signal);
+          const filterPromise = fetchNextFilterList(
+            authHeader,
+            filterReq,
+            targetGender,
+            runAbort?.signal,
+            FILTER_LOOP_TIMEOUT_MS
+          );
           const waited = await waitForFilterWithReprobe({
             filterPromise,
             reprobeItems: lastEligibleForReprobe,
@@ -1274,7 +1331,7 @@
             onWin: (res, item) => {
               const wonId = getItemId(item);
               removeReprobeItem(wonId);
-              reprobeWins.push({
+              const winPayload = {
                 id: wonId,
                 nik: getItemNik(item),
                 noRegister: getItemNoRegister(item),
@@ -1286,7 +1343,16 @@
                 apiBase,
                 sweep,
                 genderSlice: activeGender,
-              });
+                mode,
+                targetJabatan: mode === "s1" ? targetJabatan : "",
+              };
+              // If waitForFilterWithReprobe already returned on filterDone (non-blocking),
+              // forward any late reprobe 200 OK as a bonus lock so it is never orphaned.
+              if (reprobeWaitExited || runId !== activePreLockRunId) {
+                emitToContent("VERDOK_API_BONUS_LOCK_WON", winPayload);
+                return;
+              }
+              reprobeWins.push(winPayload);
             },
             onFatal: (res) => {
               reprobeFatal = {
@@ -1300,6 +1366,7 @@
               lastError = res.message || lastError;
             },
           });
+          reprobeWaitExited = true;
           if (runId !== activePreLockRunId) {
             reply({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
             return;
@@ -1314,8 +1381,24 @@
           }
           listRes = waited.filterResult;
         } catch (err) {
+          reprobeWaitExited = true;
           if (runId !== activePreLockRunId) return;
-          reply({ ok: false, error: String(err?.message || err || "Gagal mengambil daftar filter SSCASN") });
+          const errMsg = String(err?.message || err || "Gagal mengambil daftar filter SSCASN");
+          if (/timeout\s+api\s+sscasn/i.test(errMsg) && sweep < maxSweeps) {
+            lastError = errMsg;
+            emitProgress({
+              sweep,
+              maxSweeps,
+              genderSlice: activeGender,
+              totalCards: 0,
+              eligibleCards: 0,
+              errorText: lastError,
+              mode,
+            });
+            if (pollDelayMs > 0) await sleepMs(pollDelayMs);
+            continue;
+          }
+          reply({ ok: false, error: errMsg });
           return;
         }
         if (runId !== activePreLockRunId) {
@@ -1340,6 +1423,9 @@
         const seenBeforeSweep = snapshotSeenIds();
         markSeenIds(listRes.data);
         const eligible = listRes.data.filter((item) => isEligibleItem(item, cfgSnapshot));
+        if (genderFilter === "auto" && activeGender === "") {
+          recordAllFilterCount(listRes.data.length);
+        }
         if (genderFilter === "auto" && (targetGender === "1" || targetGender === "2")) {
           if (listRes.data.length === 0) markGenderEmpty(targetGender, EMPTY_GENDER_COOLDOWN_MS);
           else if (eligible.length === 0) markGenderEmpty(targetGender, NO_ELIGIBLE_GENDER_COOLDOWN_MS);
@@ -1351,6 +1437,20 @@
         recordReprobeItems(ordered, mode);
         lastEligibleForReprobe = getReprobeItemsSnapshot(cfgSnapshot);
         lastFilterTemplateSnap = listRes.template || lastFilterResponseTemplate || "[]";
+        emitProgress({
+          sweep,
+          maxSweeps,
+          genderSlice: activeGender,
+          totalCards: listRes.data.length,
+          eligibleCards: ordered.length,
+          errorText:
+            ordered.length === 0
+              ? listRes.data.length === 0
+                ? "Daftar pelamar kosong"
+                : "0 pelamar cocok"
+              : lastError,
+          mode,
+        });
         let triedAnyCandidate = false;
 
         if (ordered.length === 0) {
@@ -1499,7 +1599,7 @@
           }
         }
 
-        const nextGenderPreview = pickSweepGender(genderFilter, preLockStep, baseGender).gender;
+        const nextGenderPreview = pickSweepGender(genderFilter, preLockStep, baseGender, filterReq).gender;
         const fastRotate = !triedAnyCandidate && nextGenderPreview !== undefined && nextGenderPreview !== activeGender;
         if (sweep < maxSweeps && pollDelayMs > 0 && !fastRotate) {
           await sleepMs(pollDelayMs);
@@ -1598,7 +1698,7 @@
 
         let usedInitialListOnThisSweep = false;
         if (!currentList) {
-          const picked = pickSweepGender(cfgSnapshot.genderFilter, nextGenderStep, baseGender);
+          const picked = pickSweepGender(cfgSnapshot.genderFilter, nextGenderStep, baseGender, lastFilterReq);
           nextGenderStep += picked.advance;
           const targetGender = picked.gender;
           activeGender = targetGender !== undefined ? targetGender : baseGender;
@@ -1613,7 +1713,14 @@
             let reprobePrimaryWon = false;
             let reprobeBonusCount = 0;
             let reprobeFatal = false;
-            const filterPromise = fetchNextFilterList(authHeader, null, targetGender, batchAbort?.signal);
+            let reprobeWaitExited = false;
+            const filterPromise = fetchNextFilterList(
+              authHeader,
+              null,
+              targetGender,
+              batchAbort?.signal,
+              FILTER_LOOP_TIMEOUT_MS
+            );
             const waited = await waitForFilterWithReprobe({
               filterPromise,
               reprobeItems: lastEligibleForReprobe,
@@ -1627,7 +1734,13 @@
                 const winNik = getItemNik(item);
                 const winReg = getItemNoRegister(item);
                 const winNama = getItemNama(item);
-                if (!reprobePrimaryWon && batchId === activeBatchId && config.enabled && isListUrl()) {
+                if (
+                  !reprobeWaitExited &&
+                  !reprobePrimaryWon &&
+                  batchId === activeBatchId &&
+                  config.enabled &&
+                  isListUrl()
+                ) {
                   reprobePrimaryWon = true;
                   batchRunning = false;
                   batchLastActivityAt = Date.now();
@@ -1657,7 +1770,43 @@
                   });
                   return;
                 }
-                if (reprobePrimaryWon && reprobeBonusCount < maxExtraWinsLive) {
+                if (
+                  reprobeWaitExited &&
+                  !reprobePrimaryWon &&
+                  !hasActiveWonLock() &&
+                  batchId === activeBatchId &&
+                  config.enabled &&
+                  isListUrl()
+                ) {
+                  reprobePrimaryWon = true;
+                  cancelActiveBatch();
+                  wonLockCache = {
+                    id: winId,
+                    nik: winNik,
+                    noRegister: winReg,
+                    nama: winNama,
+                    responseText: res.text,
+                    winningItem: item,
+                    filterResponseSample: lastFilterTemplateForReprobe,
+                    allowCarrierReplay: true,
+                    preLocked: false,
+                    ttlMs: WON_LOCK_TTL_MS,
+                    wonAt: Date.now(),
+                  };
+                  emitToContent("VERDOK_API_LOCK_WON", {
+                    id: winId,
+                    nik: winNik,
+                    noRegister: winReg,
+                    nama: winNama,
+                    attemptedCount: attemptedNiks.length + 1,
+                    total: lastEligibleForReprobe.length,
+                    sweep,
+                    viaDirectLoop: true,
+                    genderSlice: genderSnap,
+                  });
+                  return;
+                }
+                if ((reprobeWaitExited || reprobePrimaryWon) && reprobeBonusCount < maxExtraWinsLive) {
                   reprobeBonusCount += 1;
                   emitToContent("VERDOK_API_BONUS_LOCK_WON", {
                     id: winId,
@@ -1671,6 +1820,8 @@
                     apiBase: apiBaseSnap,
                     sweep,
                     genderSlice: genderSnap,
+                    mode: cfgSnapshot.mode,
+                    targetJabatan: cfgSnapshot.mode === "s1" ? cfgSnapshot.targetJabatan : "",
                   });
                 }
               },
@@ -1695,6 +1846,7 @@
                 }
               },
             });
+            reprobeWaitExited = true;
             if (reprobePrimaryWon) {
               return;
             }
@@ -1716,8 +1868,36 @@
             currentList = nextRes.data;
             isDirectLoopSweep = true;
           } catch (err) {
+            reprobeWaitExited = true;
             if (batchId !== activeBatchId) return;
-            lastErrorText = String(err?.message || err || "Gagal mengambil daftar filter SSCASN");
+            const errMsg = String(err?.message || err || "Gagal mengambil daftar filter SSCASN");
+            lastErrorText = errMsg;
+            if (
+              /timeout\s+api\s+sscasn/i.test(errMsg) &&
+              !abortAutoRefresh &&
+              cfgSnapshot.allowAutoRefresh &&
+              lastFilterReq &&
+              sweep < cfgSnapshot.maxSweeps
+            ) {
+              batchLastActivityAt = Date.now();
+              const nextPreviewGender = pickSweepGender(cfgSnapshot.genderFilter, nextGenderStep, baseGender, lastFilterReq).gender;
+              emitToContent("VERDOK_API_SWEEP_RETRY", {
+                sweep: sweep + 1,
+                maxSweeps: cfgSnapshot.maxSweeps,
+                errorText: lastErrorText,
+                failedNik: lastFailedNik,
+                total: lastOrderedCount,
+                genderSlice: nextPreviewGender !== undefined ? nextPreviewGender : baseGender,
+              });
+              if (cfgSnapshot.pollDelayMs > 0) {
+                await sleepMs(cfgSnapshot.pollDelayMs);
+                if (batchId !== activeBatchId || !config.enabled || !isListUrl()) {
+                  return;
+                }
+              }
+              currentList = null;
+              continue;
+            }
             break;
           }
         } else {
@@ -1738,6 +1918,9 @@
         cfgSnapshot.excludeRegSet = new Set((config.excludeRegs || []).map((x) => String(x || "").trim()).filter(Boolean));
         lastAllNiks = currentList.map(getItemNik).filter(Boolean);
         const eligible = currentList.filter((item) => isEligibleItem(item, cfgSnapshot));
+        if (cfgSnapshot.genderFilter === "auto" && activeGender === "") {
+          recordAllFilterCount(currentList.length);
+        }
         if (
           !usedInitialListOnThisSweep &&
           cfgSnapshot.genderFilter === "auto" &&
@@ -1969,7 +2152,7 @@
           break;
         }
 
-        const nextPreviewGender = pickSweepGender(cfgSnapshot.genderFilter, nextGenderStep, baseGender).gender;
+        const nextPreviewGender = pickSweepGender(cfgSnapshot.genderFilter, nextGenderStep, baseGender, lastFilterReq).gender;
         emitToContent("VERDOK_API_SWEEP_RETRY", {
           sweep: sweep + 1,
           maxSweeps: cfgSnapshot.maxSweeps,
@@ -2418,6 +2601,8 @@
       hasSyncedConfig = true;
       if (modeChanged || s1TargetChanged) {
         cancelActiveBatch();
+        lastAllFilterCount = -1;
+        lastAllFilterCountAt = 0;
         if (wonLockCache && !wonLockCache.preLocked) {
           wonLockCache = null;
         }

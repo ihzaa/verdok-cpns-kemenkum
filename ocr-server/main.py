@@ -67,9 +67,24 @@ app.add_middleware(
 )
 
 
+_VERSION_INFO_CACHE: dict[str, Any] = {"value": None, "fetched_at": 0.0}
+_VERSION_INFO_TTL_SECONDS = 60.0
+
+
+async def _get_cached_version_info() -> dict[str, str]:
+    now = time.monotonic()
+    cached = _VERSION_INFO_CACHE["value"]
+    if cached is not None and (now - _VERSION_INFO_CACHE["fetched_at"]) < _VERSION_INFO_TTL_SECONDS:
+        return cached
+    ver = await asyncio.to_thread(updater.get_version_info)
+    _VERSION_INFO_CACHE["value"] = ver
+    _VERSION_INFO_CACHE["fetched_at"] = now
+    return ver
+
+
 @app.get("/health")
-def health():
-    ver = updater.get_version_info()
+async def health():
+    ver = await _get_cached_version_info()
     return {
         "status": "ok",
         "service": "verdok-ocr-server",

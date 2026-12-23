@@ -2100,3 +2100,53 @@ test("Changing inAutoSltaStandbyCount live while running spawns extra tab when r
   h.getEl("btnToggleAutoSlta").trigger("click");
   await h.flush();
 });
+
+test("checkOcrHealth retries transient TimeoutError before failing and distinguishes timeout from offline", async () => {
+  let healthMode = "ok";
+  let healthCalls = 0;
+  const h = buildSidepanelMultiTabHarness();
+  await h.flush();
+
+  const origFetch = h.evalInCtx("fetch");
+  h.ctx.fetch = async (url, init) => {
+    if (String(url).endsWith("/health")) {
+      healthCalls += 1;
+      if (healthMode === "ok") {
+        return { ok: true, status: 200, json: async () => ({ status: "ok", warmed: true }) };
+      }
+      if (healthMode === "flaky_timeout") {
+        if (healthCalls === 1) {
+          const err = new Error("timed out");
+          err.name = "TimeoutError";
+          throw err;
+        }
+        return { ok: true, status: 200, json: async () => ({ status: "ok", warmed: true }) };
+      }
+      const err = new Error("timed out");
+      err.name = "TimeoutError";
+      throw err;
+    }
+    return origFetch(url, init);
+  };
+
+  assert.equal(await h.evalInCtx("checkOcrHealth(true)"), true);
+  assert.equal(h.evalInCtx("lastOcrOnline"), true);
+
+  // Single transient timeout should succeed on retry without going offline
+  healthMode = "flaky_timeout";
+  healthCalls = 0;
+  assert.equal(await h.evalInCtx("checkOcrHealth(true)"), true);
+  assert.equal(healthCalls, 2, "checkOcrHealth should retry once after TimeoutError");
+  assert.equal(h.evalInCtx("lastOcrOnline"), true);
+  assert.equal(h.evalInCtx("lastOcrErrorKind"), "");
+
+  // Persistent timeout should report 'timeout' / 'sibuk/timeout', not 'offline (jalankan ./start.sh)'
+  healthMode = "always_timeout";
+  healthCalls = 0;
+  assert.equal(await h.evalInCtx("checkOcrHealth(true)"), false);
+  assert.equal(healthCalls, 2);
+  assert.equal(h.evalInCtx("lastOcrErrorKind"), "timeout");
+  assert.match(h.evalInCtx("formatOcrUnavailableMessage()"), /sibuk\/timeout/i);
+  assert.doesNotMatch(h.evalInCtx("formatOcrUnavailableMessage()"), /jalankan \.\/start\.sh/i);
+  assert.match(h.getEl("ocrBadge").textContent, /Sibuk\/Timeout/i);
+});

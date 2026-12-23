@@ -85,6 +85,8 @@
   const ACTION_SHORTCUT_DEFAULTS = {
     toggleTranskrip: "1",
     toggleLamaran: "2",
+    inspectTranskrip: "z",
+    inspectLamaran: "x",
     submitVerifikasi: "s",
     confirmSetuju: "f",
     recheck: " ",
@@ -132,14 +134,34 @@
   }
 
   function syncActionShortcutLabels() {
-    const recheckBtn = document
-      .getElementById?.(FLOATING_INSPECTOR_ID)
-      ?.querySelector?.('[data-verdok-fi-action="recheck"]');
+    const fiCard = document.getElementById?.(FLOATING_INSPECTOR_ID);
+    const recheckBtn = fiCard?.querySelector?.('[data-verdok-fi-action="recheck"]');
     if (recheckBtn) {
       const lbl = formatShortcutKeyLabel(actionShortcuts.recheck);
       recheckBtn.title = lbl
         ? `Cek ulang & arsir ulang dokumen peserta ini (Mode Cepat • Shortcut: ${lbl})`
         : "Cek ulang & arsir ulang dokumen peserta ini (Mode Cepat)";
+    }
+    if (fiCard) {
+      for (const [kind, field] of [
+        ["transkrip", "inspectTranskrip"],
+        ["surat_lamaran", "inspectLamaran"],
+      ]) {
+        const lbl = formatShortcutKeyLabel(actionShortcuts[field]);
+        const pill = fiCard.querySelector?.(`[data-verdok-fi-doc="${kind}"]`);
+        if (pill) {
+          const docLabel = getInspectorDocLabel(kind, floatingInspectorState.jenjang);
+          pill.title = lbl
+            ? `Lihat rincian ${docLabel} (Shortcut: ${lbl})`
+            : `Lihat rincian ${docLabel}`;
+        }
+        const keyEl = fiCard.querySelector?.(`[data-verdok-fi-doc-key="${kind}"]`);
+        if (keyEl) {
+          keyEl.textContent = lbl;
+          if (lbl) keyEl.classList?.remove?.("is-hidden");
+          else keyEl.classList?.add?.("is-hidden");
+        }
+      }
     }
     const overlay = document.getElementById?.(SLTA_SBS_OVERLAY_ID);
     if (!overlay) return;
@@ -598,7 +620,7 @@
     });
   }
 
-  const STYLE_VERSION = "2026-12-22-slta-sbs-v12";
+  const STYLE_VERSION = "2026-12-23-slta-sbs-v13";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -1438,6 +1460,30 @@
         background: #0f3d7a;
         color: #ffffff;
         border-color: #0f3d7a;
+      }
+      #verdok-pdf-inspector .verdok-fi-doc-key {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 15px;
+        height: 15px;
+        padding: 0 3px;
+        border-radius: 4px;
+        font-size: 9.5px;
+        font-weight: 800;
+        line-height: 1;
+        background: rgba(15, 23, 42, 0.08);
+        color: currentColor;
+        border: 1px solid rgba(15, 23, 42, 0.2);
+        opacity: 0.78;
+      }
+      #verdok-pdf-inspector .verdok-fi-doc-pill.is-active .verdok-fi-doc-key {
+        background: rgba(255, 255, 255, 0.16);
+        border-color: rgba(255, 255, 255, 0.35);
+        opacity: 0.92;
+      }
+      #verdok-pdf-inspector .verdok-fi-doc-key.is-hidden {
+        display: none;
       }
       #verdok-pdf-inspector .verdok-fi-dot {
         width: 7px;
@@ -8008,10 +8054,19 @@
       for (const kind of availableKinds) {
         const kFindings = getCombinedFindingsForDoc(kind);
         const kGrouped = splitInspectorFindings(kFindings);
+        const docLabel = getInspectorDocLabel(kind, floatingInspectorState.jenjang);
+        const shortcutField =
+          kind === "transkrip" ? "inspectTranskrip" : kind === "surat_lamaran" ? "inspectLamaran" : "";
+        const shortcutLbl = shortcutField ? formatShortcutKeyLabel(actionShortcuts[shortcutField]) : "";
         const pill = document.createElement("button");
         pill.type = "button";
         pill.className = `verdok-fi-doc-pill${kind === activeKind ? " is-active" : ""}`;
         pill.setAttribute("data-verdok-fi-doc", kind);
+        if (shortcutField) {
+          pill.title = shortcutLbl
+            ? `Lihat rincian ${docLabel} (Shortcut: ${shortcutLbl})`
+            : `Lihat rincian ${docLabel}`;
+        }
 
         const dot = document.createElement("span");
         dot.className = `verdok-fi-dot ${
@@ -8022,11 +8077,16 @@
               : "verdok-fi-dot-ok"
         }`;
         const lbl = document.createElement("span");
-        lbl.textContent =
-          getInspectorDocLabel(kind, floatingInspectorState.jenjang) +
-          (kGrouped.tms.length > 0 ? ` (${kGrouped.tms.length})` : "");
+        lbl.textContent = docLabel + (kGrouped.tms.length > 0 ? ` (${kGrouped.tms.length})` : "");
         pill.appendChild(dot);
         pill.appendChild(lbl);
+        if (shortcutField) {
+          const keyEl = document.createElement("span");
+          keyEl.className = `verdok-fi-doc-key${shortcutLbl ? "" : " is-hidden"}`;
+          keyEl.setAttribute("data-verdok-fi-doc-key", kind);
+          keyEl.textContent = shortcutLbl;
+          pill.appendChild(keyEl);
+        }
         pill.addEventListener("click", () => {
           floatingInspectorState.activeDocKind = kind;
           renderFloatingInspector();
@@ -10978,6 +11038,29 @@
       ev.preventDefault?.();
       ev.stopPropagation?.();
       triggerFloatingInspectorRecheck({ viaShortcut: true });
+      return;
+    }
+
+    if (
+      (actionShortcuts.inspectTranskrip && key === actionShortcuts.inspectTranskrip) ||
+      (actionShortcuts.inspectLamaran && key === actionShortcuts.inspectLamaran)
+    ) {
+      if (sbsLoadingOptionsKinds.size > 0) return;
+      if (hasOpenExternalPopupForShortcut() || findConfirmAgreeButton()) return;
+      const targetKind = key === actionShortcuts.inspectTranskrip ? "transkrip" : "surat_lamaran";
+      const availableKinds = getAvailableInspectorDocKinds();
+      if (!availableKinds.includes(targetKind)) return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      if (
+        !floatingInspectorState.dismissed &&
+        !floatingInspectorState.minimized &&
+        floatingInspectorState.activeDocKind === targetKind
+      ) {
+        return;
+      }
+      openFloatingInspector({ docKind: targetKind });
+      return;
     }
   }
 

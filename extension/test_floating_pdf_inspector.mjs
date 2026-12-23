@@ -879,3 +879,102 @@ test("Floating inspector BAN-PT row auto-checks dates & grad-date match WITHOUT 
   assert.ok(warnVerdict.classList.contains("is-warn"));
   assert.ok(!/\b[ABC]\b/.test(banptRow.textContent), "Must NOT display grade letter");
 });
+
+test("Floating inspector Cek Ulang button triggers VERDOK_TRIGGER_QUICK_RECHECK with busy state and toast feedback", async () => {
+  const h = createHarness();
+  const sentMessages = [];
+  let pendingCb = null;
+  h.chrome.runtime.sendMessage = (msg, cb) => {
+    sentMessages.push(msg);
+    if (msg?.type === "VERDOK_TRIGGER_QUICK_RECHECK") {
+      pendingCb = cb;
+    }
+  };
+
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010099",
+    applicantNama: "HUSNUL HOTIMAH",
+    applicantTglLahir: "2000-04-29",
+    jenjang: "S-1",
+    formasi: "Umum",
+    jabatan: "Pranata Komputer Ahli Pertama",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  let btn = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-action="recheck"]');
+  assert.ok(btn, "Cek Ulang button must render inside the applicant bar");
+  assert.equal(btn.textContent, "↻ Cek Ulang");
+  assert.equal(btn.disabled, false);
+
+  // Click starts recheck and enters busy state
+  btn.click();
+  assert.equal(sentMessages.length, 1);
+  assert.deepEqual({ ...sentMessages[0] }, {
+    type: "VERDOK_TRIGGER_QUICK_RECHECK",
+    applicantKey: "3201011405010099",
+    jenjang: "S-1",
+    modeHint: "s1",
+  });
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.textContent, "⟳ Cek...");
+
+  // Duplicate click while busy must be ignored
+  btn.click();
+  assert.equal(sentMessages.length, 1, "Must not send duplicate recheck while busy");
+
+  // Same-applicant replace update mid-scan must keep button busy
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010099",
+    applicantNama: "HUSNUL HOTIMAH",
+    applicantTglLahir: "2000-04-29",
+    jenjang: "S-1",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "WARN", title: "Re-scanned" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  btn = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-action="recheck"]');
+  assert.equal(btn.disabled, true, "Same-applicant refresh during recheck must stay busy");
+  assert.equal(btn.textContent, "⟳ Cek...");
+
+  // Resolve callback -> re-enables button and shows success toast
+  pendingCb({ ok: true, mode: "s1" });
+  btn = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-action="recheck"]');
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.textContent, "↻ Cek Ulang");
+  const toast = h.document.getElementById("verdok-pdf-inspector").querySelector(".verdok-fi-toast");
+  assert.equal(toast.textContent, "✓ Cek & arsir ulang selesai.");
+
+  // Switching to SLTA sends modeHint: "slta" and handles error response
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010100",
+    applicantNama: "BUDI SLTA",
+    applicantTglLahir: "2002-01-01",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  btn = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-action="recheck"]');
+  btn.click();
+  assert.equal(sentMessages.length, 2);
+  assert.equal(sentMessages[1].modeHint, "slta");
+  pendingCb({ ok: false, reason: "busy", error: "Pengecekan sedang berjalan." });
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.textContent, "↻ Cek Ulang");
+  const warnToast = h.document.getElementById("verdok-pdf-inspector").querySelector(".verdok-fi-toast");
+  assert.equal(warnToast.textContent, "Cek sedang berjalan, tunggu sebentar...");
+  assert.ok(warnToast.classList.contains("is-warn"));
+});

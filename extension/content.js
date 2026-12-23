@@ -12305,7 +12305,7 @@
     if (msg?.type === "RECLAIM_PREBOOK_APPLICANTS") {
       try {
         const requestId = `rc_${Date.now()}_${++reclaimReqSeq}`;
-        const timeoutMs = Math.max(4000, Math.min(25000, Number(msg.timeoutMs) || 15000));
+        const timeoutMs = Math.max(4000, Math.min(25000, Number(msg.timeoutMs) || 22000));
         const timer = setTimeout(() => {
           const entry = pendingReclaimResolvers.get(requestId);
           if (!entry) return;
@@ -12328,7 +12328,7 @@
             type: "VERDOK_API_RECLAIM_PREBOOK",
             requestId,
             apiBase: msg.apiBase || "",
-            concurrency: Number(msg.concurrency) || 3,
+            concurrency: Number(msg.concurrency) || 2,
             items: Array.isArray(msg.items) ? msg.items : [],
           },
           "*"

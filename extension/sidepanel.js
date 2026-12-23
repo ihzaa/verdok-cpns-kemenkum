@@ -4984,11 +4984,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const MAX_PREBOOK_TABS = 500;
   const PRELOCK_BATCH_MAX_WINS = 10;
   const PREBOOK_LOCK_DURATION_MS = 30 * 60 * 1000;
+  const PREBOOK_RENEW_AT_MS = 26 * 60 * 1000;
   const PREBOOK_RECLAIM_DELAY_MS = 100;
   const PREBOOK_RECLAIM_GRACE_MS = 45 * 1000;
   const PREBOOK_QUEUE_TTL_MS = PREBOOK_LOCK_DURATION_MS;
   const PREBOOK_HARD_TTL_MS = PREBOOK_LOCK_DURATION_MS + PREBOOK_RECLAIM_GRACE_MS;
-  const PREBOOK_RECLAIM_CONCURRENCY = 3;
+  const PREBOOK_RECLAIM_CONCURRENCY = 2;
   const PREBOOK_RECLAIM_MAX_ATTEMPTS = 3;
   const PREBOOK_STORAGE_KEY = "verdokPreBookQueueV1";
   const PREBOOK_PERSIST_DEBOUNCE_MS = 500;
@@ -7527,6 +7528,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         bookedAt: Number(item.bookedAt) || Date.now(),
         reclaimAttempts: Number(item.reclaimAttempts) || 0,
         nextReclaimAt: Number(item.nextReclaimAt) || 0,
+        unlockedPendingReclaim: Boolean(item.unlockedPendingReclaim),
       });
     }
     return {
@@ -7616,6 +7618,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         bookedAt,
         reclaimAttempts: Number(row.reclaimAttempts) || 0,
         nextReclaimAt: Number(row.nextReclaimAt) || 0,
+        unlockedPendingReclaim: Boolean(row.unlockedPendingReclaim),
       });
       restored += 1;
     }
@@ -7645,11 +7648,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (preBookReclaimingIds.has(String(item.id))) return false;
     const attempts = Number(item.reclaimAttempts) || 0;
     if (attempts >= PREBOOK_RECLAIM_MAX_ATTEMPTS) return false;
-    const ageMs = nowTs - (Number(item.bookedAt) || 0);
-    if (ageMs < PREBOOK_LOCK_DURATION_MS + PREBOOK_RECLAIM_DELAY_MS) return false;
-    if (ageMs > PREBOOK_HARD_TTL_MS) return false;
     const nextAt = Number(item.nextReclaimAt) || 0;
     if (nextAt > 0 && nowTs < nextAt) return false;
+    if (item.unlockedPendingReclaim) return true;
+    const ageMs = nowTs - (Number(item.bookedAt) || 0);
+    if (ageMs < PREBOOK_RENEW_AT_MS) return false;
+    if (ageMs > PREBOOK_HARD_TTL_MS) return false;
     return true;
   }
 
@@ -7667,7 +7671,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       const targetAt =
         Number(item.nextReclaimAt) > 0
           ? Number(item.nextReclaimAt)
-          : (Number(item.bookedAt) || 0) + PREBOOK_LOCK_DURATION_MS + PREBOOK_RECLAIM_DELAY_MS;
+          : item.unlockedPendingReclaim
+            ? nowTs
+            : (Number(item.bookedAt) || 0) + PREBOOK_RENEW_AT_MS;
       if (targetAt < earliestTarget) earliestTarget = targetAt;
     }
     if (!Number.isFinite(earliestTarget)) return;
@@ -7729,7 +7735,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const nowTs = Date.now();
     const dueItems = preBookQueue
       .filter((item) => isPreBookItemDueForReclaim(item, nowTs))
-      .sort((a, b) => (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0))
+      .sort(
+        (a, b) =>
+          (b.unlockedPendingReclaim ? 1 : 0) - (a.unlockedPendingReclaim ? 1 : 0) ||
+          (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0)
+      )
       .slice(0, PREBOOK_RECLAIM_CONCURRENCY);
     if (dueItems.length === 0) {
       scheduleNextPreBookReclaimTimer();
@@ -7756,10 +7766,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         type: "RECLAIM_PREBOOK_APPLICANTS",
         apiBase: cap?.apiBase || "",
         concurrency: PREBOOK_RECLAIM_CONCURRENCY,
+        timeoutMs: 25000,
         items: dueItems.map((it) => ({
           id: it.id,
           winningItem: it.winningItem,
           apiBase: it.apiBase || cap?.apiBase || "",
+          skipUnlock:
+            Boolean(it.unlockedPendingReclaim) ||
+            nowTs - (Number(it.bookedAt) || 0) >= PREBOOK_LOCK_DURATION_MS,
         })),
       });
 
@@ -7786,17 +7800,27 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           if (r.text) item.responseText = String(r.text);
           item.reclaimAttempts = 0;
           item.nextReclaimAt = 0;
+          item.unlockedPendingReclaim = false;
           reclaimedCount += 1;
         } else if (r.isFatal) {
+          if (r.unlocked) {
+            item.unlockedPendingReclaim = true;
+            mutatedAttempts = true;
+          }
           sawFatal = true;
           preBookReclaimCooldownUntil = Date.now() + 5000;
+        } else if (r.stage === "unlock") {
+          // Unlock failed (e.g. 504/timeout) — lock is still held; retry gently without dropping.
+          item.nextReclaimAt = Date.now() + 2000;
+          mutatedAttempts = true;
         } else {
+          if (r.unlocked) item.unlockedPendingReclaim = true;
           item.reclaimAttempts = (Number(item.reclaimAttempts) || 0) + 1;
           if (item.reclaimAttempts >= PREBOOK_RECLAIM_MAX_ATTEMPTS) {
             preBookQueue.splice(i, 1);
             droppedCount += 1;
           } else {
-            item.nextReclaimAt = Date.now() + (r.isTransient ? 1500 : 500);
+            item.nextReclaimAt = Date.now() + (r.isTransient ? 300 : 150);
           }
           mutatedAttempts = true;
         }
@@ -7805,7 +7829,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         updateMultiTabBadge();
         schedulePreBookQueuePersist();
         if (reclaimedCount > 0) {
-          preLockStatusText = `🔄 [Booking API] ${reclaimedCount} cadangan berhasil di-claim ulang (${preBookQueue.length}/${getPreBookReserveTarget()} siap ganti)`;
+          preLockStatusText = `🔄 [Booking API] ${reclaimedCount} cadangan berhasil di-renew (unlock→claim 0ms) (${preBookQueue.length}/${getPreBookReserveTarget()} siap ganti)`;
           setAutoSltaStatus(preLockStatusText);
         }
       } else if (mutatedAttempts) {
@@ -7864,6 +7888,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       bookedAt: Date.now(),
       reclaimAttempts: 0,
       nextReclaimAt: 0,
+      unlockedPendingReclaim: false,
     });
     updateMultiTabBadge();
     schedulePreBookQueuePersist();
@@ -7890,6 +7915,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         const freshIdx = preBookQueue.findIndex(
           (item) =>
             item &&
+            !item.unlockedPendingReclaim &&
             nowTs - (Number(item.bookedAt) || 0) < PREBOOK_LOCK_DURATION_MS &&
             !preBookReclaimingIds.has(String(item.id))
         );
@@ -8756,6 +8782,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.flushPreBookQueueStorage = flushPreBookQueueStorage;
     globalThis.clearPreBookQueue = clearPreBookQueue;
     globalThis.PREBOOK_LOCK_DURATION_MS = PREBOOK_LOCK_DURATION_MS;
+    globalThis.PREBOOK_RENEW_AT_MS = PREBOOK_RENEW_AT_MS;
     globalThis.PREBOOK_RECLAIM_DELAY_MS = PREBOOK_RECLAIM_DELAY_MS;
     globalThis.PREBOOK_HARD_TTL_MS = PREBOOK_HARD_TTL_MS;
     globalThis.getEffectiveSltaLockTarget = getEffectiveSltaLockTarget;

@@ -2464,7 +2464,7 @@ test("Booking Take-Detail persists compactly in chrome.storage.session, hydrates
   assert.equal(h2.evalInCtx("preBookQueue").length, 0);
 });
 
-test("Booking Take-Detail auto re-claims items at 30m + 100ms, refreshes bookedAt on 200 OK, and drops after failed retries", async () => {
+test("Booking Take-Detail proactively renews at 26m via unlock->claim (skipUnlock after unlock), preserves item on unlock 504, and drops after failed take retries", async () => {
   const reclaimCalls = [];
   let failMode = "ok";
   const h = buildSidepanelMultiTabHarness({
@@ -2497,13 +2497,15 @@ test("Booking Take-Detail auto re-claims items at 30m + 100ms, refreshes bookedA
     },
     onMessage: async (msg) => {
       if (msg?.type === "RECLAIM_PREBOOK_APPLICANTS") {
-        reclaimCalls.push(msg.items.map((x) => x.id));
+        reclaimCalls.push(msg.items.map((x) => ({ id: x.id, skipUnlock: Boolean(x.skipUnlock) })));
         if (failMode === "ok") {
           return {
             ok: true,
             results: msg.items.map((it) => ({
               id: it.id,
               ok: true,
+              stage: "take",
+              unlocked: true,
               status: 200,
               text: JSON.stringify({ ok: true, reclaimed: true, id: it.id }),
               message: "",
@@ -2513,11 +2515,30 @@ test("Booking Take-Detail auto re-claims items at 30m + 100ms, refreshes bookedA
             })),
           };
         }
+        if (failMode === "unlock_504") {
+          return {
+            ok: true,
+            results: msg.items.map((it) => ({
+              id: it.id,
+              ok: false,
+              stage: "unlock",
+              unlocked: false,
+              status: 504,
+              text: "",
+              message: "Gateway Timeout",
+              isFatal: false,
+              isTransient: true,
+              isLocked: false,
+            })),
+          };
+        }
         return {
           ok: true,
           results: msg.items.map((it) => ({
             id: it.id,
             ok: false,
+            stage: "take",
+            unlocked: true,
             status: 400,
             text: "",
             message: "Sedang diverifikasi",
@@ -2553,27 +2574,40 @@ test("Booking Take-Detail auto re-claims items at 30m + 100ms, refreshes bookedA
   `);
 
   const originalBookedAt = h.evalInCtx("preBookQueue[0].bookedAt");
+  assert.equal(h.evalInCtx("PREBOOK_RENEW_AT_MS"), 26 * 60 * 1000, "Proactive renew triggers at 26 minutes");
 
-  // Advance to 30m + 100ms -> item stays in queue for reclaim grace and gets renewed via 200 OK
-  h.advanceMs(30 * 60 * 1000 + 100);
-  const renewed = await h.evalInCtx("reclaimDuePreBookItems()");
-  assert.equal(renewed, 1, "Due booking must be reclaimed at 30m + 100ms");
-  assert.deepEqual(Array.from(reclaimCalls[0]), ["rc-1"]);
+  // 1) Unlock 504 at 26m keeps item safely without incrementing drop attempts
+  failMode = "unlock_504";
+  h.advanceMs(26 * 60 * 1000);
+  assert.equal(await h.evalInCtx("reclaimDuePreBookItems()"), 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(reclaimCalls[0])), [{ id: "rc-1", skipUnlock: false }], "At 26m must run /free first (skipUnlock=false)");
   assert.equal(h.evalInCtx("preBookQueue").length, 1);
-  assert.ok(h.evalInCtx("preBookQueue[0].bookedAt") > originalBookedAt, "bookedAt updated after 200 OK reclaim");
-  assert.match(h.evalInCtx("preBookQueue[0].responseText"), /"reclaimed":true/, "responseText refreshed");
+  assert.equal(h.evalInCtx("preBookQueue[0].reclaimAttempts"), 0, "Unlock failure must not consume take retry budget");
+  assert.equal(h.evalInCtx("preBookQueue[0].unlockedPendingReclaim"), false);
 
-  // Now fail 3 times in a row -> item is cleanly removed after max attempts
+  // 2) Retry unlock->claim succeeds with 200 OK and refreshes bookedAt & responseText
+  failMode = "ok";
+  h.advanceMs(2100);
+  const renewed = await h.evalInCtx("reclaimDuePreBookItems()");
+  assert.equal(renewed, 1, "Due booking must be renewed at 26m via unlock->claim");
+  assert.equal(h.evalInCtx("preBookQueue").length, 1);
+  assert.ok(h.evalInCtx("preBookQueue[0].bookedAt") > originalBookedAt, "bookedAt updated after 200 OK renew");
+  assert.match(h.evalInCtx("preBookQueue[0].responseText"), /"reclaimed":true/, "responseText refreshed");
+  assert.equal(h.evalInCtx("preBookQueue[0].unlockedPendingReclaim"), false);
+
+  // 3) If take fails after unlock succeeds, item becomes unlockedPendingReclaim so next retry skips /free
   failMode = "locked";
-  h.advanceMs(30 * 60 * 1000 + 100);
+  h.advanceMs(26 * 60 * 1000);
   await h.evalInCtx("reclaimDuePreBookItems()");
-  assert.equal(h.evalInCtx("preBookQueue").length, 1, "Kept after 1st failed attempt for quick clock-skew retry");
-  h.advanceMs(600);
+  assert.equal(h.evalInCtx("preBookQueue").length, 1);
+  assert.equal(h.evalInCtx("preBookQueue[0].unlockedPendingReclaim"), true, "Must remember /free already succeeded");
+  h.advanceMs(200);
   await h.evalInCtx("reclaimDuePreBookItems()");
+  assert.deepEqual(JSON.parse(JSON.stringify(reclaimCalls[reclaimCalls.length - 1])), [{ id: "rc-1", skipUnlock: true }], "Retry after unlock must skip /free");
   assert.equal(h.evalInCtx("preBookQueue").length, 1, "Kept after 2nd failed attempt");
-  h.advanceMs(600);
+  h.advanceMs(200);
   await h.evalInCtx("reclaimDuePreBookItems()");
-  assert.equal(h.evalInCtx("preBookQueue").length, 0, "Dropped after 3rd failed attempt");
+  assert.equal(h.evalInCtx("preBookQueue").length, 0, "Dropped after 3rd failed take attempt");
 
   h.getEl("btnToggleAutoSlta").trigger("click");
   await h.flush();

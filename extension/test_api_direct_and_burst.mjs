@@ -1852,9 +1852,10 @@ test("api_hook.js dynamic Auto JK stays on ALL when paginatedRequest.size=10 ret
   assert.equal(res?.id, "win-f-1");
 });
 
-test("api_hook.js handles VERDOK_API_RECLAIM_PREBOOK directly via take-detail without calling /filter", async () => {
+test("api_hook.js handles VERDOK_API_RECLAIM_PREBOOK via GET /free/{id} -> 0ms GET /take-detail/{id} without calling /filter", async () => {
   const filterHits = [];
-  const takeHits = [];
+  const callLog = [];
+  let transientOnce = true;
   const h = createApiHookHarness({
     href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
     fetchImpl: async (url) => {
@@ -1862,10 +1863,24 @@ test("api_hook.js handles VERDOK_API_RECLAIM_PREBOOK directly via take-detail wi
         filterHits.push(url);
         return { ok: true, status: 200, text: async () => "[]" };
       }
+      const isFree = url.includes("/free/");
       const id = url.split("/").pop();
-      takeHits.push(id);
+      callLog.push(`${isFree ? "free" : "take"}:${id}`);
+      if (isFree) {
+        if (id === "rc-free-504") {
+          return { ok: false, status: 504, text: async () => "Gateway Timeout" };
+        }
+        return { ok: true, status: 200, text: async () => "OK" };
+      }
       if (id === "rc-ok") {
+        if (transientOnce) {
+          transientOnce = false;
+          return { ok: false, status: 504, text: async () => "Transient blip" };
+        }
         return { ok: true, status: 200, text: async () => JSON.stringify({ id: "rc-ok", renewed: true }) };
+      }
+      if (id === "rc-skip") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ id: "rc-skip", skipped: true }) };
       }
       if (id === "rc-lock") {
         return {
@@ -1884,24 +1899,47 @@ test("api_hook.js handles VERDOK_API_RECLAIM_PREBOOK directly via take-detail wi
     type: "VERDOK_API_RECLAIM_PREBOOK",
     requestId: "rc-req-1",
     apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
-    concurrency: 2,
+    concurrency: 1,
     items: [
       { id: "rc-ok", winningItem: { id: "rc-ok" } },
+      { id: "rc-free-504", winningItem: { id: "rc-free-504" } },
+      { id: "rc-skip", winningItem: { id: "rc-skip" }, skipUnlock: true },
       { id: "rc-lock", winningItem: { id: "rc-lock" } },
       { id: "rc-429", winningItem: { id: "rc-429" } },
     ],
   });
 
-  await new Promise((r) => setTimeout(r, 80));
+  await new Promise((r) => setTimeout(r, 180));
   assert.equal(filterHits.length, 0, "Direct reclaim must never call /filter");
-  assert.equal(takeHits.length, 3);
+  assert.deepEqual(
+    callLog,
+    [
+      "free:rc-ok",
+      "take:rc-ok",
+      "take:rc-ok",
+      "free:rc-free-504",
+      "take:rc-skip",
+      "free:rc-lock",
+      "take:rc-lock",
+      "free:rc-429",
+      "take:rc-429",
+    ],
+    "Must call /free -> /take-detail in order, fast-retry transient take-detail without re-free, skip /take-detail on /free failure, and honor skipUnlock"
+  );
   const res = h.postedMessages.find((m) => m.type === "VERDOK_API_RECLAIM_RESULT" && m.requestId === "rc-req-1");
   assert.equal(res?.ok, true);
-  assert.equal(res.results.length, 3);
+  assert.equal(res.results.length, 5);
   const byId = Object.fromEntries(res.results.map((r) => [r.id, r]));
   assert.equal(byId["rc-ok"].ok, true);
+  assert.equal(byId["rc-ok"].unlocked, true);
   assert.match(byId["rc-ok"].text, /"renewed":true/);
+  assert.equal(byId["rc-free-504"].ok, false);
+  assert.equal(byId["rc-free-504"].stage, "unlock");
+  assert.equal(byId["rc-free-504"].unlocked, false);
+  assert.equal(byId["rc-skip"].ok, true);
   assert.equal(byId["rc-lock"].ok, false);
+  assert.equal(byId["rc-lock"].unlocked, true);
   assert.equal(byId["rc-lock"].isLocked, true);
   assert.equal(byId["rc-429"].isFatal, true);
+  assert.equal(byId["rc-429"].unlocked, true);
 });

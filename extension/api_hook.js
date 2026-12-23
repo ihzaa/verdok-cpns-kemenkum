@@ -1218,6 +1218,40 @@
     return true;
   }
 
+  async function unlockOne(itemOrId, authHeader, signal, apiBaseOverride = "", timeoutMs = TAKE_DETAIL_RACE_TIMEOUT_MS) {
+    if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia" };
+    const id = typeof itemOrId === "object" && itemOrId !== null ? getItemId(itemOrId) : String(itemOrId || "");
+    const base = String(apiBaseOverride || lastApiBase || "").replace(/\/+$/, "");
+    const url = `${base}/free/${encodeURIComponent(id)}`;
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: "GET",
+        headers: {
+          Authorization: authHeader,
+          Accept: "text/plain, application/json, */*",
+        },
+        credentials: "omit",
+      },
+      signal,
+      timeoutMs
+    );
+    const text = await resp.text();
+    if (resp.ok) {
+      reportApiAuthStatus(200, url);
+      return { ok: true, status: resp.status, text, message: "" };
+    }
+    let msg = "";
+    try {
+      const j = JSON.parse(text);
+      msg = String(j?.message || j?.error || "").trim();
+    } catch {
+      msg = text.slice(0, 160);
+    }
+    reportApiAuthStatus(resp.status, url, msg);
+    return { ok: false, status: resp.status, message: msg || `HTTP ${resp.status}` };
+  }
+
   async function runReclaimPreBookItems(req = {}) {
     const requestId = String(req.requestId || "");
     const reply = (payload) => {
@@ -1235,7 +1269,7 @@
         return;
       }
       const defaultApiBase = String(req.apiBase || lastApiBase || "").replace(/\/+$/, "");
-      const concurrency = Math.max(1, Math.min(3, Number(req.concurrency) || 3, items.length));
+      const concurrency = Math.max(1, Math.min(2, Number(req.concurrency) || 2, items.length));
       const results = new Array(items.length);
       let nextIdx = 0;
 
@@ -1245,22 +1279,70 @@
           const entry = items[idx];
           const id = String(entry.id || "");
           const apiBase = String(entry.apiBase || defaultApiBase || "").replace(/\/+$/, "");
+          const skipUnlock = Boolean(entry.skipUnlock);
+          let unlocked = skipUnlock;
           try {
-            const res = await tryLockOne(
+            // Phase 1: Explicit unlock via GET /free/{id} before 30m expiry so WE control the exact release instant.
+            if (!skipUnlock) {
+              const unlockRes = await unlockOne(id, authHeader, undefined, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS);
+              if (!unlockRes.ok) {
+                const ust = Number(unlockRes?.status) || 0;
+                const umsg = String(unlockRes?.message || "");
+                const isFatal = ust === 401 || ust === 403 || ust === 429;
+                const isTransient = !isFatal && (ust === 0 || ust >= 500 || /timeout|failed\s+to\s+fetch|network/i.test(umsg));
+                results[idx] = {
+                  id,
+                  ok: false,
+                  stage: "unlock",
+                  unlocked: false,
+                  status: ust,
+                  text: "",
+                  message: umsg,
+                  isFatal,
+                  isTransient,
+                  isLocked: false,
+                };
+                continue;
+              }
+              unlocked = true;
+            }
+
+            // Phase 2: Immediately re-claim via GET /take-detail/{id} (0ms after unlock).
+            let res = await tryLockOne(
               entry.winningItem,
               authHeader,
               undefined,
               apiBase,
               TAKE_DETAIL_RACE_TIMEOUT_MS
             );
-            const st = Number(res?.status) || 0;
-            const msg = String(res?.message || "");
-            const isFatal = !res.ok && (st === 401 || st === 403 || st === 429);
-            const isLocked = !res.ok && !isFatal && isLockErrorResponse(st, msg);
-            const isTransient = !res.ok && !isFatal && !isLocked && (st === 0 || st >= 500 || /timeout|failed\s+to\s+fetch|network/i.test(msg));
+            let st = Number(res?.status) || 0;
+            let msg = String(res?.message || "");
+            let isFatal = !res.ok && (st === 401 || st === 403 || st === 429);
+            let isLocked = !res.ok && !isFatal && isLockErrorResponse(st, msg);
+            let isTransient = !res.ok && !isFatal && !isLocked && (st === 0 || st >= 500 || /timeout|failed\s+to\s+fetch|network/i.test(msg));
+
+            // One instant retry right after unlock if take-detail hit a transient error (e.g. 504/500 blip)
+            if (unlocked && !res.ok && isTransient) {
+              await sleepMs(50);
+              res = await tryLockOne(
+                entry.winningItem,
+                authHeader,
+                undefined,
+                apiBase,
+                TAKE_DETAIL_RACE_TIMEOUT_MS
+              );
+              st = Number(res?.status) || 0;
+              msg = String(res?.message || "");
+              isFatal = !res.ok && (st === 401 || st === 403 || st === 429);
+              isLocked = !res.ok && !isFatal && isLockErrorResponse(st, msg);
+              isTransient = !res.ok && !isFatal && !isLocked && (st === 0 || st >= 500 || /timeout|failed\s+to\s+fetch|network/i.test(msg));
+            }
+
             results[idx] = {
               id,
               ok: Boolean(res.ok),
+              stage: "take",
+              unlocked,
               status: st,
               text: res.ok ? String(res.text || "") : "",
               message: msg,
@@ -1273,6 +1355,8 @@
             results[idx] = {
               id,
               ok: false,
+              stage: unlocked ? "take" : "unlock",
+              unlocked,
               status: 0,
               text: "",
               message: msg,

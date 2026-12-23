@@ -4846,23 +4846,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let autoSltaSameNikAttemptCount = 0;
   let autoSltaLastAttemptedNik = "";
   let autoSltaPollTimer = null;
-  let autoRapidBurstEnabled = false;
-  let autoApiDirectEnabled = false;
-  let autoPickOrder = "top"; // "top" | "random" | "bottom"
-  let autoPickOrderExplicit = false;
-  let autoGenderFilter = "auto"; // "auto" | "all" | "1" | "2"
-  function normalizeAutoPickOrder(val) {
-    const raw = String(val || "").toLowerCase().trim();
-    if (raw === "bottom" || raw === "top" || raw === "random") return raw;
-    return "top";
-  }
-  function normalizeAutoGenderFilter(val) {
-    const raw = String(val ?? "").toLowerCase().trim();
-    if (raw === "1" || raw === "l" || raw === "laki" || raw === "laki-laki" || raw === "male") return "1";
-    if (raw === "2" || raw === "p" || raw === "perempuan" || raw === "female") return "2";
-    if (raw === "all" || raw === "semua" || raw === "off" || raw === "none") return "all";
-    return "auto";
-  }
   const CLOSED_APPLICANT_TTL_MS = 24 * 60 * 60 * 1000;
   const CLOSED_APPLICANT_MAX_ITEMS = 500;
   let skipClosedApplicantEnabled = true;
@@ -4913,17 +4896,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let multiTabAnchorPromise = null;
   let spawningStandbyTabPromise = null;
   const pendingDetailCloseByTab = new Map();
-  const CAPTURED_SLTA_FILTER_TTL_MS = 12 * 60 * 60 * 1000;
-  const SLTA_FILTER_CACHE_VERSION = 2;
-  const PRELOCK_TAB_TIMEOUT_MS = 45000;
   const AUTO_START_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const AUTO_START_VERIF_PATH_RE = /^(\/portal\/verification\/verifikator\/[^/?#]+?)(?:\/detail(?:[/?#].*)?)?\/?$/i;
-  let capturedSltaFilter = null; // { filterReq, apiBase, filterResponseTemplate, listUrl, capturedAt }
-  let preLockPumpRunning = false;
-  let preLockCooldownUntil = 0;
-  let preLockStatusText = "";
-  let preLockHandoffSeq = 0;
-  const reconcilingPreLockTabIds = new Set();
 
   function normalizeStandbyListUrl(url) {
     return String(url || "").trim().split(/[?#]/)[0].replace(/\/+$/, "");
@@ -5200,54 +5174,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
 
   onOcrServerOnlineHook = () => loadAutoStartUrlFromServer();
-
-  function getValidCapturedSltaFilter() {
-    if (!capturedSltaFilter || !capturedSltaFilter.filterReq?.url || !capturedSltaFilter.filterReq?.bodyText) {
-      return null;
-    }
-    const age = Date.now() - (Number(capturedSltaFilter.capturedAt) || 0);
-    if (age < 0 || age > CAPTURED_SLTA_FILTER_TTL_MS) {
-      return null;
-    }
-    const curList = normalizeStandbyListUrl(standbyListUrl);
-    const capList = normalizeStandbyListUrl(capturedSltaFilter.listUrl);
-    if (curList && capList && curList !== capList) {
-      return null;
-    }
-    return capturedSltaFilter;
-  }
-
-  function saveCapturedSltaFilter(data) {
-    if (!data || !data.filterReq?.url || !data.filterReq?.bodyText) return false;
-    capturedSltaFilter = {
-      filterVersion: SLTA_FILTER_CACHE_VERSION,
-      filterReq: {
-        url: String(data.filterReq.url),
-        bodyText: String(data.filterReq.bodyText),
-        contentType: String(data.filterReq.contentType || "application/json"),
-        capturedAt: Date.now(),
-      },
-      apiBase: String(data.apiBase || ""),
-      filterResponseTemplate: String(data.filterResponseTemplate || "[]"),
-      listUrl: normalizeStandbyListUrl(data.listUrl || standbyListUrl),
-      capturedAt: Date.now(),
-    };
-    try {
-      chrome.storage?.local?.set?.({ verdokCapturedSltaFilter: capturedSltaFilter });
-    } catch {
-      // ignore storage errors
-    }
-    return true;
-  }
-
-  function clearCapturedSltaFilter() {
-    capturedSltaFilter = null;
-    try {
-      chrome.storage?.local?.remove?.("verdokCapturedSltaFilter");
-    } catch {
-      // ignore storage errors
-    }
-  }
 
   function deriveListUrlFromDetail(url) {
     const raw = String(url || "").trim();
@@ -6302,10 +6228,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       excludeRegs,
       previousNiks: Array.isArray(previousNiks) ? previousNiks : [],
       emptyState: Boolean(emptyState),
-      pickOrder: autoPickOrder,
-      genderFilter: autoGenderFilter,
-      rapidBurst: Boolean(autoRapidBurstEnabled),
-      apiDirect: koreksiOnly ? false : Boolean(autoApiDirectEnabled),
     };
   }
 
@@ -6315,11 +6237,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const canAutoRefresh =
       autoSltaRefreshSweepCount + 1 <= AUTO_LIST_REFRESH_MAX_SWEEPS &&
       !(autoMode === "s1" && (isAnyS1HuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0));
-    const sltaCap = autoMode === "slta" ? getValidCapturedSltaFilter() : null;
-    const maxExtraWins =
-      autoMode === "slta" && isMultiTabSltaActive() && Boolean(autoApiDirectEnabled)
-        ? Math.max(0, getStandbyTarget() - Math.max(1, tabPool.size))
-        : 0;
     return {
       enabled: Boolean(autoSltaEnabled),
       mode: autoMode,
@@ -6329,14 +6246,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       excludeRegs,
       persistentExcludeNiks: getPersistentExcludeNiks(forTabId),
       allowAutoRefresh: canAutoRefresh,
-      pickOrder: autoPickOrder,
-      genderFilter: autoGenderFilter,
-      rapidBurst: Boolean(autoRapidBurstEnabled),
-      apiDirect: koreksiOnly ? false : Boolean(autoApiDirectEnabled),
-      maxExtraWins,
-      sharedFilterReq: sltaCap?.filterReq || null,
-      sharedApiBase: sltaCap?.apiBase || "",
-      sharedFilterResponseTemplate: sltaCap?.filterResponseTemplate || "",
     };
   }
 
@@ -6481,31 +6390,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             koreksiOnly,
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
-            pickOrder: autoPickOrder,
-            genderFilter: autoGenderFilter,
-            rapidBurst: Boolean(autoRapidBurstEnabled),
-            apiDirect: koreksiOnly ? false : Boolean(autoApiDirectEnabled),
           }
         : {
             type: "CLICK_TOP_SLTA_VERIFIKASI",
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
-            pickOrder: autoPickOrder,
-            genderFilter: autoGenderFilter,
-            rapidBurst: Boolean(autoRapidBurstEnabled),
-            apiDirect: Boolean(autoApiDirectEnabled),
           }
     );
     if (clickResp?.ok) {
       recordClickedApplicant(clickResp.nik || topNikFallback || "");
       return true;
-    }
-    if (clickResp?.apiDirect) {
-      if (clickResp.apiHookMissing) {
-        void ensureApiHookInjectedInTab(tabId);
-      }
-      setAutoSltaStatus(clickResp.error || "⚡ Mode API Langsung (0ms) sedang mencari pelamar...");
-      return false;
     }
     setAutoSltaStatus(`Menunggu: ${clickResp?.error || "gagal klik tombol VERIFIKASI"}`);
     return false;
@@ -7139,400 +7033,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return await spawningStandbyTabPromise;
   }
 
-  function pickPreLockRelayTabId() {
-    for (const [tid, entry] of tabPool.entries()) {
-      if (tid && entry?.role === "detail") return tid;
-    }
-    for (const [tid, entry] of tabPool.entries()) {
-      if (tid && entry?.role === "list") return tid;
-    }
-    if (currentActiveTabId) {
-      const activeEntry = tabPool.get(currentActiveTabId);
-      if (!activeEntry || activeEntry.role !== "prelock") {
-        return currentActiveTabId;
-      }
-    }
-    return null;
-  }
-
-  function canUseStandbyApiPreLock() {
-    return Boolean(
-      autoSltaEnabled &&
-      isMultiTabSltaActive() &&
-      autoApiDirectEnabled &&
-      standbyListUrl &&
-      getValidCapturedSltaFilter() &&
-      pickPreLockRelayTabId() !== null
-    );
-  }
-
-  function countPreLockOpeningTabs() {
-    let n = 0;
-    for (const entry of tabPool.values()) {
-      if (entry?.role === "prelock") n += 1;
-    }
-    return n;
-  }
-
-  async function deliverPreLockPayloadToTab(tabId) {
-    const entry = tabPool.get(tabId);
-    if (!entry || entry.role !== "prelock" || !entry.preLockPayload) return false;
-    const payload = entry.preLockPayload;
-    let delivered = false;
-    if (typeof chrome.scripting?.executeScript === "function") {
-      try {
-        await chrome.scripting.executeScript({
-          target: { tabId },
-          world: "MAIN",
-          injectImmediately: true,
-          func: (pl) => {
-            window.__verdokPreLockPayload = pl;
-            window.dispatchEvent(new CustomEvent("verdok-prelock-inject", { detail: pl }));
-          },
-          args: [payload],
-        });
-        delivered = true;
-      } catch {
-        // Tab may still be initializing its document; will retry on onUpdated / tick.
-      }
-    }
-    try {
-      await chrome.tabs?.sendMessage?.(tabId, {
-        type: "INSTALL_PRELOCK_PAYLOAD",
-        payload,
-      });
-      delivered = true;
-    } catch {
-      // content.js may still be loading at document_idle.
-    }
-    if (delivered && tabPool.get(tabId) === entry) {
-      entry.preLockDeliveredAt = Date.now();
-    }
-    return delivered;
-  }
-
-  function hasApplicantInTabPool({ id = "", nik = "", noRegister = "" } = {}) {
-    const cleanId = String(id || "").trim();
-    const cleanNik = String(nik || "").trim();
-    const cleanReg = String(noRegister || "").trim();
-    for (const entry of tabPool.values()) {
-      if (!entry) continue;
-      if (cleanNik && entry.nik && String(entry.nik).trim() === cleanNik) return true;
-      if (cleanReg && entry.noRegister && String(entry.noRegister).trim() === cleanReg) return true;
-      if (cleanId && entry.preLockPayload?.id && String(entry.preLockPayload.id).trim() === cleanId) return true;
-    }
-    return false;
-  }
-
-  async function spawnPreLockStandbyTabFromWin(win, { fallbackCap = null, epoch = multiTabSessionEpoch } = {}) {
-    if (!win || !win.id || !win.responseText || !win.winningItem) return null;
-    if (
-      epoch !== multiTabSessionEpoch ||
-      !autoSltaEnabled ||
-      !isMultiTabSltaActive() ||
-      !standbyListUrl ||
-      tabPool.size >= getStandbyTarget()
-    ) {
-      return null;
-    }
-    const nik = String(win.nik || "").trim();
-    const noRegister = String(win.noRegister || "").trim();
-    if (hasApplicantInTabPool({ id: win.id, nik, noRegister })) {
-      return null;
-    }
-
-    const createOpts = {
-      url: standbyListUrl,
-      active: false,
-    };
-    if (standbyWindowId !== null && standbyWindowId !== undefined) {
-      createOpts.windowId = standbyWindowId;
-    }
-    let newTab = null;
-    try {
-      newTab = await chrome.tabs?.create?.(createOpts);
-    } catch {
-      return null;
-    }
-    if (!newTab?.id) return null;
-
-    if (
-      epoch !== multiTabSessionEpoch ||
-      !autoSltaEnabled ||
-      !isMultiTabSltaActive() ||
-      tabPool.size >= getStandbyTarget() ||
-      hasApplicantInTabPool({ id: win.id, nik, noRegister })
-    ) {
-      try {
-        chrome.tabs?.remove?.(newTab.id)?.catch?.(() => {});
-      } catch {
-        // ignore
-      }
-      return null;
-    }
-
-    const handoffId = `handoff_${Date.now()}_${++preLockHandoffSeq}`;
-    const applicantKey = nik || noRegister || String(win.id || `tab:${newTab.id}`);
-    tabPool.set(newTab.id, {
-      tabId: newTab.id,
-      role: "prelock",
-      stage: "opening_detail",
-      nik,
-      noRegister,
-      applicantKey,
-      preLockPayload: {
-        handoffId,
-        id: win.id,
-        nik,
-        noRegister,
-        nama: win.nama || "",
-        winningItem: win.winningItem,
-        responseText: win.responseText,
-        filterResponseTemplate: win.filterResponseTemplate || fallbackCap?.filterResponseTemplate || "[]",
-        filterReq: win.filterReq || fallbackCap?.filterReq || null,
-        apiBase: win.apiBase || fallbackCap?.apiBase || "",
-        ttlMs: PRELOCK_TAB_TIMEOUT_MS,
-      },
-      preLockCreatedAt: Date.now(),
-      preLockDeliveredAt: 0,
-    });
-    updateMultiTabBadge();
-    void deliverPreLockPayloadToTab(newTab.id);
-    preLockStatusText = `⚡ [Pre-Lock API] NIK ${nik || win.id} dikunci (${tabPool.size}/${getStandbyTarget()} tab) — membuka detail paralel...`;
-    setAutoSltaStatus(preLockStatusText);
-    return newTab.id;
-  }
-
-  async function pumpStandbyApiPreLock() {
-    if (preLockPumpRunning) return;
-    if (!canUseStandbyApiPreLock()) return;
-    if (activeRoamTabId !== null || tabPool.size >= getStandbyTarget()) return;
-    if (Date.now() < preLockCooldownUntil) return;
-
-    const epoch = multiTabSessionEpoch;
-    preLockPumpRunning = true;
-    try {
-      while (
-        epoch === multiTabSessionEpoch &&
-        autoSltaEnabled &&
-        isMultiTabSltaActive() &&
-        autoApiDirectEnabled &&
-        activeRoamTabId === null &&
-        tabPool.size < getStandbyTarget()
-      ) {
-        const cap = getValidCapturedSltaFilter();
-        const relayTabId = pickPreLockRelayTabId();
-        if (!cap || !relayTabId || !standbyListUrl) break;
-
-        const target = getStandbyTarget();
-        const { excludeNiks, excludeRegs } = getCombinedExcludeLists(null);
-        const slotsNeeded = Math.max(1, target - tabPool.size);
-        const slotNum = tabPool.size + 1;
-        preLockStatusText =
-          slotsNeeded > 1
-            ? `⚡ [Pre-Lock API] Memburu ${slotsNeeded} slot paralel (${slotNum}–${target}/${target}) langsung via API...`
-            : `⚡ [Pre-Lock API] Mengunci slot ${slotNum}/${target} langsung via API (tanpa tunggu halaman)...`;
-        setAutoSltaStatus(preLockStatusText);
-
-        let res = null;
-        try {
-          res = await sendTabMessageSafe(relayTabId, {
-            type: "PRELOCK_ONE_SLTA_APPLICANT",
-            filterReq: cap.filterReq,
-            apiBase: cap.apiBase,
-            mode: "slta",
-            pickOrder: autoPickOrder,
-            genderFilter: autoGenderFilter,
-            excludeNiks,
-            excludeRegs,
-            maxSweeps: 25,
-            maxWins: slotsNeeded,
-            pollDelayMs: 60,
-          });
-        } catch (err) {
-          res = { ok: false, error: String(err?.message || err || "Gagal menghubungi tab relay") };
-        }
-
-        if (
-          epoch !== multiTabSessionEpoch ||
-          !autoSltaEnabled ||
-          !isMultiTabSltaActive() ||
-          !autoApiDirectEnabled
-        ) {
-          break;
-        }
-
-        if (!res?.ok) {
-          if (res?.cancelled) break;
-          if (res?.fatal) {
-            preLockCooldownUntil = Date.now() + 5000;
-            preLockStatusText = `⚠️ [Pre-Lock API] Dijeda sementara: ${res.error || "HTTP " + (res.status || "error")}`;
-            setAutoSltaStatus(preLockStatusText);
-            break;
-          }
-          if (res?.invalidFilter || res?.code === "no_filter_req") {
-            clearCapturedSltaFilter();
-            preLockStatusText = "";
-            break;
-          }
-          if (res?.code === "no_auth" || res?.code === "timeout") {
-            preLockCooldownUntil = Date.now() + 2500;
-            preLockStatusText =
-              res.code === "timeout"
-                ? "⚠️ [Pre-Lock API] Relay tab belum merespons (tekan F5 di tab SSCASN jika baru reload ekstensi)..."
-                : `⚠️ [Pre-Lock API] ${res.error || "Token Authorization belum tersedia"}`;
-            setAutoSltaStatus(preLockStatusText);
-            break;
-          }
-          preLockCooldownUntil = Date.now() + 100;
-          preLockStatusText = `⚡ [Pre-Lock API] ${res?.error || "Mencari pelamar bebas"} — mencoba ulang...`;
-          setAutoSltaStatus(preLockStatusText);
-          break;
-        }
-
-        if (tabPool.size >= getStandbyTarget()) break;
-
-        const winsList = Array.isArray(res.wins) && res.wins.length > 0 ? res.wins : [res];
-        let openedAny = false;
-        const openedIds = await Promise.all(
-          winsList.map((w) => spawnPreLockStandbyTabFromWin(w, { fallbackCap: cap, epoch }))
-        );
-        for (const tid of openedIds) {
-          if (tid) openedAny = true;
-        }
-        if (!openedAny) {
-          preLockCooldownUntil = Date.now() + 300;
-          break;
-        }
-      }
-    } finally {
-      preLockPumpRunning = false;
-      if (tabPool.size >= getStandbyTarget()) {
-        preLockStatusText = "";
-      }
-    }
-  }
-
   async function triggerStandbySlotFill() {
     if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
     if (activeRoamTabId !== null || tabPool.size >= getStandbyTarget()) return null;
-    if (canUseStandbyApiPreLock()) {
-      void pumpStandbyApiPreLock();
-      return "prelock";
-    }
     return await spawnNextStandbyListTab();
-  }
-
-  async function reconcilePreLockTabs() {
-    if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
-    const preLockEntries = [];
-    for (const [tid, entry] of tabPool.entries()) {
-      if (entry?.role === "prelock" && !reconcilingPreLockTabIds.has(tid)) {
-        preLockEntries.push({ tabId: tid, entry });
-      }
-    }
-    if (preLockEntries.length === 0) return;
-
-    await Promise.all(
-      preLockEntries.map(async ({ tabId, entry }) => {
-        if (reconcilingPreLockTabIds.has(tabId)) return;
-        reconcilingPreLockTabIds.add(tabId);
-        try {
-          if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
-          if (tabPool.get(tabId)?.role !== "prelock") return;
-
-          const ageMs = Date.now() - (Number(entry.preLockCreatedAt) || 0);
-          if (ageMs > PRELOCK_TAB_TIMEOUT_MS) {
-            // Timed out waiting for Angular to open /detail — convert cleanly or drop so pool never stalls
-            if (activeRoamTabId === null) {
-              tabPool.set(tabId, {
-                tabId,
-                role: "list",
-                stage: "roaming",
-                nik: "",
-                noRegister: "",
-                applicantKey: "",
-              });
-              activeRoamTabId = tabId;
-              resetTransientListRoamState();
-            } else {
-              tabPool.delete(tabId);
-              try {
-                chrome.tabs?.remove?.(tabId)?.catch?.(() => {});
-              } catch {
-                // ignore
-              }
-            }
-            updateMultiTabBadge();
-            return;
-          }
-
-          let stateResp = null;
-          try {
-            stateResp = await chrome.tabs?.sendMessage?.(tabId, {
-              type: "GET_SSCASN_PAGE_STATE",
-              knownDetailKey: "",
-              mode: "slta",
-              autoClaim: false,
-              armFastClaim: { enabled: false },
-              armFastRoam: { enabled: false },
-            });
-          } catch {
-            // Tab still loading Angular / content.js; keep injecting preLock payload into MAIN world
-            if (!entry.preLockDeliveredAt || Date.now() - entry.preLockDeliveredAt > 450) {
-              await deliverPreLockPayloadToTab(tabId);
-            }
-            return;
-          }
-
-          if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
-          if (tabPool.get(tabId)?.role !== "prelock") return;
-          const st = stateResp?.ok ? stateResp.state : null;
-          if (!st) return;
-
-          if (st.pageType === "list") {
-            if (!st.apiDirectBusy && (!entry.preLockDeliveredAt || Date.now() - entry.preLockDeliveredAt > 500)) {
-              await deliverPreLockPayloadToTab(tabId);
-            }
-            return;
-          }
-
-          if (st.pageType === "detail" && st.detailReady) {
-            if (!st.isSltaDetail) {
-              tabPool.delete(tabId);
-              updateMultiTabBadge();
-              return;
-            }
-            const nik = String(
-              st.pageData?.nik ||
-                st.nik ||
-                entry.nik ||
-                (/^\d{16}$/.test(st.applicantKey || "") ? st.applicantKey : "")
-            ).trim();
-            const noRegister = String(st.pageData?.no_register || st.noRegister || entry.noRegister || "").trim();
-            const applicantKey = String(
-              st.applicantKey || nik || noRegister || entry.applicantKey || st.url || `tab:${tabId}`
-            ).trim();
-            tabPool.set(tabId, {
-              tabId,
-              role: "detail",
-              stage: "ocr_queued",
-              nik,
-              noRegister,
-              applicantKey,
-            });
-            triggerAutoNotifSound("found", applicantKey || st.url || `tab:${tabId}`);
-            enqueueSltaOcrTab(tabId, {
-              prioritize: tabId === currentActiveTabId,
-              pageData: st.pageData || null,
-            });
-            updateMultiTabBadge();
-          }
-        } finally {
-          reconcilingPreLockTabIds.delete(tabId);
-        }
-      })
-    );
   }
 
   function handleMultiTabActivated(activeInfo) {
@@ -7565,11 +7069,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       resetActiveSidePanelResults("⏳ Pre-scan OCR Tab ini sedang berjalan...");
       promoteTabInOcrQueue(tabId);
       setActiveOcrLoader("⏳ Pre-scan OCR Tab ini sedang berjalan...");
-      return;
-    }
-    if (poolEntry?.role === "prelock") {
-      if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
-      resetActiveSidePanelResults(`⚡ Pelamar ${modeTag} sudah dikunci via API — membuka halaman detail...`);
       return;
     }
     if (poolEntry?.role === "list") {
@@ -7757,11 +7256,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.getMaxStandbyTabs = getMaxStandbyTabs;
     globalThis.clampStandbyTabCount = clampStandbyTabCount;
     globalThis.spawnNextStandbyListTab = spawnNextStandbyListTab;
-    globalThis.pumpStandbyApiPreLock = pumpStandbyApiPreLock;
-    globalThis.reconcilePreLockTabs = reconcilePreLockTabs;
-    globalThis.deliverPreLockPayloadToTab = deliverPreLockPayloadToTab;
-    globalThis.saveCapturedSltaFilter = saveCapturedSltaFilter;
-    globalThis.clearCapturedSltaFilter = clearCapturedSltaFilter;
     globalThis.normalizeAutoStartUrlInput = normalizeAutoStartUrlInput;
     globalThis.saveAutoStartUrl = saveAutoStartUrl;
     globalThis.loadAutoStartUrlFromServer = loadAutoStartUrlFromServer;
@@ -7802,10 +7296,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     s1HuntLastExhaustedSig = "";
     activeRoamTabId = null;
     multiTabAnchorPromise = null;
-    preLockPumpRunning = false;
-    preLockCooldownUntil = 0;
-    preLockStatusText = "";
-    reconcilingPreLockTabIds.clear();
     abortAllS1Requests();
     if (autoSltaPollTimer) {
       clearInterval(autoSltaPollTimer);
@@ -7817,7 +7307,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       for (const [tid] of tabPool.entries()) {
         if (tid) {
           chrome.tabs?.sendMessage?.(tid, { type: "STOP_FAST_CLAIM" })?.catch?.(() => {});
-          chrome.tabs?.sendMessage?.(tid, { type: "CANCEL_PRELOCK_API" })?.catch?.(() => {});
         }
       }
       clearSltaOcrQueue();
@@ -7877,10 +7366,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       standbyWindowId = null;
       standbyListUrl = "";
       activeRoamTabId = null;
-      preLockPumpRunning = false;
-      preLockCooldownUntil = 0;
-      preLockStatusText = "";
-      reconcilingPreLockTabIds.clear();
       tabPool.clear();
       tabResultsCache.clear();
       pendingDetailCloseByTab.clear();
@@ -8022,7 +7507,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
         }
         await reconcileDetailTabsReturnedToList();
-        await reconcilePreLockTabs();
         if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
         const standbyTarget = getStandbyTarget();
         if (activeRoamTabId === null && tabPool.size < standbyTarget) {
@@ -8031,19 +7515,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
         if (activeRoamTabId === null) {
           updateMultiTabBadge();
-          const openingCount = countPreLockOpeningTabs();
           if (tabPool.size === 0) {
             setAutoSltaStatus("Menunggu tab portal Verifikator SSCASN aktif...");
-          } else if (preLockPumpRunning && preLockStatusText) {
-            setAutoSltaStatus(preLockStatusText);
           } else if (tabPool.size < standbyTarget) {
             setAutoSltaStatus(
-              preLockStatusText ||
-                `⏳ Membuka tab standby (${tabPool.size}/${standbyTarget} tab) — menunggu / coba lagi...`
-            );
-          } else if (openingCount > 0) {
-            setAutoSltaStatus(
-              `⚡ Pool penuh (${tabPool.size}/${standbyTarget} tab) — ${openingCount} tab pre-lock sedang membuka /detail paralel...`
+              `⏳ Membuka tab standby (${tabPool.size}/${standbyTarget} tab) — menunggu / coba lagi...`
             );
           } else {
             setAutoSltaStatus(
@@ -8132,10 +7608,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           excludeNiks,
           excludeRegs,
           previousNiks: prevNiksForGuard,
-          pickOrder: autoPickOrder,
-          genderFilter: autoGenderFilter,
-          rapidBurst: Boolean(autoRapidBurstEnabled),
-          apiDirect: koreksiOnly ? false : Boolean(autoApiDirectEnabled),
           autoClaim:
             allowFastClaimArm &&
             !(autoSltaAwaitingRefreshUntil > 0 && Date.now() >= autoSltaAwaitingRefreshUntil),
@@ -8157,9 +7629,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
       if (!stateResp?.ok || !stateResp.state) return;
       const st = stateResp.state;
-      if (st.capturedSltaFilter && autoMode === "slta") {
-        saveCapturedSltaFilter(st.capturedSltaFilter);
-      }
 
       if (st.pageType === "list") {
         autoStartNavUntil = 0;
@@ -8267,15 +7736,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
 
         if (st.autoClaimed?.ok) {
-          return;
-        }
-
-        if (st.apiHookMissing && autoApiDirectEnabled && !koreksiOnly) {
-          void ensureApiHookInjectedInTab(targetTabId);
-        }
-
-        if (st.apiDirectBusy) {
-          setAutoSltaStatus(st.apiDirectStatus || "⚡ Mode API Langsung (0ms) sedang mengunci pelamar...");
           return;
         }
 
@@ -8486,17 +7946,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
         s1HuntUnchangedRefreshCount = 0;
         s1HuntLastExhaustedSig = "";
-        if (!autoApiDirectEnabled) {
-          const skipCount = autoSltaSkippedNiks.size;
-          const tryPrefix = skipCount > 0 ? `kartu #${skipCount + 1}` : "teratas";
-          setAutoSltaStatus(
-            isS1
-              ? `Membuka peserta S-1 Umum ${tryPrefix}...`
-              : `Membuka peserta SLTA Umum ${tryPrefix}...`
-          );
-        } else if (st.apiDirectStatus) {
-          setAutoSltaStatus(st.apiDirectStatus);
-        }
+        const skipCount = autoSltaSkippedNiks.size;
+        const tryPrefix = skipCount > 0 ? `kartu #${skipCount + 1}` : "teratas";
+        setAutoSltaStatus(
+          isS1
+            ? `Membuka peserta S-1 Umum ${tryPrefix}...`
+            : `Membuka peserta SLTA Umum ${tryPrefix}...`
+        );
         await claimTopApplicantOnList(targetTabId, { isS1, topNikFallback: topNik });
         return;
       }
@@ -8632,13 +8088,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           activeRoamTabId = null;
           resetTransientListRoamState();
           updateMultiTabBadge();
-          const fillMode = await triggerStandbySlotFill();
-          if (fillMode === "prelock") {
-            setAutoSltaStatus(
-              preLockStatusText ||
-                `⚡ Pelamar ${modeTag} ditemukan (${tabPool.size}/${standbyTarget} tab) — langsung Pre-Lock API paralel...`
-            );
-          } else if (activeRoamTabId !== null) {
+          await triggerStandbySlotFill();
+          if (activeRoamTabId !== null) {
             setAutoSltaStatus(
               `⚡ Pelamar ${modeTag} ditemukan (${tabPool.size}/${standbyTarget} tab) — membuka tab standby berikutnya...`
             );
@@ -9165,27 +8616,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         return;
       }
       applyFastRoamEvent(msg);
-    } else if (msg?.type === "SSCASN_API_FILTER_CAPTURED" && msg.mode === "slta") {
-      saveCapturedSltaFilter(msg);
-      if (
-        autoMode === "slta" &&
-        autoSltaEnabled &&
-        isMultiTabSltaActive() &&
-        activeRoamTabId === null &&
-        tabPool.size < getStandbyTarget()
-      ) {
-        void triggerStandbySlotFill();
-      }
-    } else if (msg?.type === "SSCASN_API_BONUS_LOCK_WON" && autoSltaEnabled) {
-      if (isMultiTabSltaActive() && autoApiDirectEnabled && tabPool.size < getStandbyTarget()) {
-        if (!standbyListUrl && sender?.tab?.url) {
-          standbyListUrl = autoStartUrl || deriveListUrlFromDetail(sender.tab.url);
-        }
-        void spawnPreLockStandbyTabFromWin(msg, {
-          fallbackCap: getValidCapturedSltaFilter(),
-          epoch: multiTabSessionEpoch,
-        });
-      }
     }
   });
 
@@ -9207,16 +8637,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       return;
     }
     const poolEntry = tabPool.get(tabId);
-    if (!poolEntry) return;
-    if (poolEntry.role === "prelock") {
-      if (changeInfo?.url && /\/detail(?:[/?#]|$)/i.test(changeInfo.url)) {
-        void reconcilePreLockTabs();
-      } else if (changeInfo?.status === "loading" || changeInfo?.status === "complete" || changeInfo?.url) {
-        void deliverPreLockPayloadToTab(tabId);
-      }
-      return;
-    }
-    if (!changeInfo?.url || poolEntry.role !== "detail") return;
+    if (!poolEntry || !changeInfo?.url || poolEntry.role !== "detail") return;
     if (/bkn\.go\.id/i.test(changeInfo.url) && !/\/detail(?:[/?#]|$)/i.test(changeInfo.url)) {
       void reconcileDetailTabsReturnedToList({ onlyTabIds: [tabId], onUpdatedUrl: changeInfo.url });
     }
@@ -9253,8 +8674,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoSltaMultiTab",
       "autoSltaStandbyCount",
       "autoS1StandbyCount",
-      "autoPickOrder",
-      "verdokCapturedSltaFilter",
       "autoStartUrl",
       DAILY_COUNTER_STORAGE_KEY,
     ],
@@ -9325,20 +8744,6 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       autoSltaMultiTabEnabled = Boolean(res?.autoSltaMultiTab);
       autoSltaStandbyTarget = clampStandbyTabCount(res?.autoSltaStandbyCount, "slta");
       autoS1StandbyTarget = clampStandbyTabCount(res?.autoS1StandbyCount, "s1");
-      autoRapidBurstEnabled = false;
-      autoApiDirectEnabled = false;
-      autoPickOrderExplicit = typeof res?.autoPickOrder === "string" && Boolean(res.autoPickOrder.trim());
-      autoPickOrder = autoPickOrderExplicit
-        ? normalizeAutoPickOrder(res?.autoPickOrder)
-        : "top";
-      autoGenderFilter = "auto";
-      if (
-        res?.verdokCapturedSltaFilter?.filterVersion === SLTA_FILTER_CACHE_VERSION &&
-        res?.verdokCapturedSltaFilter?.filterReq?.url &&
-        res?.verdokCapturedSltaFilter?.filterReq?.bodyText
-      ) {
-        capturedSltaFilter = res.verdokCapturedSltaFilter;
-      }
       if ($("chkS1TmsHunt")) $("chkS1TmsHunt").checked = s1TmsHuntEnabled;
       if ($("chkS1TmsHunt1Page")) $("chkS1TmsHunt1Page").checked = s1TmsHunt1Page;
       if ($("chkS1TmsHuntBiodata")) $("chkS1TmsHuntBiodata").checked = s1TmsHuntBiodata;

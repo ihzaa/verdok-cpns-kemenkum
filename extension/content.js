@@ -119,8 +119,6 @@
     excludeRegs: [],
     previousNiks: [],
     emptyState: false,
-    pickOrder: "top",
-    rapidBurst: false,
     armedAt: 0,
   };
   let fastClaimClickGuardUntil = 0;
@@ -133,42 +131,8 @@
     excludeRegs: [],
     persistentExcludeNiks: [],
     allowAutoRefresh: true,
-    pickOrder: "top",
-    rapidBurst: false,
     lastClickedNik: "",
   };
-  const RAPID_BURST_STEP_MS = 85;
-  const RAPID_BURST_SETTLE_MS = 280;
-  let rapidBurstTimer = null;
-  let rapidBurstActive = false;
-  let rapidBurstRunId = 0;
-  let apiDirectConfig = {
-    enabled: false,
-    mode: "slta",
-    targetJabatan: "ALL_S1",
-    excludeNiks: [],
-    excludeRegs: [],
-    pickOrder: "random",
-    genderFilter: "auto",
-    rapidBurst: true,
-    allowAutoRefresh: true,
-    maxExtraWins: 0,
-  };
-  let apiDirectBatchInFlight = false;
-  let apiDirectBatchStartedAt = 0;
-  let apiDirectStartLoopAt = 0;
-  let apiDirectStartLoopWaitSince = 0;
-  let apiHookPongAt = 0;
-  let apiHookPingSentAt = 0;
-  let apiHookFirstPingAt = 0;
-  const API_DIRECT_BATCH_MAX_MS = 12000;
-  const API_PRELOCK_WON_TTL_MS = 45000;
-  let apiDirectStatusText = "";
-  let apiDirectWonTarget = null;
-  let apiDirectWonRetryTimer = null;
-  let lastCapturedSltaFilter = null;
-  const pendingPreLockResolvers = new Map();
-  let preLockReqSeq = 0;
   const LOCK_BADGE_CLASS = "verdok-lock-badge";
   const LOCKED_CARD_TTL_MS = 5 * 60 * 1000;
   const lockedCardInfoByKey = new Map(); // nik or noRegister -> { lockedBy, message, at }
@@ -2763,18 +2727,13 @@
       if (hasAddedElement && lockedCardInfoByKey.size > 0) {
         applyLockBadgesToVisibleCards();
       }
-      if (apiDirectWonTarget) {
-        tryClickApiWonCard();
-      }
-      if (hasAddedElement && fastRoamConfig.enabled && fastRoamConfig.lastClickedNik && !apiDirectBatchInFlight && !apiDirectWonTarget) {
+      if (hasAddedElement && fastRoamConfig.enabled && fastRoamConfig.lastClickedNik) {
         tryFastRoamOnListError();
       }
-      if (fastClaimConfig.enabled && !apiDirectBatchInFlight && !apiDirectWonTarget) {
+      if (fastClaimConfig.enabled) {
         tryFastClaimOnList("observer");
       }
     } else if (isDetailPageUrl()) {
-      stopRapidBurstSweep();
-      clearApiDirectRuntime({ disableHook: true });
       disarmFastClaim();
       disarmFastRoam();
       fastClaimClickGuardUntil = 0;
@@ -12049,8 +12008,6 @@
 
     if (msg?.type === "STOP_FAST_CLAIM") {
       try {
-        stopRapidBurstSweep();
-        clearApiDirectRuntime({ disableHook: true });
         disarmFastClaim();
         disarmFastRoam();
         sendResponse({ ok: true });
@@ -12060,83 +12017,8 @@
       return true;
     }
 
-    if (msg?.type === "PRELOCK_ONE_SLTA_APPLICANT") {
-      try {
-        const requestId = `pl_${Date.now()}_${++preLockReqSeq}`;
-        const timeoutMs = Math.max(4000, Math.min(30000, Number(msg.timeoutMs) || 25000));
-        const timer = setTimeout(() => {
-          const entry = pendingPreLockResolvers.get(requestId);
-          if (!entry) return;
-          pendingPreLockResolvers.delete(requestId);
-          entry.resolve({ ok: false, code: "timeout", error: "Timeout pre-lock API SSCASN" });
-        }, timeoutMs);
-        pendingPreLockResolvers.set(requestId, {
-          timer,
-          resolve: (res) => {
-            try {
-              sendResponse(res);
-            } catch {
-              // channel already closed
-            }
-          },
-        });
-        window.postMessage(
-          {
-            source: "verdok-content",
-            type: "VERDOK_API_PRELOCK_RUN",
-            requestId,
-            filterReq: msg.filterReq || null,
-            apiBase: msg.apiBase || "",
-            mode: msg.mode || "slta",
-            targetJabatan: msg.targetJabatan || "ALL_S1",
-            pickOrder: normalizePickOrder(msg.pickOrder),
-            genderFilter: normalizeGenderFilter(msg.genderFilter),
-            excludeNiks: Array.isArray(msg.excludeNiks) ? msg.excludeNiks : [],
-            excludeRegs: Array.isArray(msg.excludeRegs) ? msg.excludeRegs : [],
-            maxSweeps: Number(msg.maxSweeps) || 25,
-            maxWins: Number(msg.maxWins) || 1,
-            pollDelayMs: Number.isFinite(Number(msg.pollDelayMs)) ? Number(msg.pollDelayMs) : 60,
-          },
-          "*"
-        );
-      } catch (err) {
-        sendResponse({ ok: false, error: String(err) });
-      }
-      return true;
-    }
-
-    if (msg?.type === "CANCEL_PRELOCK_API") {
-      try {
-        window.postMessage({ source: "verdok-content", type: "VERDOK_API_PRELOCK_CANCEL" }, "*");
-        for (const [reqId, entry] of pendingPreLockResolvers.entries()) {
-          clearTimeout(entry.timer);
-          pendingPreLockResolvers.delete(reqId);
-          entry.resolve({ ok: false, cancelled: true, error: "Pre-lock dibatalkan." });
-        }
-        sendResponse({ ok: true });
-      } catch (err) {
-        sendResponse({ ok: false, error: String(err) });
-      }
-      return true;
-    }
-
-    if (msg?.type === "INSTALL_PRELOCK_PAYLOAD") {
-      try {
-        window.postMessage(
-          { source: "verdok-content", type: "VERDOK_API_INSTALL_PRELOCK", payload: msg.payload || null },
-          "*"
-        );
-        sendResponse({ ok: true });
-      } catch (err) {
-        sendResponse({ ok: false, error: String(err) });
-      }
-      return true;
-    }
-
     if (msg?.type === "CLEAR_PENDING_DETAIL_CLOSE") {
       try {
-        stopRapidBurstSweep();
-        clearApiDirectRuntime({ disableHook: true });
         disarmFastClaim();
         disarmFastRoam();
         clearPendingDetailClose({ notify: false });
@@ -12153,9 +12035,6 @@
           clickTopSltaVerifikasi({
             excludeNiks: msg.excludeNiks || [],
             excludeRegs: msg.excludeRegs || [],
-            pickOrder: msg.pickOrder,
-            rapidBurst: Boolean(msg.rapidBurst),
-            apiDirect: Boolean(msg.apiDirect),
           })
         );
       } catch (err) {
@@ -12171,9 +12050,6 @@
             koreksiOnly: Boolean(msg.koreksiOnly),
             excludeNiks: msg.excludeNiks || [],
             excludeRegs: msg.excludeRegs || [],
-            pickOrder: msg.pickOrder,
-            rapidBurst: Boolean(msg.rapidBurst),
-            apiDirect: Boolean(msg.apiDirect),
           })
         );
       } catch (err) {
@@ -12982,418 +12858,10 @@
     };
   }
 
-  function normalizePickOrder(order) {
-    const raw = String(order || "").toLowerCase().trim();
-    if (raw === "random" || raw === "bottom") return raw;
-    return "top";
-  }
-
-  function normalizeGenderFilter(val) {
-    const raw = String(val ?? "").toLowerCase().trim();
-    if (raw === "1" || raw === "l" || raw === "laki" || raw === "laki-laki" || raw === "male") return "1";
-    if (raw === "2" || raw === "p" || raw === "perempuan" || raw === "female") return "2";
-    if (raw === "all" || raw === "semua" || raw === "off" || raw === "none") return "all";
-    return "auto";
-  }
-
-  function formatGenderSliceTag(slice) {
-    const s = String(slice || "").trim();
-    if (s === "1") return " [JK: Laki-laki]";
-    if (s === "2") return " [JK: Perempuan]";
-    return "";
-  }
-
-  function orderCardsByPickOrder(cards, pickOrder = "top") {
-    if (!Array.isArray(cards) || cards.length <= 1) return Array.isArray(cards) ? cards.slice() : [];
-    const mode = normalizePickOrder(pickOrder);
-    if (mode === "bottom") return cards.slice().reverse();
-    if (mode === "random") {
-      const arr = cards.slice();
-      for (let i = arr.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = arr[i];
-        arr[i] = arr[j];
-        arr[j] = tmp;
-      }
-      return arr;
-    }
-    return cards.slice();
-  }
-
-  function stopRapidBurstSweep() {
-    if (rapidBurstTimer) {
-      clearTimeout(rapidBurstTimer);
-      rapidBurstTimer = null;
-    }
-    rapidBurstActive = false;
-    rapidBurstRunId += 1;
-  }
-
-  function getApiWonTargetTtlMs(target) {
-    return target?.preLocked ? API_PRELOCK_WON_TTL_MS : 10000;
-  }
-
-  function reportCapturedSltaFilter(data, allowDeferredRecheck = true) {
-    if (!data || !data.filterReq || !data.filterReq.url || !data.filterReq.bodyText) return;
-    const emitNow = () => {
-      if (!isListPageUrl() || !isSltaUmumFilterActive()) return false;
-      const captured = {
-        filterReq: {
-          url: String(data.filterReq.url),
-          bodyText: String(data.filterReq.bodyText),
-          contentType: String(data.filterReq.contentType || "application/json"),
-          capturedAt: Date.now(),
-        },
-        apiBase: String(data.apiBase || ""),
-        filterResponseTemplate: String(data.filterResponseTemplate || "[]"),
-        listUrl: String(window.location.href || "").split(/[?#]/)[0].replace(/\/+$/, ""),
-        capturedAt: Date.now(),
-      };
-      lastCapturedSltaFilter = captured;
-      try {
-        Promise.resolve(
-          chrome?.runtime?.sendMessage?.({
-            type: "SSCASN_API_FILTER_CAPTURED",
-            mode: "slta",
-            ...captured,
-          })
-        ).catch(() => {});
-      } catch {
-        // ignore in isolated test harnesses
-      }
-      return true;
-    };
-    if (!emitNow() && allowDeferredRecheck) {
-      setTimeout(() => {
-        emitNow();
-      }, 260);
-    }
-  }
-
-  function isApiHookMissingNow() {
-    return Boolean(apiHookPongAt === 0 && apiHookFirstPingAt > 0 && Date.now() - apiHookFirstPingAt > 600);
-  }
-
-  function isApiDirectBusy() {
-    if (apiDirectBatchInFlight && Date.now() - apiDirectBatchStartedAt >= API_DIRECT_BATCH_MAX_MS) {
-      apiDirectBatchInFlight = false;
-      apiDirectBatchStartedAt = 0;
-      apiDirectStartLoopWaitSince = 0;
-      try {
-        window.postMessage({ source: "verdok-content", type: "VERDOK_API_CANCEL" }, "*");
-      } catch {
-        // ignore in isolated test harnesses
-      }
-    }
-    if (apiDirectWonTarget && Date.now() - (apiDirectWonTarget.wonAt || 0) > getApiWonTargetTtlMs(apiDirectWonTarget)) {
-      apiDirectWonTarget = null;
-    }
-    return Boolean(apiDirectBatchInFlight || apiDirectWonTarget);
-  }
-
-  function clearApiDirectRuntime(opts = {}) {
-    apiDirectBatchInFlight = false;
-    apiDirectBatchStartedAt = 0;
-    apiDirectStartLoopAt = 0;
-    apiDirectStartLoopWaitSince = 0;
-    apiDirectStatusText = "";
-    apiDirectWonTarget = null;
-    if (apiDirectWonRetryTimer) {
-      clearTimeout(apiDirectWonRetryTimer);
-      apiDirectWonRetryTimer = null;
-    }
-    if (opts.disableHook) {
-      apiDirectConfig.enabled = false;
-      try {
-        window.postMessage({ source: "verdok-content", type: "VERDOK_API_SYNC_CONFIG", config: { ...apiDirectConfig, enabled: false } }, "*");
-        window.postMessage({ source: "verdok-content", type: "VERDOK_API_CANCEL" }, "*");
-      } catch {
-        // ignore in isolated test harnesses
-      }
-    }
-  }
-
-  function pingApiHook(force = false) {
-    if (!force && apiHookPongAt > 0) return;
-    if (Date.now() - apiHookPingSentAt < 250) return;
-    const now = Date.now();
-    apiHookPingSentAt = now;
-    if (apiHookPongAt === 0 && apiHookFirstPingAt === 0) {
-      apiHookFirstPingAt = now;
-    }
-    try {
-      window.postMessage({ source: "verdok-content", type: "VERDOK_API_PING" }, "*");
-    } catch {
-      // ignore in isolated test harnesses
-    }
-  }
-
-  function triggerApiDirectLoop(opts = {}) {
-    stopRapidBurstSweep();
-    disarmFastClaim();
-    pingApiHook();
-    if (isApiHookMissingNow()) {
-      apiDirectStatusText = "⚠️ Hook API belum aktif di tab ini — mencoba mengaktifkan otomatis (atau tekan F5)...";
-      return { hookMissing: true };
-    }
-    if (opts?.ensureEnabled && !apiDirectConfig.enabled) {
-      apiDirectConfig = { ...apiDirectConfig, enabled: true };
-      try {
-        window.postMessage(
-          { source: "verdok-content", type: "VERDOK_API_SYNC_CONFIG", config: apiDirectConfig },
-          "*"
-        );
-      } catch {
-        // ignore in isolated test harnesses
-      }
-    }
-    const now = Date.now();
-    if (!apiDirectStartLoopWaitSince) {
-      apiDirectStartLoopWaitSince = now;
-    }
-    if (now - apiDirectStartLoopAt < 300) return { hookMissing: false };
-    apiDirectStartLoopAt = now;
-    const stalled = now - apiDirectStartLoopWaitSince >= 2000;
-    try {
-      if (stalled) {
-        apiDirectStartLoopWaitSince = now;
-        window.postMessage({ source: "verdok-content", type: "VERDOK_API_CANCEL" }, "*");
-        window.postMessage(
-          { source: "verdok-content", type: "VERDOK_API_SYNC_CONFIG", config: { ...apiDirectConfig, enabled: true } },
-          "*"
-        );
-        pingApiHook(true);
-      }
-      window.postMessage(
-        {
-          source: "verdok-content",
-          type: "VERDOK_API_START_LOOP",
-          forceEnable: Boolean(opts?.ensureEnabled || stalled),
-          forceRestart: stalled,
-        },
-        "*"
-      );
-    } catch {
-      // ignore in isolated test harnesses
-    }
-    return { hookMissing: false };
-  }
-
-  function syncApiDirectBridge(cfg) {
-    const nextEnabled = Boolean(cfg && cfg.enabled && cfg.apiDirect);
-    apiDirectConfig = {
-      enabled: nextEnabled,
-      mode: cfg?.mode === "s1" ? "s1" : "slta",
-      targetJabatan: cfg?.targetJabatan || "ALL_S1",
-      excludeNiks: Array.isArray(cfg?.excludeNiks) ? cfg.excludeNiks.slice() : [],
-      excludeRegs: Array.isArray(cfg?.excludeRegs) ? cfg.excludeRegs.slice() : [],
-      pickOrder: normalizePickOrder(cfg?.pickOrder),
-      genderFilter: normalizeGenderFilter(cfg?.genderFilter),
-      rapidBurst: false,
-      allowAutoRefresh: cfg?.allowAutoRefresh !== false,
-      maxExtraWins:
-        Number.isFinite(Number(cfg?.maxExtraWins)) && Number(cfg.maxExtraWins) >= 0
-          ? Math.min(19, Math.floor(Number(cfg.maxExtraWins)))
-          : 0,
-      sharedFilterReq: cfg?.sharedFilterReq || null,
-      sharedApiBase: cfg?.sharedApiBase || "",
-      sharedFilterResponseTemplate: cfg?.sharedFilterResponseTemplate || "",
-    };
-    if (nextEnabled) {
-      stopRapidBurstSweep();
-      pingApiHook();
-    } else if (!apiDirectWonTarget?.preLocked) {
-      apiDirectBatchInFlight = false;
-      apiDirectStatusText = "";
-      apiDirectWonTarget = null;
-      if (apiDirectWonRetryTimer) {
-        clearTimeout(apiDirectWonRetryTimer);
-        apiDirectWonRetryTimer = null;
-      }
-    }
-    try {
-      window.postMessage(
-        { source: "verdok-content", type: "VERDOK_API_SYNC_CONFIG", config: apiDirectConfig },
-        "*"
-      );
-    } catch {
-      // ignore in isolated test harnesses
-    }
-  }
-
-  function tryClickApiWonCard() {
-    const target = apiDirectWonTarget;
-    if (!target) return false;
-    const wonTtl = getApiWonTargetTtlMs(target);
-    if (!isListPageUrl() || Date.now() - (target.wonAt || 0) > wonTtl) {
-      apiDirectWonTarget = null;
-      if (apiDirectWonRetryTimer) {
-        clearTimeout(apiDirectWonRetryTimer);
-        apiDirectWonRetryTimer = null;
-      }
-      return false;
-    }
-    const allCards = findApplicantCards();
-    let match = allCards.find((c) => {
-      if (!c?.el || c.el.offsetParent === null) return false;
-      if (c.el.classList.contains("verdok-card-khusus") || c.el.dataset?.verdokIsUmum === "0") return false;
-      if (target.nik && c.nik && String(c.nik) === String(target.nik)) return true;
-      if (target.noRegister && c.noRegister && String(c.noRegister) === String(target.noRegister)) return true;
-      return false;
-    });
-    // For Standby Pre-Lock tabs: if Angular already finished rendering an unfiltered list
-    // before our payload arrived (allCards.length > 0), or if DOM is still empty after 1.2s,
-    // click Refresh ONCE so api_hook.js intercepts POST /filter at 0ms and renders ONLY the winning SLTA UMUM card.
-    if (
-      !match &&
-      target.preLocked &&
-      !target.refreshedForCarrier &&
-      (allCards.length > 0 || Date.now() - (target.wonAt || 0) >= 1200)
-    ) {
-      const refreshAttempt = clickSscasnRefreshButton();
-      if (refreshAttempt?.ok) {
-        target.refreshedForCarrier = true;
-        return false;
-      }
-    }
-    // Direct API Loop may win a newly fetched applicant whose card isn't in Angular's current DOM.
-    // Click any visible UMUM VERIFIKASI button as a carrier while well inside WON_LOCK_TTL_MS:
-    // api_hook.js intercepts GET /take-detail/* BEFORE it leaves the browser and replays the winning 200 payload.
-    const carrierTtl = target.preLocked ? API_PRELOCK_WON_TTL_MS - 3000 : 8000;
-    if (!match && target.viaDirectLoop && Date.now() - (target.wonAt || 0) < carrierTtl) {
-      match = allCards.find((c) => {
-        if (!c?.el || c.el.offsetParent === null) return false;
-        if (c.el.classList.contains("verdok-card-khusus") || c.el.dataset?.verdokIsUmum === "0") return false;
-        const btn = Array.from(c.el.querySelectorAll("button, a")).find(
-          (b) => /^\s*VERIFIKASI\s*$/i.test(b.innerText || "") && b.offsetParent !== null && !b.disabled
-        );
-        return Boolean(btn);
-      });
-    }
-    // If DOM currently has 0 cards (empty state), click Refresh once so api_hook.js replays
-    // [wonLockCache.winningItem] into Angular and renders the exact winning card at 0ms.
-    if (!match && allCards.length === 0 && !target.refreshedForCarrier) {
-      target.refreshedForCarrier = true;
-      clickSscasnRefreshButton();
-      return false;
-    }
-    if (!match) return false;
-
-    const btn = Array.from(match.el.querySelectorAll("button, a")).find(
-      (b) => /^\s*VERIFIKASI\s*$/i.test(b.innerText || "") && b.offsetParent !== null && !b.disabled
-    );
-    if (!btn) return false;
-    const label = (btn.innerText || "").trim();
-    if (/SUBMIT|SIMPAN|TUTUP|KUNCI/i.test(label)) return false;
-
-    apiDirectWonTarget = null;
-    if (apiDirectWonRetryTimer) {
-      clearTimeout(apiDirectWonRetryTimer);
-      apiDirectWonRetryTimer = null;
-    }
-    stopRapidBurstSweep();
-    disarmFastClaim();
-    resetHandledListErrorState();
-    fastClaimClickGuardUntil = Date.now() + FAST_CLAIM_CLICK_GUARD_MS;
-    btn.click();
-    const claimInfo = {
-      ok: true,
-      nik: target.nik || match.nik || "",
-      noRegister: target.noRegister || match.noRegister || "",
-      clickedAt: Date.now(),
-      via: "api_direct",
-    };
-    pendingAutoClaimResult = claimInfo;
-    try {
-      Promise.resolve(
-        chrome?.runtime?.sendMessage?.({
-          type: "SSCASN_FAST_CLAIMED",
-          ...claimInfo,
-        })
-      ).catch(() => {});
-    } catch {
-      // ignore
-    }
-    return true;
-  }
-
-  function scheduleApiWonCardRetries() {
-    if (apiDirectWonRetryTimer) clearTimeout(apiDirectWonRetryTimer);
-    let tries = 0;
-    const tick = () => {
-      apiDirectWonRetryTimer = null;
-      if (!apiDirectWonTarget) return;
-      if (tryClickApiWonCard()) return;
-      tries += 1;
-      const maxTries = apiDirectWonTarget?.preLocked ? 400 : 60;
-      const delayMs = apiDirectWonTarget?.preLocked && tries > 60 ? 80 : 25;
-      if (tries < maxTries && apiDirectWonTarget && isListPageUrl()) {
-        apiDirectWonRetryTimer = setTimeout(tick, delayMs);
-      }
-    };
-    apiDirectWonRetryTimer = setTimeout(tick, 20);
-  }
-
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("message", (ev) => {
       if (ev.source !== window || !ev.data || ev.data.source !== "verdok-api-hook") return;
-      if (ev.data.type === "VERDOK_API_PONG") {
-        apiHookPongAt = Date.now();
-        apiHookFirstPingAt = 0;
-        if (ev.data.filterReq) {
-          reportCapturedSltaFilter(ev.data, false);
-        }
-        if (ev.data.batchRunning && !apiDirectBatchInFlight && !apiDirectWonTarget && isListPageUrl()) {
-          try {
-            window.postMessage({ source: "verdok-content", type: "VERDOK_API_CANCEL" }, "*");
-          } catch {
-            // ignore
-          }
-        }
-        if (ev.data.wonLockTarget && !apiDirectWonTarget && isListPageUrl()) {
-          apiDirectWonTarget = {
-            id: ev.data.wonLockTarget.id || "",
-            nik: ev.data.wonLockTarget.nik || "",
-            noRegister: ev.data.wonLockTarget.noRegister || "",
-            nama: ev.data.wonLockTarget.nama || "",
-            viaDirectLoop: Boolean(ev.data.wonLockTarget.viaDirectLoop),
-            preLocked: Boolean(ev.data.wonLockTarget.preLocked),
-            wonAt: Number(ev.data.wonLockTarget.wonAt) || Date.now(),
-          };
-          apiDirectStatusText = `⚡ [Pre-Lock 0ms] NIK ${apiDirectWonTarget.nik || apiDirectWonTarget.id || ""} — membuka detail...`;
-          if (!tryClickApiWonCard()) {
-            scheduleApiWonCardRetries();
-          }
-        }
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_FILTER_CAPTURED") {
-        apiHookPongAt = Date.now();
-        reportCapturedSltaFilter(ev.data, true);
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_PRELOCK_RESULT") {
-        apiHookPongAt = Date.now();
-        const reqId = String(ev.data.requestId || "");
-        const entry = pendingPreLockResolvers.get(reqId);
-        if (entry) {
-          clearTimeout(entry.timer);
-          pendingPreLockResolvers.delete(reqId);
-          entry.resolve(ev.data);
-        }
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_DIAG") {
-        apiHookPongAt = Date.now();
-        apiHookFirstPingAt = 0;
-        apiDirectStartLoopWaitSince = 0;
-        if (ev.data.message) {
-          apiDirectStatusText = `⚠️ [API] ${ev.data.message}`;
-        }
-        return;
-      }
       if (ev.data.type === "VERDOK_API_AUTH_ISSUE") {
-        apiHookPongAt = Date.now();
         try {
           chrome.runtime?.sendMessage?.({
             type: "SSO_RELOGIN_API_SIGNAL",
@@ -13407,7 +12875,6 @@
         return;
       }
       if (ev.data.type === "VERDOK_API_AUTH_OK") {
-        apiHookPongAt = Date.now();
         try {
           chrome.runtime?.sendMessage?.({
             type: "SSO_RELOGIN_API_OK",
@@ -13419,8 +12886,6 @@
         return;
       }
       if (ev.data.type === "VERDOK_API_CARD_LOCKED") {
-        apiHookPongAt = Date.now();
-        if (apiDirectBatchInFlight) apiDirectBatchStartedAt = Date.now();
         recordLockedCard({
           nik: ev.data.nik || "",
           noRegister: ev.data.noRegister || "",
@@ -13430,8 +12895,6 @@
         return;
       }
       if (ev.data.type === "VERDOK_API_CARDS_LOCKED") {
-        apiHookPongAt = Date.now();
-        if (apiDirectBatchInFlight) apiDirectBatchStartedAt = Date.now();
         const items = Array.isArray(ev.data.items) ? ev.data.items : [];
         let changed = false;
         for (const it of items) {
@@ -13448,128 +12911,6 @@
           }
         }
         if (changed) applyLockBadgesToVisibleCards();
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_BATCH_START") {
-        apiHookPongAt = Date.now();
-        apiHookFirstPingAt = 0;
-        apiDirectStartLoopWaitSince = 0;
-        stopRapidBurstSweep();
-        disarmFastClaim();
-        apiDirectBatchInFlight = true;
-        apiDirectBatchStartedAt = Date.now();
-        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 1}/${ev.data.maxSweeps || 60} — mencari pelamar bebas tanpa Refresh DOM...`;
-        apiDirectWonTarget = null;
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_SWEEP_RETRY") {
-        apiHookPongAt = Date.now();
-        apiHookFirstPingAt = 0;
-        apiDirectStartLoopWaitSince = 0;
-        stopRapidBurstSweep();
-        disarmFastClaim();
-        apiDirectBatchInFlight = true;
-        apiDirectBatchStartedAt = Date.now();
-        const whoLocked = extractLockerNameFromText(ev.data.errorText);
-        const reasonSummary = whoLocked ? `terakhir dikunci ${whoLocked}` : (ev.data.errorText || "mencari pelamar bebas");
-        const genderTag = formatGenderSliceTag(ev.data.genderSlice);
-        apiDirectStatusText = `⚡ [API 0ms] Sweep #${ev.data.sweep || 2}/${ev.data.maxSweeps || 60}${genderTag} (refresh API di background) — ${reasonSummary}...`;
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_BONUS_LOCK_WON") {
-        apiHookPongAt = Date.now();
-        try {
-          Promise.resolve(
-            chrome?.runtime?.sendMessage?.({
-              type: "SSCASN_API_BONUS_LOCK_WON",
-              id: ev.data.id || "",
-              nik: ev.data.nik || "",
-              noRegister: ev.data.noRegister || "",
-              nama: ev.data.nama || "",
-              winningItem: ev.data.winningItem || null,
-              responseText: ev.data.responseText || "",
-              filterResponseTemplate: ev.data.filterResponseTemplate || "[]",
-              filterReq: ev.data.filterReq || null,
-              apiBase: ev.data.apiBase || "",
-              sweep: ev.data.sweep || 1,
-              genderSlice: ev.data.genderSlice || "",
-            })
-          ).catch(() => {});
-        } catch {
-          // ignore messaging errors in isolated harnesses
-        }
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_NEED_FILTER_CAPTURE") {
-        apiHookPongAt = Date.now();
-        apiHookFirstPingAt = 0;
-        apiDirectStartLoopWaitSince = 0;
-        if (!isListPageUrl() || getActivePendingDetailClose() || !apiDirectConfig.enabled) return;
-        const refreshSnap = getRefreshTrackSnapshot();
-        if (refreshSnap.refreshPending) return;
-        apiDirectStatusText = "⚡ [API 0ms] Menangkap payload filter UMUM (1x Refresh)...";
-        clickSscasnRefreshButton();
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_LOCK_WON") {
-        apiHookPongAt = Date.now();
-        apiHookFirstPingAt = 0;
-        apiDirectStartLoopWaitSince = 0;
-        apiDirectBatchInFlight = false;
-        apiDirectBatchStartedAt = 0;
-        const wonGenderTag = formatGenderSliceTag(ev.data.genderSlice);
-        apiDirectStatusText = ev.data.preLocked
-          ? `⚡ [Pre-Lock 0ms] NIK ${ev.data.nik || ev.data.id || ""} — membuka detail...`
-          : `⚡ [API 0ms] Menang lock NIK ${ev.data.nik || ev.data.id || ""} (Sweep #${ev.data.sweep || 1}${wonGenderTag}) — membuka detail...`;
-        apiDirectWonTarget = {
-          id: ev.data.id || "",
-          nik: ev.data.nik || "",
-          noRegister: ev.data.noRegister || "",
-          nama: ev.data.nama || "",
-          viaDirectLoop: Boolean(ev.data.viaDirectLoop),
-          preLocked: Boolean(ev.data.preLocked),
-          wonAt: Date.now(),
-        };
-        if (!tryClickApiWonCard()) {
-          scheduleApiWonCardRetries();
-        }
-        return;
-      }
-      if (ev.data.type === "VERDOK_API_ALL_FAILED") {
-        apiHookPongAt = Date.now();
-        apiHookFirstPingAt = 0;
-        apiDirectStartLoopWaitSince = 0;
-        apiDirectBatchInFlight = false;
-        apiDirectBatchStartedAt = 0;
-        apiDirectStatusText = "";
-        apiDirectWonTarget = null;
-        if (!isListPageUrl() || getActivePendingDetailClose()) return;
-        markAllVisibleListErrorsHandled({ fromAck: true });
-        fastClaimClickGuardUntil = 0;
-        const errText = ev.data.errorText || "Semua kartu di halaman ini terkunci (API)";
-        const prevNiks = Array.isArray(ev.data.allNiks) ? ev.data.allNiks.slice() : [];
-        if (ev.data.allowAutoRefresh !== false && apiDirectConfig.allowAutoRefresh) {
-          // Do NOT arm DOM rapidBurst when Mode API Langsung is active!
-          const refreshRes = clickSscasnRefreshButton();
-          if (refreshRes?.ok) {
-            emitFastRoamEvent({
-              action: "refreshed",
-              failedNik: ev.data.failedNik || "",
-              errorText: `[API 0ms] ${errText}`,
-              previousNiks: prevNiks,
-              totalCards: ev.data.total || prevNiks.length,
-              clickedAt: Date.now(),
-            });
-            return;
-          }
-        }
-        emitFastRoamEvent({
-          action: "exhausted",
-          failedNik: ev.data.failedNik || "",
-          errorText: `[API 0ms] ${errText}`,
-          totalCards: ev.data.total || prevNiks.length,
-          clickedAt: Date.now(),
-        });
       }
     });
   }
@@ -13597,8 +12938,6 @@
       excludeRegs: Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [],
       persistentExcludeNiks: Array.isArray(cfg.persistentExcludeNiks) ? cfg.persistentExcludeNiks.slice() : [],
       allowAutoRefresh: cfg.allowAutoRefresh !== false,
-      pickOrder: normalizePickOrder(cfg.pickOrder),
-      rapidBurst: Boolean(cfg.rapidBurst),
       lastClickedNik:
         cfg.lastClickedNik !== undefined ? String(cfg.lastClickedNik || "") : fastRoamConfig.lastClickedNik,
     };
@@ -13635,7 +12974,6 @@
   }
 
   function tryFastRoamOnListError() {
-    if (rapidBurstActive || apiDirectConfig.enabled || isApiDirectBusy()) return null;
     if (!fastRoamConfig.enabled || !fastRoamConfig.lastClickedNik) return null;
     if (!isListPageUrl()) {
       disarmFastRoam();
@@ -13683,9 +13021,7 @@
     });
 
     if (cards.length > 0) {
-      const clickRes = clickTopApplicantCard(cards, "Tombol VERIFIKASI tidak ditemukan.", {
-        pickOrder: fastRoamConfig.pickOrder,
-      });
+      const clickRes = clickTopApplicantCard(cards, "Tombol VERIFIKASI tidak ditemukan.");
       if (clickRes?.ok) {
         return emitFastRoamEvent({
           action: "roamed",
@@ -13714,8 +13050,6 @@
           excludeRegs: fastRoamConfig.excludeRegs.slice(),
           previousNiks: prevNiks,
           emptyState: false,
-          pickOrder: fastRoamConfig.pickOrder,
-          rapidBurst: fastRoamConfig.rapidBurst,
         },
       });
       if (refreshRes?.ok) {
@@ -13740,7 +13074,7 @@
   }
 
   function syncFastClaimConfig(cfg) {
-    if (!cfg || cfg.enabled === false || apiDirectConfig.enabled || cfg.apiDirect) {
+    if (!cfg || cfg.enabled === false) {
       disarmFastClaim();
       return;
     }
@@ -13753,8 +13087,6 @@
       excludeRegs: Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [],
       previousNiks: Array.isArray(cfg.previousNiks) ? cfg.previousNiks.slice() : [],
       emptyState: Boolean(cfg.emptyState),
-      pickOrder: normalizePickOrder(cfg.pickOrder),
-      rapidBurst: Boolean(cfg.rapidBurst),
       armedAt: Date.now(),
     };
   }
@@ -13765,148 +13097,7 @@
     return res;
   }
 
-  function clickSingleCardElement(card) {
-    if (!card?.el || card.el.offsetParent === null) return { ok: false };
-    const btn = Array.from(card.el.querySelectorAll("button, a")).find(
-      (b) => /^\s*VERIFIKASI\s*$/i.test(b.innerText || "") && b.offsetParent !== null && !b.disabled
-    );
-    if (!btn) return { ok: false };
-    const label = (btn.innerText || "").trim();
-    if (/SUBMIT|SIMPAN|TUTUP|KUNCI/i.test(label)) return { ok: false };
-    btn.click();
-    return { ok: true, nik: card.nik || "", noRegister: card.noRegister || "" };
-  }
-
-  function startRapidBurstSweep(cards, cfg = {}) {
-    const ordered = orderCardsByPickOrder(cards, cfg.pickOrder);
-    if (!ordered.length) return { ok: false, error: "Tombol VERIFIKASI tidak ditemukan." };
-
-    stopRapidBurstSweep();
-    markAllVisibleListErrorsHandled({ fromAck: true });
-    resetHandledListErrorState();
-    disarmFastClaim();
-
-    const firstRes = clickSingleCardElement(ordered[0]);
-    if (!firstRes.ok) return { ok: false, error: "Tombol VERIFIKASI tidak ditemukan." };
-
-    const attemptedNiks = [];
-    if (firstRes.nik) attemptedNiks.push(firstRes.nik);
-
-    if (ordered.length === 1) {
-      fastClaimClickGuardUntil = Date.now() + FAST_CLAIM_CLICK_GUARD_MS;
-      if (fastRoamConfig.enabled) {
-        fastRoamConfig.lastClickedNik = firstRes.nik || "";
-      }
-      return { ok: true, nik: firstRes.nik, noRegister: firstRes.noRegister, burstCount: 1 };
-    }
-
-    rapidBurstActive = true;
-    const runId = rapidBurstRunId;
-    const totalQueue = ordered.length;
-    const mode = cfg.mode === "s1" ? "s1" : "slta";
-    const targetJabatan = cfg.targetJabatan || "ALL_S1";
-    const pickOrder = normalizePickOrder(cfg.pickOrder);
-    const allowAutoRefresh =
-      cfg.allowAutoRefresh !== undefined ? Boolean(cfg.allowAutoRefresh) : fastRoamConfig.allowAutoRefresh !== false;
-    fastClaimClickGuardUntil = Date.now() + Math.max(FAST_CLAIM_CLICK_GUARD_MS, totalQueue * RAPID_BURST_STEP_MS + RAPID_BURST_SETTLE_MS + 350);
-
-    let idx = 1;
-    const step = () => {
-      if (runId !== rapidBurstRunId || !rapidBurstActive) return;
-      if (!isListPageUrl() || getActivePendingDetailClose()) {
-        stopRapidBurstSweep();
-        return;
-      }
-
-      if (idx < ordered.length) {
-        const card = ordered[idx];
-        idx += 1;
-        const res = clickSingleCardElement(card);
-        if (res.ok && res.nik) {
-          attemptedNiks.push(res.nik);
-        }
-        rapidBurstTimer = setTimeout(step, RAPID_BURST_STEP_MS);
-        return;
-      }
-
-      // All cards in burst clicked; wait briefly for any in-flight navigation to /detail
-      rapidBurstTimer = setTimeout(() => {
-        if (runId !== rapidBurstRunId || !rapidBurstActive) return;
-        rapidBurstActive = false;
-        rapidBurstTimer = null;
-        if (!isListPageUrl() || getActivePendingDetailClose()) return;
-
-        const latestToast = findListErrorToast();
-        const errText = latestToast?.text || "Semua kartu di halaman ini terkunci";
-        markAllVisibleListErrorsHandled({ fromAck: true });
-        fastClaimClickGuardUntil = 0;
-
-        if (allowAutoRefresh) {
-          const koreksiOnly = mode === "s1" && Boolean(cfg.koreksiOnly || fastRoamConfig.koreksiOnly);
-          const allNow =
-            mode === "s1"
-              ? koreksiOnly
-                ? findVisibleS1KoreksiCards(targetJabatan)
-                : findVisibleS1UmumCards(targetJabatan)
-              : findVisibleSltaUmumCards();
-          const prevNiks = Array.from(
-            new Set([
-              ...allNow.map((c) => c.nik).filter(Boolean),
-              ...attemptedNiks,
-              ...(Array.isArray(fastRoamConfig.excludeNiks) ? fastRoamConfig.excludeNiks : []),
-            ])
-          );
-          const persistentExcludes = Array.isArray(fastRoamConfig.persistentExcludeNiks)
-            ? fastRoamConfig.persistentExcludeNiks.slice()
-            : [];
-          const excludeRegs = Array.isArray(fastRoamConfig.excludeRegs)
-            ? fastRoamConfig.excludeRegs.slice()
-            : Array.isArray(cfg.excludeRegs)
-              ? cfg.excludeRegs.slice()
-              : [];
-          const refreshRes = clickSscasnRefreshButton({
-            armFastClaim: {
-              enabled: true,
-              mode,
-              targetJabatan,
-              koreksiOnly,
-              excludeNiks: persistentExcludes,
-              excludeRegs,
-              previousNiks: prevNiks,
-              emptyState: false,
-              pickOrder,
-              rapidBurst: true,
-            },
-          });
-          if (refreshRes?.ok) {
-            emitFastRoamEvent({
-              action: "refreshed",
-              failedNik: attemptedNiks[attemptedNiks.length - 1] || "",
-              errorText: errText,
-              previousNiks: prevNiks,
-              totalCards: totalQueue,
-              clickedAt: Date.now(),
-            });
-            return;
-          }
-        }
-
-        emitFastRoamEvent({
-          action: "exhausted",
-          failedNik: attemptedNiks[attemptedNiks.length - 1] || "",
-          errorText: errText,
-          totalCards: totalQueue,
-          clickedAt: Date.now(),
-        });
-      }, RAPID_BURST_SETTLE_MS);
-    };
-
-    rapidBurstTimer = setTimeout(step, RAPID_BURST_STEP_MS);
-    return { ok: true, nik: firstRes.nik, noRegister: firstRes.noRegister, burstCount: totalQueue };
-  }
-
   function tryFastClaimOnList(via = "observer", overrideOpts = null) {
-    if (rapidBurstActive || apiDirectConfig.enabled || overrideOpts?.apiDirect || isApiDirectBusy()) return null;
     const cfg = overrideOpts || fastClaimConfig;
     if (!overrideOpts && !fastClaimConfig.enabled) return null;
     if (!isListPageUrl()) {
@@ -13953,22 +13144,10 @@
     const cards = filterCardsByExclusions(allCards, { excludeNiks, excludeRegs });
     if (!cards.length) return null;
 
-    const pickOrder = normalizePickOrder(cfg.pickOrder);
-    const clickRes = cfg.rapidBurst
-      ? startRapidBurstSweep(cards, {
-          mode,
-          targetJabatan,
-          koreksiOnly,
-          pickOrder,
-          excludeRegs,
-          allowAutoRefresh: fastRoamConfig.allowAutoRefresh,
-        })
-      : clickTopApplicantCard(cards, "Tombol VERIFIKASI tidak ditemukan.", { pickOrder });
+    const clickRes = clickTopApplicantCard(cards, "Tombol VERIFIKASI tidak ditemukan.");
     if (!clickRes?.ok) return null;
 
-    if (!cfg.rapidBurst) {
-      fastClaimClickGuardUntil = Date.now() + FAST_CLAIM_CLICK_GUARD_MS;
-    }
+    fastClaimClickGuardUntil = Date.now() + FAST_CLAIM_CLICK_GUARD_MS;
     disarmFastClaim();
     const claimInfo = {
       ok: true,
@@ -13999,7 +13178,6 @@
       return { ok: false, reason: "detail", error: "Diblokir: sedang di halaman detail, bukan list pelamar." };
     }
 
-    stopRapidBurstSweep();
     markAllVisibleListErrorsHandled({ fromAck: true });
 
     const { btn: refreshBtn, disabled } = findSscasnRefreshButton();
@@ -14073,8 +13251,7 @@
     if (isList) {
       checkDetailCloseNavigation();
       const activePendingClose = getActivePendingDetailClose();
-      const apiDirectBusy = isApiDirectBusy();
-      const listToast = rapidBurstActive || apiDirectBusy ? null : findListErrorToast();
+      const listToast = findListErrorToast();
       const listError = listToast ? listToast.text : "";
       const bodyText = document.body ? document.body.innerText || "" : "";
       const hasEmptyBanner =
@@ -14086,7 +13263,6 @@
       if (opts?.armFastRoam) {
         if (activePendingClose || opts.armFastRoam.enabled === false) {
           disarmFastRoam();
-          syncApiDirectBridge({ enabled: false });
         } else if (fastRoamEvents.length === 0) {
           syncFastRoamConfig(opts.armFastRoam);
         }
@@ -14095,13 +13271,6 @@
       if (mode === "s1") {
         const koreksiOnly = Boolean(opts?.koreksiOnly);
         const filterActive = koreksiOnly ? true : isS1UmumFilterActive(targetJabatan);
-        if (opts?.armFastRoam && !activePendingClose && opts.armFastRoam.enabled !== false && fastRoamEvents.length === 0) {
-          syncApiDirectBridge({
-            ...opts.armFastRoam,
-            enabled: Boolean(filterActive) && !koreksiOnly,
-            apiDirect: koreksiOnly ? false : Boolean(opts.apiDirect || opts.armFastRoam.apiDirect),
-          });
-        }
         const allS1Cards = koreksiOnly ? findVisibleS1KoreksiCards(targetJabatan) : findVisibleS1UmumCards(targetJabatan);
         const s1Cards = filterCardsByExclusions(allS1Cards, opts);
         if (
@@ -14110,9 +13279,6 @@
           opts?.autoClaim &&
           !listError &&
           !activePendingClose &&
-          !apiDirectBusy &&
-          (!apiDirectConfig.enabled || koreksiOnly) &&
-          (!opts?.apiDirect || koreksiOnly) &&
           filterActive &&
           s1Cards.length > 0
         ) {
@@ -14123,16 +13289,9 @@
             excludeNiks: opts.excludeNiks || [],
             excludeRegs: opts.excludeRegs || [],
             previousNiks: opts.previousNiks || [],
-            pickOrder: opts.pickOrder,
-            rapidBurst: Boolean(opts.rapidBurst),
           });
         } else if (!autoClaimed && fastRoamEvents.length === 0 && opts?.armFastClaim) {
-          if (
-            listError ||
-            activePendingClose ||
-            opts.armFastClaim.enabled === false ||
-            (!koreksiOnly && (apiDirectConfig.enabled || opts?.apiDirect))
-          ) {
+          if (listError || activePendingClose || opts.armFastClaim.enabled === false) {
             disarmFastClaim();
           } else {
             syncFastClaimConfig({ ...opts.armFastClaim, koreksiOnly });
@@ -14152,9 +13311,6 @@
           listError,
           listEmptyState: allS1Cards.length === 0 && hasEmptyBanner,
           pendingDetailClose: activePendingClose,
-          apiDirectBusy: isApiDirectBusy(),
-          apiDirectStatus: apiDirectStatusText,
-          apiHookMissing: isApiHookMissingNow(),
           autoClaimed,
           fastRoamEvents,
           ...refreshSnap,
@@ -14165,16 +13321,6 @@
         };
       }
       const filterActive = isSltaUmumFilterActive();
-      if (filterActive && !lastCapturedSltaFilter) {
-        pingApiHook(true);
-      }
-      if (opts?.armFastRoam && !activePendingClose && opts.armFastRoam.enabled !== false && fastRoamEvents.length === 0) {
-        syncApiDirectBridge({
-          ...opts.armFastRoam,
-          enabled: Boolean(filterActive),
-          apiDirect: Boolean(opts.apiDirect || opts.armFastRoam.apiDirect),
-        });
-      }
       const allSltaCards = findVisibleSltaUmumCards();
       const sltaCards = filterCardsByExclusions(allSltaCards, opts);
       if (
@@ -14183,9 +13329,6 @@
         opts?.autoClaim &&
         !listError &&
         !activePendingClose &&
-        !apiDirectBusy &&
-        !apiDirectConfig.enabled &&
-        !opts?.apiDirect &&
         filterActive &&
         sltaCards.length > 0
       ) {
@@ -14194,11 +13337,9 @@
           excludeNiks: opts.excludeNiks || [],
           excludeRegs: opts.excludeRegs || [],
           previousNiks: opts.previousNiks || [],
-          pickOrder: opts.pickOrder,
-          rapidBurst: Boolean(opts.rapidBurst),
         });
       } else if (!autoClaimed && fastRoamEvents.length === 0 && opts?.armFastClaim) {
-        if (listError || activePendingClose || opts.armFastClaim.enabled === false || apiDirectConfig.enabled || opts?.apiDirect) {
+        if (listError || activePendingClose || opts.armFastClaim.enabled === false) {
           disarmFastClaim();
         } else {
           syncFastClaimConfig(opts.armFastClaim);
@@ -14218,10 +13359,6 @@
         listError,
         listEmptyState: allSltaCards.length === 0 && hasEmptyBanner,
         pendingDetailClose: activePendingClose,
-        apiDirectBusy: isApiDirectBusy(),
-        apiDirectStatus: apiDirectStatusText,
-        apiHookMissing: isApiHookMissingNow(),
-        capturedSltaFilter: lastCapturedSltaFilter,
         autoClaimed,
         fastRoamEvents,
         ...refreshSnap,
@@ -14233,8 +13370,6 @@
     }
 
     if (isDetail) {
-      stopRapidBurstSweep();
-      clearApiDirectRuntime({ disableHook: true });
       disarmFastClaim();
       disarmFastRoam();
       pendingAutoClaimResult = null;
@@ -14295,9 +13430,8 @@
     };
   }
 
-  function clickTopApplicantCard(cards, missingBtnError, opts = {}) {
-    const ordered = orderCardsByPickOrder(cards, opts?.pickOrder);
-    const topCard = ordered[0];
+  function clickTopApplicantCard(cards, missingBtnError) {
+    const topCard = Array.isArray(cards) ? cards[0] : null;
     if (!topCard) {
       return { ok: false, error: missingBtnError };
     }
@@ -14327,21 +13461,8 @@
     if (/\/detail(?:[/?#]|$)/i.test(url)) {
       return { ok: false, error: "Diblokir: sedang di halaman detail, bukan list pelamar." };
     }
-    if (isApiDirectBusy()) {
-      return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "Mode API Langsung sedang memproses pelamar..." };
-    }
     if (!isSltaUmumFilterActive()) {
       return { ok: false, error: "Filter SLTA (Status: BELUM_VERIFIKASI + Pengadministrasi Perkantoran + Umum) belum aktif." };
-    }
-    if (apiDirectConfig.enabled || opts?.apiDirect) {
-      const trig = triggerApiDirectLoop({ ensureEnabled: true });
-      return {
-        ok: false,
-        busy: true,
-        apiDirect: true,
-        apiHookMissing: Boolean(trig?.hookMissing),
-        error: apiDirectStatusText || "⚡ Mode API Langsung aktif — memulai Direct API Loop (tanpa klik DOM)...",
-      };
     }
     const allCards = findVisibleSltaUmumCards();
     const cards = filterCardsByExclusions(allCards, opts);
@@ -14353,14 +13474,7 @@
           : "Tidak ada kartu pelamar SLTA Umum yang terlihat.",
       };
     }
-    if (opts?.rapidBurst) {
-      return startRapidBurstSweep(cards, {
-        mode: "slta",
-        pickOrder: opts.pickOrder,
-        excludeRegs: opts.excludeRegs || [],
-      });
-    }
-    return clickTopApplicantCard(cards, "Tombol VERIFIKASI pada kartu teratas tidak ditemukan.", opts);
+    return clickTopApplicantCard(cards, "Tombol VERIFIKASI pada kartu teratas tidak ditemukan.");
   }
 
   function clickTopS1Verifikasi(targetJabatan = "ALL_S1", opts = {}) {
@@ -14370,22 +13484,9 @@
       return { ok: false, error: "Diblokir: sedang di halaman detail, bukan list pelamar." };
     }
     const koreksiOnly = Boolean(opts?.koreksiOnly);
-    if (!koreksiOnly && isApiDirectBusy()) {
-      return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "Mode API Langsung sedang memproses pelamar..." };
-    }
     if (!koreksiOnly && !isS1UmumFilterActive(targetJabatan)) {
       const label = targetJabatan && targetJabatan !== "ALL_S1" ? `${targetJabatan} + Umum` : "S-1 Umum";
       return { ok: false, error: `Filter ${label} belum aktif.` };
-    }
-    if (!koreksiOnly && (apiDirectConfig.enabled || opts?.apiDirect)) {
-      const trig = triggerApiDirectLoop({ ensureEnabled: true });
-      return {
-        ok: false,
-        busy: true,
-        apiDirect: true,
-        apiHookMissing: Boolean(trig?.hookMissing),
-        error: apiDirectStatusText || "⚡ Mode API Langsung aktif — memulai Direct API Loop (tanpa klik DOM)...",
-      };
     }
     const allCards = koreksiOnly ? findVisibleS1KoreksiCards(targetJabatan) : findVisibleS1UmumCards(targetJabatan);
     const cards = filterCardsByExclusions(allCards, opts);
@@ -14401,27 +13502,11 @@
             : "Tidak ada kartu pelamar S-1 Umum yang terlihat di halaman ini.",
       };
     }
-    if (opts?.rapidBurst) {
-      return startRapidBurstSweep(cards, {
-        mode: "s1",
-        targetJabatan,
-        koreksiOnly,
-        pickOrder: opts.pickOrder,
-        excludeRegs: opts.excludeRegs || [],
-      });
-    }
     return clickTopApplicantCard(
       cards,
       koreksiOnly
         ? "Tombol VERIFIKASI pada kartu KOREKSI S-1 teratas tidak ditemukan."
-        : "Tombol VERIFIKASI pada kartu S-1 teratas tidak ditemukan.",
-      opts
+        : "Tombol VERIFIKASI pada kartu S-1 teratas tidak ditemukan."
     );
-  }
-
-  // Immediately ping MAIN-world api_hook.js on list page startup so any pre-locked
-  // applicant handed off at document_start is clicked at 0ms as soon as content.js loads.
-  if (typeof window !== "undefined" && isListPageUrl()) {
-    pingApiHook();
   }
 })();

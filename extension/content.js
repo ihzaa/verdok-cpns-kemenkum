@@ -237,6 +237,7 @@
   };
   const LOCK_BADGE_CLASS = "verdok-lock-badge";
   const LOCKED_CARD_TTL_MS = 5 * 60 * 1000;
+  const LOCKED_SKIP_TTL_MS = 10 * 1000;
   const lockedCardInfoByKey = new Map(); // nik or noRegister -> { lockedBy, message, at }
   let fastRoamEventSeq = 0;
   let pendingFastRoamEvents = [];
@@ -13433,15 +13434,37 @@
     return { ok: true, method: "button", seq: refreshTrack.seq };
   }
 
+  function prioritizeUnlockedCards(cards) {
+    if (!Array.isArray(cards) || cards.length <= 1 || lockedCardInfoByKey.size === 0) {
+      return cards;
+    }
+    const now = Date.now();
+    const unlocked = [];
+    const recentlyLocked = [];
+    for (const c of cards) {
+      const rec = getLockedCardRecord(c?.nik, c?.noRegister);
+      if (rec && now - rec.at <= LOCKED_SKIP_TTL_MS) {
+        recentlyLocked.push({ card: c, at: rec.at });
+      } else {
+        unlocked.push(c);
+      }
+    }
+    if (unlocked.length > 0) return unlocked;
+    recentlyLocked.sort((a, b) => a.at - b.at);
+    return recentlyLocked.map((entry) => entry.card);
+  }
+
   function filterCardsByExclusions(cards, opts = {}) {
     const excludeNikSet = normalizeExcludeNiks(opts?.excludeNiks);
     const excludeRegSet = normalizeExcludeNiks(opts?.excludeRegs);
-    if (!excludeNikSet && !excludeRegSet) return cards;
-    return cards.filter((c) => {
-      if (excludeNikSet && c.nik && excludeNikSet.has(c.nik)) return false;
-      if (excludeRegSet && c.noRegister && excludeRegSet.has(c.noRegister)) return false;
-      return true;
-    });
+    const filtered = !excludeNikSet && !excludeRegSet
+      ? cards
+      : cards.filter((c) => {
+          if (excludeNikSet && c.nik && excludeNikSet.has(c.nik)) return false;
+          if (excludeRegSet && c.noRegister && excludeRegSet.has(c.noRegister)) return false;
+          return true;
+        });
+    return prioritizeUnlockedCards(filtered);
   }
 
   function getActivePendingDetailClose() {

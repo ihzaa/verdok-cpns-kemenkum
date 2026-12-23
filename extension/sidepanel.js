@@ -4877,10 +4877,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let autoLastNotifiedDetailKey = "";
   let notifAudioCtx = null;
   const MIN_STANDBY_TABS = 2;
-  const MAX_STANDBY_TABS = 20;
+  const MAX_STANDBY_TABS = 4;
   const MAX_S1_STANDBY_TABS = 4;
-  const DEFAULT_STANDBY_TABS = 5;
+  const DEFAULT_STANDBY_TABS = 4;
   const DEFAULT_S1_STANDBY_TABS = 4;
+  const WARM_TAB_CHECK_INTERVAL_MS = 1200;
   let autoSltaMultiTabEnabled = false;
   let autoSltaStandbyTarget = DEFAULT_STANDBY_TABS;
   let autoS1StandbyTarget = DEFAULT_S1_STANDBY_TABS;
@@ -4893,6 +4894,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let autoStartNavTabId = null;
   let autoStartForceNavigateOnce = false;
   let activeRoamTabId = null;
+  let warmListTabId = null;
+  let warmListFilterSentAt = 0;
+  let warmingListTabPromise = null;
   let multiTabAnchorPromise = null;
   let spawningStandbyTabPromise = null;
   const pendingDetailCloseByTab = new Map();
@@ -7033,9 +7037,150 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return await spawningStandbyTabPromise;
   }
 
+  function promoteWarmStandbyListTab() {
+    if (!warmListTabId) return null;
+    const entry = tabPool.get(warmListTabId);
+    if (!entry || entry.role !== "list") {
+      warmListTabId = null;
+      warmListFilterSentAt = 0;
+      return null;
+    }
+    const promotedId = warmListTabId;
+    warmListTabId = null;
+    warmListFilterSentAt = 0;
+    tabPool.set(promotedId, {
+      ...entry,
+      role: "list",
+      stage: "roaming",
+    });
+    activeRoamTabId = promotedId;
+    resetTransientListRoamState();
+    updateMultiTabBadge();
+    return promotedId;
+  }
+
+  async function maintainWarmStandbyListTab() {
+    if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
+    if (!standbyListUrl || activeRoamTabId === null) return null;
+    const target = getStandbyTarget();
+    if (warmListTabId !== null && !tabPool.has(warmListTabId)) {
+      warmListTabId = null;
+      warmListFilterSentAt = 0;
+    }
+    if (warmListTabId === null) {
+      if (tabPool.size >= target) return null;
+      if (warmingListTabPromise) return await warmingListTabPromise;
+      const epoch = multiTabSessionEpoch;
+      const run = async () => {
+        if (
+          epoch !== multiTabSessionEpoch ||
+          !autoSltaEnabled ||
+          !isMultiTabSltaActive() ||
+          !standbyListUrl ||
+          activeRoamTabId === null ||
+          warmListTabId !== null ||
+          tabPool.size >= getStandbyTarget()
+        ) {
+          return null;
+        }
+        const createOpts = { url: standbyListUrl, active: false };
+        if (standbyWindowId !== null && standbyWindowId !== undefined) {
+          createOpts.windowId = standbyWindowId;
+        }
+        let newTab = null;
+        try {
+          newTab = await chrome.tabs?.create?.(createOpts);
+        } catch {
+          return null;
+        }
+        if (!newTab?.id) return null;
+        if (
+          epoch !== multiTabSessionEpoch ||
+          !autoSltaEnabled ||
+          !isMultiTabSltaActive() ||
+          warmListTabId !== null ||
+          tabPool.size >= getStandbyTarget()
+        ) {
+          try {
+            chrome.tabs?.remove?.(newTab.id)?.catch?.(() => {});
+          } catch {
+            // ignore
+          }
+          return null;
+        }
+        tabPool.set(newTab.id, {
+          tabId: newTab.id,
+          role: "list",
+          stage: activeRoamTabId === null ? "roaming" : "warming",
+          nik: "",
+          noRegister: "",
+          applicantKey: "",
+        });
+        if (activeRoamTabId === null) {
+          activeRoamTabId = newTab.id;
+          resetTransientListRoamState();
+        } else {
+          warmListTabId = newTab.id;
+          warmListFilterSentAt = 0;
+        }
+        updateMultiTabBadge();
+        return newTab.id;
+      };
+      warmingListTabPromise = run().finally(() => {
+        warmingListTabPromise = null;
+      });
+      return await warmingListTabPromise;
+    }
+
+    const warmEntry = tabPool.get(warmListTabId);
+    if (!warmEntry || warmEntry.role !== "list" || warmEntry.stage === "warm_ready") {
+      return warmListTabId;
+    }
+    if (Date.now() - warmListFilterSentAt < WARM_TAB_CHECK_INTERVAL_MS) {
+      return warmListTabId;
+    }
+    warmListFilterSentAt = Date.now();
+    const isS1 = autoMode === "s1";
+    const koreksiOnly = isS1KoreksiModeActive();
+    try {
+      const resp = await sendTabMessageSafe(warmListTabId, {
+        type: "GET_SSCASN_PAGE_STATE",
+        knownDetailKey: "",
+        mode: autoMode,
+        targetJabatan: autoS1Jabatan,
+        koreksiOnly,
+        autoClaim: false,
+        armFastClaim: { enabled: false },
+        armFastRoam: { enabled: false },
+      });
+      const st = resp?.ok ? resp.state : null;
+      if (!st || st.pageType !== "list" || !autoSltaEnabled || !isMultiTabSltaActive()) {
+        return warmListTabId;
+      }
+      if (st.filterActive || koreksiOnly) {
+        if (tabPool.get(warmListTabId)?.role === "list") {
+          tabPool.set(warmListTabId, { ...tabPool.get(warmListTabId), stage: "warm_ready" });
+        }
+        return warmListTabId;
+      }
+      await sendTabMessageSafe(
+        warmListTabId,
+        isS1
+          ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan }
+          : { type: "APPLY_SLTA_UMUM_FILTER" }
+      ).catch(() => {});
+    } catch {
+      // Tab is still loading; retry after WARM_TAB_CHECK_INTERVAL_MS
+    }
+    return warmListTabId;
+  }
+
   async function triggerStandbySlotFill() {
     if (!autoSltaEnabled || !isMultiTabSltaActive()) return null;
-    if (activeRoamTabId !== null || tabPool.size >= getStandbyTarget()) return null;
+    if (activeRoamTabId !== null) return null;
+    const promoted = promoteWarmStandbyListTab();
+    if (promoted !== null) return promoted;
+    if (tabPool.size >= getStandbyTarget()) return null;
     return await spawnNextStandbyListTab();
   }
 
@@ -7073,7 +7218,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
     if (poolEntry?.role === "list") {
       if ($("sltaLoader")) $("sltaLoader").classList.add("hidden");
-      resetActiveSidePanelResults(`Tab ini sedang mencari pelamar ${modeTag} berikutnya di daftar...`);
+      const msg =
+        poolEntry.stage === "warm_ready"
+          ? `Tab cadangan ${modeTag} sudah siap — menunggu giliran slot berikutnya.`
+          : poolEntry.stage === "warming"
+          ? `Menyiapkan tab cadangan ${modeTag} di background...`
+          : `Tab ini sedang mencari pelamar ${modeTag} berikutnya di daftar...`;
+      resetActiveSidePanelResults(msg);
       return;
     }
     if (poolEntry?.role === "detail" && poolEntry?.stage === "error") {
@@ -7110,6 +7261,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (activeRoamTabId === tabId) {
       activeRoamTabId = null;
       resetTransientListRoamState();
+    }
+    if (warmListTabId === tabId) {
+      warmListTabId = null;
+      warmListFilterSentAt = 0;
     }
     if (currentActiveTabId === tabId) {
       currentActiveTabId = null;
@@ -7256,6 +7411,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.getMaxStandbyTabs = getMaxStandbyTabs;
     globalThis.clampStandbyTabCount = clampStandbyTabCount;
     globalThis.spawnNextStandbyListTab = spawnNextStandbyListTab;
+    globalThis.maintainWarmStandbyListTab = maintainWarmStandbyListTab;
+    globalThis.triggerStandbySlotFill = triggerStandbySlotFill;
     globalThis.normalizeAutoStartUrlInput = normalizeAutoStartUrlInput;
     globalThis.saveAutoStartUrl = saveAutoStartUrl;
     globalThis.loadAutoStartUrlFromServer = loadAutoStartUrlFromServer;
@@ -7280,6 +7437,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         set: (v) => { activeRoamTabId = v; },
         configurable: true,
       },
+      warmListTabId: {
+        get: () => warmListTabId,
+        set: (v) => { warmListTabId = v; },
+        configurable: true,
+      },
     });
   }
 
@@ -7295,6 +7457,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     s1HuntUnchangedRefreshCount = 0;
     s1HuntLastExhaustedSig = "";
     activeRoamTabId = null;
+    warmListTabId = null;
+    warmListFilterSentAt = 0;
+    warmingListTabPromise = null;
     multiTabAnchorPromise = null;
     abortAllS1Requests();
     if (autoSltaPollTimer) {
@@ -7366,6 +7531,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       standbyWindowId = null;
       standbyListUrl = "";
       activeRoamTabId = null;
+      warmListTabId = null;
+      warmListFilterSentAt = 0;
+      warmingListTabPromise = null;
       tabPool.clear();
       tabResultsCache.clear();
       pendingDetailCloseByTab.clear();
@@ -7530,6 +7698,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
         targetTabId = activeRoamTabId;
         forTabId = activeRoamTabId;
+        if (tabPool.size < standbyTarget || warmListTabId !== null) {
+          void maintainWarmStandbyListTab();
+        }
       } else {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         const allowInitialAutoStart = autoStartForceNavigateOnce;
@@ -9163,6 +9334,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             `⏳ Target dinaikkan (${tabPool.size}/${target} tab) — membuka tab standby...`
           );
           void triggerStandbySlotFill();
+        } else if (warmListTabId !== null && tabPool.size > target) {
+          const closingWarmId = warmListTabId;
+          warmListTabId = null;
+          warmListFilterSentAt = 0;
+          tabPool.delete(closingWarmId);
+          updateMultiTabBadge();
+          try {
+            chrome.tabs?.remove?.(closingWarmId)?.catch?.(() => {});
+          } catch {
+            // ignore
+          }
         } else if (activeRoamTabId === null && tabPool.size >= target) {
           setAutoSltaStatus(
             `✅ Pool standby penuh (${tabPool.size}/${target} tab) — menunggu OCR & verifikasi manual.`

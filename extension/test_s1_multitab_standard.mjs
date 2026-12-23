@@ -177,14 +177,14 @@ function buildHarness(initialStorage = {}) {
   };
 }
 
-test("standard caps S-1 Multi-Tab strictly at max 4 tabs while keeping SLTA 2..20 separate", async () => {
+test("standard caps Multi-Tab strictly at max 4 tabs for both SLTA and S-1 with separate storage keys", async () => {
   const h = buildHarness({ autoSltaStandbyCount: 8, autoS1StandbyCount: 10 });
   await h.flush();
 
-  // SLTA keeps 8
-  assert.equal(h.ctx.getMaxStandbyTabs("slta"), 20);
-  assert.equal(h.ctx.getStandbyTarget("slta"), 8);
-  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "8");
+  // SLTA capped at 4
+  assert.equal(h.ctx.getMaxStandbyTabs("slta"), 4);
+  assert.equal(h.ctx.getStandbyTarget("slta"), 4);
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4");
 
   // Switch to S-1 -> capped at 4, options > 4 hidden & disabled
   h.getEl("btnModeS1").trigger("click");
@@ -208,13 +208,14 @@ test("standard caps S-1 Multi-Tab strictly at max 4 tabs while keeping SLTA 2..2
   assert.equal(h.storage.autoS1StandbyCount, 3);
   assert.equal(h.storage.autoSltaStandbyCount, 8);
 
-  // Switch back to SLTA -> restored to 8 and options 2..20 enabled
+  // Switch back to SLTA -> clamped to max 4 and options > 4 stay blocked
   h.getEl("btnModeSlta").trigger("click");
   await h.flush();
-  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "8");
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4");
   for (const opt of h.getEl("inAutoSltaStandbyCount").options) {
-    assert.equal(opt.hidden, false);
-    assert.equal(opt.disabled, false);
+    const n = parseInt(opt.value, 10);
+    assert.equal(opt.hidden, n > 4);
+    assert.equal(opt.disabled, n > 4);
   }
 });
 

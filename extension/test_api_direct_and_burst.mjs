@@ -1943,3 +1943,78 @@ test("api_hook.js handles VERDOK_API_RECLAIM_PREBOOK via GET /free/{id} -> 0ms G
   assert.equal(byId["rc-429"].isFatal, true);
   assert.equal(byId["rc-429"].unlocked, true);
 });
+
+test("api_hook.js evicts 'sudah selesai diverifikasi' (HTTP 409) from sharedReprobePool and skips it on subsequent sweeps while continuing to reprobe live locked IDs", async () => {
+  const hitsById = Object.create(null);
+  let liveLockedHits = 0;
+  let filterCall = 0;
+
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        filterCall += 1;
+        if (filterCall >= 2) {
+          await new Promise((r) => setTimeout(r, 260));
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "dead-done-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9001", pendaftarId: { nik: "3171010101000201", nama: "DEAD" } },
+              { id: "live-lock-1", formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil", noRegister: "9002", pendaftarId: { nik: "3171010101000202", nama: "LIVE" } },
+            ]),
+        };
+      }
+      const id = url.split("/").pop();
+      hitsById[id] = (hitsById[id] || 0) + 1;
+      if (id === "dead-done-1") {
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ message: "Pendaftar ini sudah selesai diverifikasi oleh verifikator lain, EDI SARNOTO" }),
+        };
+      }
+      liveLockedHits += 1;
+      if (liveLockedHits >= 4) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, id: "live-lock-1" }) };
+      }
+      return {
+        ok: false,
+        status: 409,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, WIDIARTO" }),
+      };
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-evict-done",
+    filterReq: {
+      url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter-v2",
+      bodyText: JSON.stringify({
+        byJabatanId: "slta-uuid",
+        byJenisFormasiId: "1",
+        paginatedRequest: { tipeResult: "SHUFFLE", size: 10, page: 1 },
+      }),
+      contentType: "application/json",
+    },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "slta",
+    pickOrder: "top",
+    genderFilter: "auto",
+    maxSweeps: 4,
+    maxWins: 5,
+    pollDelayMs: 5,
+  });
+
+  await new Promise((r) => setTimeout(r, 420));
+  assert.equal(hitsById["dead-done-1"], 1, `Finished applicant must be probed only ONCE and evicted (got ${hitsById["dead-done-1"]})`);
+  assert.ok(hitsById["live-lock-1"] >= 4, `Live locked applicant must keep being reprobed until won (got ${hitsById["live-lock-1"]})`);
+  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_PRELOCK_RESULT" && m.requestId === "req-evict-done");
+  assert.equal(res?.ok, true);
+  assert.equal(res?.id, "live-lock-1");
+});

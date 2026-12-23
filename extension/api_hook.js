@@ -74,6 +74,7 @@
   let seenApplicantIds = Object.create(null); // id -> lastSeenAt (prioritize brand-new arrivals)
   let sharedReprobePool = new Map(); // id -> { item, mode, seenAt } (rolling across gender slices & runs)
   let recentLockedIds = Object.create(null); // id -> { at, until }
+  let finishedApplicantIds = Object.create(null); // id -> until (already finished by another verifier)
   let inFlightFilterFetches = new Map(); // `${url}\n${bodyText}` -> Promise<listRes>
   let emptyGenderUntil = Object.create(null); // "" | "1" | "2" -> until
   let lastAllFilterCount = -1;
@@ -112,6 +113,9 @@
   const POST_FIRST_WIN_DRAIN_MS = 450;
   const MAX_CONSECUTIVE_EMPTY_SWEEPS = 3;
   const LOCKED_ID_COOLDOWN_MS = 900;
+  const FINISHED_APPLICANT_TTL_MS = 5 * 60 * 1000;
+  const FINISHED_APPLICANT_RE =
+    /sudah\s+(?:selesai\s+)?diverifikasi|telah\s+(?:selesai\s+)?diverifikasi|already\s+(?:been\s+)?verified/i;
   const COOLING_RETRY_SWEEPS = 2;
   const EMPTY_GENDER_COOLDOWN_MS = 3000;
   const NO_ELIGIBLE_GENDER_COOLDOWN_MS = 1500;
@@ -372,9 +376,45 @@
     }
   }
 
+  function isFinishedApplicantError(status, message) {
+    const st = Number(status) || 0;
+    if (st === 401 || st === 403 || st === 429 || st === 0) return false;
+    return FINISHED_APPLICANT_RE.test(String(message || ""));
+  }
+
+  function markApplicantFinished(id) {
+    const key = String(id || "").trim();
+    if (!key) return;
+    const now = Date.now();
+    finishedApplicantIds[key] = now + FINISHED_APPLICANT_TTL_MS;
+    delete recentLockedIds[key];
+    sharedReprobePool.delete(key);
+    const keys = Object.keys(finishedApplicantIds);
+    if (keys.length > 400) {
+      for (const k of keys) {
+        if (!finishedApplicantIds[k] || finishedApplicantIds[k] <= now) {
+          delete finishedApplicantIds[k];
+        }
+      }
+    }
+  }
+
+  function isApplicantMarkedFinished(id) {
+    const key = String(id || "").trim();
+    if (!key) return false;
+    const until = finishedApplicantIds[key] || 0;
+    if (!until) return false;
+    if (until <= Date.now()) {
+      delete finishedApplicantIds[key];
+      return false;
+    }
+    return true;
+  }
+
   function isLockErrorResponse(status, message) {
     const st = Number(status) || 0;
     if (st === 401 || st === 403 || st === 429 || st === 0) return false;
+    if (isFinishedApplicantError(st, message)) return false;
     if (st === 409) return true;
     const msg = String(message || "");
     if (extractLockerName(msg)) return true;
@@ -444,7 +484,7 @@
     const m = mode === "s1" ? "s1" : "slta";
     for (const item of items) {
       const id = getItemId(item);
-      if (!id) continue;
+      if (!id || isApplicantMarkedFinished(id)) continue;
       sharedReprobePool.set(id, { item, mode: m, seenAt: now });
     }
     for (const [id, entry] of sharedReprobePool.entries()) {
@@ -466,7 +506,7 @@
     const m = cfg?.mode === "s1" ? "s1" : "slta";
     const out = [];
     for (const [id, entry] of sharedReprobePool.entries()) {
-      if (!entry || now - entry.seenAt >= REPROBE_POOL_TTL_MS) {
+      if (!entry || now - entry.seenAt >= REPROBE_POOL_TTL_MS || isApplicantMarkedFinished(id)) {
         sharedReprobePool.delete(id);
         continue;
       }
@@ -634,6 +674,7 @@
   function isEligibleItem(item, cfg) {
     const id = getItemId(item);
     if (!id) return false;
+    if (isApplicantMarkedFinished(id)) return false;
     const nik = getItemNik(item);
     const noReg = getItemNoRegister(item);
     if (nik && cfg.excludeNikSet.has(nik)) return false;
@@ -1089,13 +1130,21 @@
 
     while (!filterDone && !stopped && isActive()) {
       const batch = [];
-      for (let i = 0; i < probeBatchSize; i += 1) {
-        batch.push(reprobeItems[cursor % reprobeItems.length]);
-        cursor += 1;
+      for (let i = 0; i < reprobeItems.length && batch.length < probeBatchSize; i += 1) {
+        const candidate = reprobeItems[(cursor + i) % reprobeItems.length];
+        if (!isApplicantMarkedFinished(getItemId(candidate))) {
+          batch.push(candidate);
+        }
+      }
+      cursor += probeBatchSize;
+      if (batch.length === 0) {
+        await trackedFilter;
+        break;
       }
       const batchPromises = batch.map((item) => {
         if (stopped || !isActive()) return Promise.resolve();
         const id = getItemId(item);
+        if (isApplicantMarkedFinished(id)) return Promise.resolve();
         return (async () => {
           try {
             const res = await tryLockOne(item, authHeader, signal, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS);
@@ -1108,7 +1157,9 @@
               return;
             }
             if (stopped) return;
-            if (isLockErrorResponse(res.status, res.message)) {
+            if (isFinishedApplicantError(res.status, res.message)) {
+              markApplicantFinished(id);
+            } else if (isLockErrorResponse(res.status, res.message)) {
               markRecentlyLocked(id);
               onLockError?.(res, item);
             }
@@ -1710,7 +1761,9 @@
                         return;
                       }
                       lastError = res.message || lastError;
-                      if (isLockErrorResponse(res.status, res.message)) {
+                      if (isFinishedApplicantError(res.status, res.message)) {
+                        markApplicantFinished(id);
+                      } else if (isLockErrorResponse(res.status, res.message)) {
                         markRecentlyLocked(id);
                       }
                       if (res.status === 401 || res.status === 403 || res.status === 429) {
@@ -2262,7 +2315,9 @@
                     batchLastActivityAt = Date.now();
                     lastErrorText = res.message || lastErrorText;
                     lastFailedNik = nik || lastFailedNik;
-                    if (isLockErrorResponse(res.status, res.message)) {
+                    if (isFinishedApplicantError(res.status, res.message)) {
+                      markApplicantFinished(id);
+                    } else if (isLockErrorResponse(res.status, res.message)) {
                       markRecentlyLocked(id);
                     }
                     const lockedBy = extractLockerName(res.message);

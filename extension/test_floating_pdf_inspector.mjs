@@ -798,6 +798,9 @@ test("Floating inspector BAN-PT row auto-checks dates & grad-date match WITHOUT 
         lookup: {
           status: "verified_ms",
           source: "BAN-PT Bianglala (PT & Prodi/LAM)",
+          kode_pt: "201020",
+          matched_pt: "Universitas Islam Negeri Imam Bonjol Padang",
+          matched_prodi: "57201 - S-1 Sistem Informasi",
           pt_rows: [{ tgl_sk: "2022-12-06", kedaluwarsa: "2027-12-06", peringkat: "Baik", aktif: "Ya" }],
           prodi_rows: [{ tgl_sk: "2023-05-01", kedaluwarsa: "2028-05-01", peringkat: "Baik Sekali", aktif: "Ya" }],
           links: [{ label: "Bianglala BAN-PT", url: "https://service.banpt.or.id/bianglala/bianglala.php" }],
@@ -833,6 +836,10 @@ test("Floating inspector BAN-PT row auto-checks dates & grad-date match WITHOUT 
   assert.ok(banptRow, "BAN-PT row must appear when perguruanTinggi is known");
   assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_check_btn"]'), null, "Must NOT render manual button");
   assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_status"]').textContent, "Mengecek BAN-PT…");
+  assert.equal(
+    banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_query"]').textContent,
+    "Dicari: Universitas Islam Negeri Imam Bonjol Padang · S-1 SISTEM INFORMASI"
+  );
 
   await new Promise((r) => setTimeout(r, 10));
 
@@ -840,6 +847,13 @@ test("Floating inspector BAN-PT row auto-checks dates & grad-date match WITHOUT 
   assert.equal(lastLookupMsg.perguruanTinggi, "Universitas Islam Negeri Imam Bonjol Padang");
   assert.equal(lastLookupMsg.tglLulus, "2026-07-29");
   banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_prodi_name"]').textContent, "S-1 Sistem Informasi");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_prodi_code"]').textContent, "(57201)");
+  assert.equal(
+    banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_pt_name"]').textContent,
+    "Universitas Islam Negeri Imam Bonjol Padang"
+  );
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_pt_code"]').textContent, "(201020)");
   const rangeEls = banptRow.querySelectorAll('[data-verdok-fi-applicant-field="banpt_range"]');
   assert.equal(rangeEls.length, 2);
   assert.equal(rangeEls[0].textContent, "1 Mei 2023 – 1 Mei 2028");
@@ -847,7 +861,9 @@ test("Floating inspector BAN-PT row auto-checks dates & grad-date match WITHOUT 
   const verdict = banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_verdict"]');
   assert.equal(verdict.textContent, "✓ Sesuai tgl lulus");
   assert.ok(verdict.classList.contains("is-ms"), "Must evaluate against SSCASN tglLulus (2026-07-29), not wrong OCR DOB");
-  assert.ok(!/baik|unggul|sekali/i.test(banptRow.textContent), "BAN-PT row must NOT display accreditation grades");
+  const collectText = (el) =>
+    [el?.textContent || "", ...(el?.children || []).map(collectText)].filter(Boolean).join(" ");
+  assert.ok(!/baik|unggul|sekali/i.test(collectText(banptRow)), "BAN-PT row must NOT display accreditation grades");
   assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_link"]').href, "https://service.banpt.or.id/bianglala/bianglala.php");
 
   // 2. Backend lookup pushed directly via UPDATE_FLOATING_INSPECTOR must NOT trigger a second HTTP call
@@ -860,6 +876,9 @@ test("Floating inspector BAN-PT row auto-checks dates & grad-date match WITHOUT 
     tglLulus: "2026-07-29",
     akredLookupUsed: true,
     akredLookupStatus: "manual_check",
+    akredLookupKodePt: "031099",
+    akredLookupMatchedPt: "Universitas Swasta Contoh",
+    akredLookupMatchedProdi: "74201 - S-1 Ilmu Hukum",
     akredLookupProdiRows: [{ tgl_sk: "2019-01-10", kedaluwarsa: "2024-01-10", peringkat: "B", aktif: "Tidak" }],
     akredLookupPtRows: [],
     mode: "replace",
@@ -873,11 +892,41 @@ test("Floating inspector BAN-PT row auto-checks dates & grad-date match WITHOUT 
   assert.equal(lookupCount, 1, "Must NOT re-query BAN-PT when backend already provided lookup");
 
   banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_prodi_name"]').textContent, "S-1 Ilmu Hukum");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_prodi_code"]').textContent, "(74201)");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_pt_name"]').textContent, "Universitas Swasta Contoh");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_pt_code"]').textContent, "(031099)");
   assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_range"]').textContent, "10 Jan 2019 – 10 Jan 2024");
   const warnVerdict = banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_verdict"]');
   assert.equal(warnVerdict.textContent, "⚠ Cek pembaruan");
   assert.ok(warnVerdict.classList.contains("is-warn"));
-  assert.ok(!/\b[ABC]\b/.test(banptRow.textContent), "Must NOT display grade letter");
+  assert.ok(!/\b[ABC]\b/.test(collectText(banptRow)), "Must NOT display grade letter");
+
+  // 3. not_found clearly displays searched campus & prodi
+  await h.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "1301015408040003",
+    applicantNama: "KAMPUS TIDAK KETEMU",
+    jenjang: "S-1",
+    prodi: "S-1 TEKNIK INFORMATIKA",
+    perguruanTinggi: "Sekolah Tinggi Contoh Nusantara",
+    tglLulus: "2025-11-27",
+    akredLookupUsed: true,
+    akredLookupStatus: "not_found",
+    akredLookupProdiRows: [],
+    akredLookupPtRows: [],
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "WARN", title: "Cek" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  banptRow = h.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="banpt"]');
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_verdict"]').textContent, "Tidak ditemukan");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_pt_name"]').textContent, "Sekolah Tinggi Contoh Nusantara");
+  assert.equal(banptRow.querySelector('[data-verdok-fi-applicant-field="banpt_prodi_name"]').textContent, "S-1 TEKNIK INFORMATIKA");
+  assert.match(collectText(banptRow), /tidak ditemukan di BAN-PT/);
 });
 
 test("Floating inspector Cek Ulang button triggers VERDOK_TRIGGER_QUICK_RECHECK with busy state and toast feedback", async () => {

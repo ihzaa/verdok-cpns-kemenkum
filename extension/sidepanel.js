@@ -6509,7 +6509,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const koreksiOnly = isS1KoreksiModeActive();
     const canAutoRefresh =
       autoSltaRefreshSweepCount + 1 <= AUTO_LIST_REFRESH_MAX_SWEEPS &&
-      !(autoMode === "s1" && (isAnyS1HuntActive() || s1NonTargetSkippedNiks.size > 0 || s1NonTargetSkippedRegs.size > 0));
+      !(autoMode === "s1" && isAnyS1HuntActive());
     const activeCap = getValidCapturedFilterForMode(autoMode);
     const lockTarget = autoMode === "slta" ? getEffectiveSltaLockTarget() : autoSltaStandbyTarget;
     const maxExtraWins =

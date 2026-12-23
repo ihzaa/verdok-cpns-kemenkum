@@ -792,6 +792,103 @@ test("S-1 reconcilePreLockTabs skips, unlocks, closes D-IV tab and never re-open
   assert.equal(removedTabs.includes(d4TabId), false, "failed-unlock D-IV tab must NOT be closed while still locked");
 });
 
+test("S-1 parity: sidepanel keeps allowAutoRefresh=true after non-target skip (non-hunt) and api_hook filters/purges S-1 sharedReprobePool by targetJabatan", async () => {
+  // 1) Verify sidepanel.js buildFastRoamPayload keeps allowAutoRefresh=true when non-hunt S-1 has skipped non-target NIKs
+  const sidepanelSrc = fs.readFileSync(path.join(EXT_DIR, "sidepanel.js"), "utf8");
+  assert.match(
+    sidepanelSrc,
+    /const canAutoRefresh =\s*autoSltaRefreshSweepCount \+ 1 <= AUTO_LIST_REFRESH_MAX_SWEEPS &&\s*!\(autoMode === "s1" && isAnyS1HuntActive\(\)\);/,
+    "Non-hunt S-1 must keep API direct background loop active even after skipping a non-target D-IV applicant"
+  );
+
+  // 2) Verify api_hook.js never reprobes stale wrong-jabatan S-1 items after switching targetJabatan
+  const filterUrl = "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter-v2";
+  const takenIds = [];
+  let filterCallCount = 0;
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url) => {
+      if (url.includes("/verifikator/filter")) {
+        filterCallCount += 1;
+        if (filterCallCount === 1) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                { id: "s1-pk-1", formasi: "Pranata Komputer Ahli Pertama | Kanwil", noRegister: "5100", pendaftarId: { nik: "3171010101000100", nama: "PK1" } },
+              ]),
+          };
+        }
+        await new Promise((r) => setTimeout(r, 200));
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              { id: "s1-ah-1", formasi: "Analis Hukum Ahli Pertama | Kanwil", noRegister: "5101", pendaftarId: { nik: "3171010101000101", nama: "AH1" } },
+            ]),
+        };
+      }
+      const id = url.split("/").pop();
+      takenIds.push(id);
+      return {
+        ok: false,
+        status: 500,
+        text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain, TEST" }),
+      };
+    },
+  });
+
+  // Seed S-1 run for Pranata Komputer -> records s1-pk-1 into sharedReprobePool
+  h.windowObj.postMessage({
+    source: "verdok-content",
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "s1", targetJabatan: "Pranata Komputer Ahli Pertama", pickOrder: "top", genderFilter: "all", allowAutoRefresh: true },
+  });
+  h.windowObj.postMessage({
+    source: "verdok-content",
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-s1-pk",
+    filterReq: { url: filterUrl, bodyText: JSON.stringify({ byJenisFormasiId: "1", paginatedRequest: { tipeResult: "SHUFFLE", size: 10, page: 1 } }), contentType: "application/json" },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "s1",
+    targetJabatan: "Pranata Komputer Ahli Pertama",
+    pickOrder: "top",
+    genderFilter: "all",
+    maxSweeps: 1,
+    maxWins: 2,
+    pollDelayMs: 5,
+  });
+  await sleep(60);
+  assert.ok(takenIds.includes("s1-pk-1"), "First run must seed and probe s1-pk-1");
+
+  // Switch targetJabatan to Analis Hukum via SYNC_CONFIG -> must purge s1-pk-1 from sharedReprobePool!
+  h.windowObj.postMessage({
+    source: "verdok-content",
+    type: "VERDOK_API_SYNC_CONFIG",
+    config: { enabled: true, mode: "s1", targetJabatan: "Analis Hukum Ahli Pertama", pickOrder: "top", genderFilter: "all", allowAutoRefresh: true },
+  });
+  takenIds.length = 0;
+  h.windowObj.postMessage({
+    source: "verdok-content",
+    type: "VERDOK_API_PRELOCK_RUN",
+    requestId: "req-s1-ah",
+    filterReq: { url: filterUrl, bodyText: JSON.stringify({ byJenisFormasiId: "1", paginatedRequest: { tipeResult: "SHUFFLE", size: 10, page: 1 } }), contentType: "application/json" },
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    mode: "s1",
+    targetJabatan: "Analis Hukum Ahli Pertama",
+    pickOrder: "top",
+    genderFilter: "all",
+    maxSweeps: 1,
+    maxWins: 2,
+    pollDelayMs: 5,
+  });
+  await sleep(320);
+  assert.equal(takenIds.includes("s1-pk-1"), false, "Must NOT reprobe stale Pranata Komputer ID after switching to Analis Hukum");
+  assert.ok(takenIds.includes("s1-ah-1"), "Must lock new Analis Hukum ID");
+});
+
 test("api_hook.js skips nested pendidikan D-IV fields and removes won item from sharedReprobePool", async () => {
   const lockedIds = [];
   let filterCallCount = 0;

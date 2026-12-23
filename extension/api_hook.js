@@ -475,6 +475,8 @@
       const noReg = getItemNoRegister(entry.item);
       if (nik && cfg?.excludeNikSet?.has(nik)) continue;
       if (noReg && cfg?.excludeRegSet?.has(noReg)) continue;
+      // Keep cross-gender rolling reprobe intact, while enforcing S-1 targetJabatan & D-IV/non-S1 guards
+      if (m === "s1" && !isEligibleItem(entry.item, { ...cfg, genderFilter: "all" })) continue;
       out.push(entry);
     }
     out.sort((a, b) => b.seenAt - a.seenAt);
@@ -2603,6 +2605,11 @@
         cancelActiveBatch();
         lastAllFilterCount = -1;
         lastAllFilterCountAt = 0;
+        if (s1TargetChanged) {
+          for (const [id, entry] of sharedReprobePool.entries()) {
+            if (entry?.mode === "s1") sharedReprobePool.delete(id);
+          }
+        }
         if (wonLockCache && !wonLockCache.preLocked) {
           wonLockCache = null;
         }

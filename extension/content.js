@@ -62,6 +62,108 @@
   let autoPdfMagnifierEnabled = true;
   const SLTA_SBS_OVERLAY_ID = "verdok-sbs-overlay";
   let sltaSideBySideEnabled = false;
+  const ACTION_SHORTCUTS_STORAGE_KEY = "actionShortcuts";
+  const ACTION_SHORTCUT_DEFAULTS = {
+    toggleTranskrip: "1",
+    toggleLamaran: "2",
+    submitVerifikasi: "s",
+    confirmSetuju: "f",
+    recheck: " ",
+    exitOverlay: "escape",
+    unlockVerifikasi: "escape",
+  };
+  let actionShortcuts = { ...ACTION_SHORTCUT_DEFAULTS };
+
+  function normalizeShortcutKey(raw) {
+    if (typeof raw !== "string") return "";
+    if (raw === " ") return " ";
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return "";
+    if (trimmed === "space" || trimmed === "spacebar" || trimmed === "spasi") return " ";
+    if (trimmed === "esc") return "escape";
+    return trimmed;
+  }
+
+  function sanitizeActionShortcuts(raw) {
+    const out = { ...ACTION_SHORTCUT_DEFAULTS };
+    if (!raw || typeof raw !== "object") return out;
+    for (const k of Object.keys(ACTION_SHORTCUT_DEFAULTS)) {
+      if (Object.prototype.hasOwnProperty.call(raw, k) && typeof raw[k] === "string") {
+        out[k] = normalizeShortcutKey(raw[k]);
+      }
+    }
+    return out;
+  }
+
+  function formatShortcutKeyLabel(key) {
+    const norm = normalizeShortcutKey(key);
+    if (!norm) return "";
+    if (norm === " ") return "Space";
+    if (norm === "escape") return "Esc";
+    if (norm === "enter") return "Enter";
+    if (norm === "backspace") return "Backspace";
+    if (norm === "delete") return "Del";
+    if (norm === "tab") return "Tab";
+    if (norm === "arrowup") return "↑";
+    if (norm === "arrowdown") return "↓";
+    if (norm === "arrowleft") return "←";
+    if (norm === "arrowright") return "→";
+    if (norm.length === 1 || /^f\d+$/i.test(norm)) return norm.toUpperCase();
+    return norm.charAt(0).toUpperCase() + norm.slice(1);
+  }
+
+  function syncActionShortcutLabels() {
+    const recheckBtn = document
+      .getElementById?.(FLOATING_INSPECTOR_ID)
+      ?.querySelector?.('[data-verdok-fi-action="recheck"]');
+    if (recheckBtn) {
+      const lbl = formatShortcutKeyLabel(actionShortcuts.recheck);
+      recheckBtn.title = lbl
+        ? `Cek ulang & arsir ulang dokumen peserta ini (Mode Cepat • Shortcut: ${lbl})`
+        : "Cek ulang & arsir ulang dokumen peserta ini (Mode Cepat)";
+    }
+    const overlay = document.getElementById?.(SLTA_SBS_OVERLAY_ID);
+    if (!overlay) return;
+    for (const [kind, field, titleText] of [
+      ["transkrip", "toggleTranskrip", "Transkrip / Daftar Nilai"],
+      ["surat_lamaran", "toggleLamaran", "Surat Lamaran & Pernyataan"],
+    ]) {
+      const lbl = formatShortcutKeyLabel(actionShortcuts[field]);
+      const sw = overlay.querySelector?.(`[data-verdok-sbs-switch="${kind}"]`);
+      if (sw) {
+        sw.setAttribute(
+          "title",
+          lbl
+            ? `Switch Valid / Tidak Valid untuk ${titleText} (Shortcut: ${lbl})`
+            : `Switch Valid / Tidak Valid untuk ${titleText}`
+        );
+      }
+      const keyEl = overlay.querySelector?.(`[data-verdok-sbs-switch-key="${kind}"]`);
+      if (keyEl) {
+        keyEl.textContent = lbl;
+        if (lbl) keyEl.classList?.remove?.("is-hidden");
+        else keyEl.classList?.add?.("is-hidden");
+      }
+    }
+    const submitBtn = overlay.querySelector?.('[data-verdok-sbs-submit="1"]');
+    if (submitBtn) {
+      const lbl = formatShortcutKeyLabel(actionShortcuts.submitVerifikasi);
+      submitBtn.setAttribute("title", lbl ? `Submit Verifikasi (Shortcut: ${lbl})` : "Submit Verifikasi");
+      submitBtn.textContent = lbl ? `Submit Verifikasi (${lbl})` : "Submit Verifikasi";
+    }
+    const exitBtn = overlay.querySelector?.('[data-verdok-sbs-exit="1"]');
+    if (exitBtn) {
+      const lbl = formatShortcutKeyLabel(actionShortcuts.exitOverlay);
+      exitBtn.setAttribute("title", lbl ? `Kembali ke Halaman Asli (Shortcut: ${lbl})` : "Kembali ke Halaman Asli");
+      exitBtn.textContent = lbl ? `↺ Halaman Asli (${lbl})` : "↺ Halaman Asli";
+    }
+  }
+
+  function applyActionShortcuts(nextRaw) {
+    actionShortcuts = sanitizeActionShortcuts(nextRaw);
+    syncActionShortcutLabels();
+    return { ok: true, shortcuts: { ...actionShortcuts } };
+  }
   let sbsSyncTimer = null;
   let sbsSyncDueAt = 0;
   let sbsAutoOpenTimer = null;
@@ -2080,6 +2182,9 @@
         border: 1px solid currentColor;
         opacity: 0.72;
       }
+      #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-switch-key.is-hidden {
+        display: none;
+      }
       #${SLTA_SBS_OVERLAY_ID} .verdok-sbs-pane-actions {
         display: inline-flex;
         align-items: center;
@@ -2652,12 +2757,15 @@
   }
 
   // Load saved toggle preferences
-  chrome.storage?.local?.get(["hideKhusus", "autoPdfMagnifier", "sltaSideBySidePdf"], (res) => {
+  chrome.storage?.local?.get(["hideKhusus", "autoPdfMagnifier", "sltaSideBySidePdf", ACTION_SHORTCUTS_STORAGE_KEY], (res) => {
     hideKhusus = Boolean(res?.hideKhusus);
     if (typeof res?.autoPdfMagnifier === "boolean") {
       autoPdfMagnifierEnabled = res.autoPdfMagnifier;
     }
     sltaSideBySideEnabled = Boolean(res?.sltaSideBySidePdf);
+    if (res?.[ACTION_SHORTCUTS_STORAGE_KEY]) {
+      applyActionShortcuts(res[ACTION_SHORTCUTS_STORAGE_KEY]);
+    }
     if (/\/detail(?:[/?#]|$)/i.test(window.location?.href || "")) {
       if (autoPdfMagnifierEnabled) {
         schedulePdfViewerScan();
@@ -2678,6 +2786,9 @@
     }
     if (changes?.sltaSideBySidePdf && typeof changes.sltaSideBySidePdf.newValue === "boolean") {
       setSltaSideBySideEnabled(changes.sltaSideBySidePdf.newValue);
+    }
+    if (changes?.[ACTION_SHORTCUTS_STORAGE_KEY]) {
+      applyActionShortcuts(changes[ACTION_SHORTCUTS_STORAGE_KEY].newValue);
     }
   });
 
@@ -7305,8 +7416,18 @@
     floatingInspectorState.recheckBusy = false;
   }
 
-  function triggerFloatingInspectorRecheck() {
-    if (floatingInspectorState.recheckBusy) return;
+  function triggerFloatingInspectorRecheck({ viaShortcut = false } = {}) {
+    const keyLabel = formatShortcutKeyLabel(actionShortcuts.recheck);
+    const keySuffix = viaShortcut && keyLabel ? ` (${keyLabel})` : "";
+    if (floatingInspectorState.recheckBusy) {
+      if (viaShortcut) {
+        showFloatingInspectorToast(`⟳ Cek ulang sedang berjalan...${keySuffix}`, true);
+        if (isSltaSbsOverlayVisible()) {
+          showSbsToast(`⟳ Cek ulang sedang berjalan...${keySuffix}`, "warn");
+        }
+      }
+      return;
+    }
     const prevKey = floatingInspectorState.applicantKey || "";
     floatingInspectorState.recheckBusy = true;
     if (floatingInspectorState.recheckTimer) {
@@ -7317,9 +7438,18 @@
       floatingInspectorState.recheckBusy = false;
       floatingInspectorState.recheckTimer = null;
       syncFloatingInspectorRecheckButton();
-      showFloatingInspectorToast("Timeout cek ulang — silakan coba lagi.", true);
+      showFloatingInspectorToast(`Timeout cek ulang — silakan coba lagi.${keySuffix}`, true);
+      if (isSltaSbsOverlayVisible()) {
+        showSbsToast(`⚠ Timeout cek ulang — silakan coba lagi.${keySuffix}`, "warn");
+      }
     }, FLOATING_RECHECK_TIMEOUT_MS);
     syncFloatingInspectorRecheckButton();
+    if (viaShortcut) {
+      showFloatingInspectorToast(`⟳ Memulai cek ulang...${keySuffix}`);
+      if (isSltaSbsOverlayVisible()) {
+        showSbsToast(`⟳ Memulai cek ulang...${keySuffix}`, "info");
+      }
+    }
 
     const modeHint = floatingInspectorState.jenjang
       ? (isS1FloatingInspector() ? "s1" : "slta")
@@ -7339,17 +7469,26 @@
       clearFloatingInspectorRecheckState();
       syncFloatingInspectorRecheckButton();
       if (errMsg) {
-        showFloatingInspectorToast(errMsg, true);
+        showFloatingInspectorToast(`${errMsg}${keySuffix}`, true);
+        if (isSltaSbsOverlayVisible()) {
+          showSbsToast(`⚠ ${errMsg}${keySuffix}`, "warn");
+        }
         return;
       }
       if (!resp?.ok) {
         const msg = resp?.reason === "busy"
           ? "Cek sedang berjalan, tunggu sebentar..."
           : (resp?.error || "Gagal menjalankan cek ulang.");
-        showFloatingInspectorToast(msg, true);
+        showFloatingInspectorToast(`${msg}${keySuffix}`, true);
+        if (isSltaSbsOverlayVisible()) {
+          showSbsToast(`⚠ ${msg}${keySuffix}`, "warn");
+        }
         return;
       }
-      showFloatingInspectorToast("✓ Cek & arsir ulang selesai.");
+      showFloatingInspectorToast(`✓ Cek & arsir ulang selesai.${keySuffix}`);
+      if (isSltaSbsOverlayVisible()) {
+        showSbsToast(`✓ Cek & arsir ulang selesai.${keySuffix}`, "success");
+      }
     };
 
     try {
@@ -7517,7 +7656,10 @@
       recheckBtn.className = `verdok-fi-recheck-btn${isRechecking ? " is-busy" : ""}`;
       recheckBtn.setAttribute("data-verdok-fi-action", "recheck");
       recheckBtn.disabled = isRechecking;
-      recheckBtn.title = "Cek ulang & arsir ulang dokumen peserta ini (Mode Cepat)";
+      const recheckKeyLbl = formatShortcutKeyLabel(actionShortcuts.recheck);
+      recheckBtn.title = recheckKeyLbl
+        ? `Cek ulang & arsir ulang dokumen peserta ini (Mode Cepat • Shortcut: ${recheckKeyLbl})`
+        : "Cek ulang & arsir ulang dokumen peserta ini (Mode Cepat)";
       recheckBtn.textContent = isRechecking ? "⟳ Cek..." : "↻ Cek Ulang";
       recheckBtn.addEventListener("click", (ev) => {
         ev?.stopPropagation?.();
@@ -10216,7 +10358,11 @@
     if (sbsKeyListenerAttached || typeof window?.addEventListener !== "function") return;
     sbsKeyListenerAttached = true;
     window.addEventListener("keydown", (ev) => {
-      if (ev?.key !== "Escape") return;
+      const configuredExitKey = actionShortcuts.exitOverlay;
+      if (!configuredExitKey) return;
+      const rawKey = ev?.key !== undefined && ev?.key !== "" ? ev.key : (ev?.code === "Space" ? " " : "");
+      if (normalizeShortcutKey(rawKey) !== configuredExitKey) return;
+      if (ev?.ctrlKey || ev?.metaKey || ev?.altKey) return;
       // Never let synthetic Escape (e.g. closeOpenSelectOverlay) close the 2-PDF overlay
       if (ev?.isTrusted === false) return;
       if (sbsLoadingOptionsKinds.size > 0 || Date.now() < sbsSuppressEscapeUntil) return;
@@ -10434,7 +10580,10 @@
       const scope = findRealCardScopeForSbsKind(kind, btn, viewer);
       const toggle = getRealCardToggleEl(scope);
       const docLabel = kind === "transkrip" ? "Transkrip" : "Surat Lamaran";
-      const keySuffix = viaShortcut ? ` (${kind === "transkrip" ? "1" : "2"})` : "";
+      const shortcutLbl = formatShortcutKeyLabel(
+        kind === "transkrip" ? actionShortcuts.toggleTranskrip : actionShortcuts.toggleLamaran
+      );
+      const keySuffix = viaShortcut && shortcutLbl ? ` (${shortcutLbl})` : "";
       if (!toggle || toggle.disabled) {
         scheduleSltaSbsSync(20);
         showSbsToast(`⚠ Toggle ${docLabel} tidak tersedia atau sedang disabled${keySuffix}`, "warn");
@@ -10640,8 +10789,11 @@
       return { ok: false, reason: "Tombol Submit Verifikasi tidak tersedia / disabled." };
     }
     if (overlayVisible) {
+      const submitLbl = formatShortcutKeyLabel(actionShortcuts.submitVerifikasi);
       showSbsToast(
-        viaShortcut ? "📤 Memproses Submit Verifikasi... (S)" : "📤 Memproses Submit Verifikasi...",
+        viaShortcut && submitLbl
+          ? `📤 Memproses Submit Verifikasi... (${submitLbl})`
+          : "📤 Memproses Submit Verifikasi...",
         "info"
       );
     }
@@ -10659,17 +10811,47 @@
     );
   }
 
+  function isFocusedNonVerdokInteractiveForSpace(target) {
+    if (!target || typeof target !== "object") return false;
+    const tag = String(target.tagName || "").toUpperCase();
+    const role = String(target.getAttribute?.("role") || "").toLowerCase();
+    const isInteractive =
+      tag === "BUTTON" ||
+      tag === "A" ||
+      tag === "SUMMARY" ||
+      role === "button" ||
+      role === "switch" ||
+      role === "checkbox" ||
+      role === "radio" ||
+      role === "option" ||
+      role === "tab";
+    if (!isInteractive) return false;
+    const cls = String(target.className || "");
+    const id = String(target.id || "");
+    if (
+      id.startsWith("verdok") ||
+      cls.includes("verdok-") ||
+      isInsideSltaSbsOverlay(target) ||
+      isInsideHighlightBar(target) ||
+      Boolean(target.closest?.(`#${FLOATING_INSPECTOR_ID}`))
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   function handleActionShortcutKeydown(ev) {
     if (!ev || ev.defaultPrevented || ev.isTrusted === false || ev.repeat) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (!isDetailPageUrl()) return;
-    const key = String(ev.key || "").toLowerCase();
-    if (key !== "s" && key !== "f" && key !== "1" && key !== "2" && key !== "escape") return;
+    const rawKey = ev.key !== undefined && ev.key !== "" ? ev.key : (ev.code === "Space" ? " " : "");
+    const key = normalizeShortcutKey(rawKey);
+    if (!key) return;
     if (isEditableKeyTarget(ev.target)) return;
 
-    if (key === "escape") {
+    if (actionShortcuts.unlockVerifikasi && key === actionShortcuts.unlockVerifikasi) {
       if (isSltaSbsOverlayVisible()) return;
-      if (activeMagnifierViewer && magnifierStates.get(activeMagnifierViewer)?.active) return;
+      if (key === "escape" && activeMagnifierViewer && magnifierStates.get(activeMagnifierViewer)?.active) return;
       if (sbsLoadingOptionsKinds.size > 0 || Date.now() < sbsSuppressEscapeUntil) return;
       if (hasOpenExternalPopupForShortcut() || findConfirmAgreeButton()) return;
       const unlockBtn = findDetailUnlockVerifikasiBtn();
@@ -10680,17 +10862,37 @@
       return;
     }
 
-    if (key === "1" || key === "2") {
+    if (actionShortcuts.confirmSetuju && key === actionShortcuts.confirmSetuju) {
+      const confirmBtn = findConfirmAgreeButton();
+      if (confirmBtn) {
+        const label = (getActionButtonVisibleText(confirmBtn) || confirmBtn.innerText || confirmBtn.textContent || "")
+          .replace(/\s+/g, " ")
+          .trim();
+        const confirmLbl = formatShortcutKeyLabel(actionShortcuts.confirmSetuju);
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        if (isSltaSbsOverlayVisible()) {
+          showSbsToast(`✓ Konfirmasi ${label || "Setuju"}...${confirmLbl ? ` (${confirmLbl})` : ""}`, "success");
+        }
+        confirmBtn.click?.();
+        return;
+      }
+    }
+
+    if (
+      (actionShortcuts.toggleTranskrip && key === actionShortcuts.toggleTranskrip) ||
+      (actionShortcuts.toggleLamaran && key === actionShortcuts.toggleLamaran)
+    ) {
       if (sbsLoadingOptionsKinds.size > 0) return;
       if (hasOpenExternalPopupForShortcut() || findConfirmAgreeButton()) return;
-      const kind = key === "1" ? "transkrip" : "surat_lamaran";
+      const kind = key === actionShortcuts.toggleTranskrip ? "transkrip" : "surat_lamaran";
       ev.preventDefault?.();
       ev.stopPropagation?.();
       void toggleRealCardValidSwitchFromSbs(kind, { viaShortcut: true });
       return;
     }
 
-    if (key === "s") {
+    if (actionShortcuts.submitVerifikasi && key === actionShortcuts.submitVerifikasi) {
       if (sbsLoadingOptionsKinds.size > 0) return;
       if (hasOpenExternalPopupForShortcut() || findConfirmAgreeButton()) return;
       ev.preventDefault?.();
@@ -10699,18 +10901,13 @@
       return;
     }
 
-    if (key === "f") {
-      const confirmBtn = findConfirmAgreeButton();
-      if (!confirmBtn) return;
-      const label = (getActionButtonVisibleText(confirmBtn) || confirmBtn.innerText || confirmBtn.textContent || "")
-        .replace(/\s+/g, " ")
-        .trim();
+    if (actionShortcuts.recheck && key === actionShortcuts.recheck) {
+      if (sbsLoadingOptionsKinds.size > 0) return;
+      if (hasOpenExternalPopupForShortcut() || findConfirmAgreeButton()) return;
+      if (key === " " && isFocusedNonVerdokInteractiveForSpace(ev.target)) return;
       ev.preventDefault?.();
       ev.stopPropagation?.();
-      if (isSltaSbsOverlayVisible()) {
-        showSbsToast(`✓ Konfirmasi ${label || "Setuju"}... (F)`, "success");
-      }
-      confirmBtn.click?.();
+      triggerFloatingInspectorRecheck({ viaShortcut: true });
     }
   }
 
@@ -11025,8 +11222,15 @@
     status.className = "verdok-sbs-status";
     status.setAttribute("data-verdok-sbs-status", kind);
     status.setAttribute("data-verdok-sbs-switch", kind);
-    const shortcutKey = kind === "transkrip" ? "1" : "2";
-    status.setAttribute("title", `Switch Valid / Tidak Valid untuk ${titleText} (Shortcut: ${shortcutKey})`);
+    const shortcutKey = formatShortcutKeyLabel(
+      kind === "transkrip" ? actionShortcuts.toggleTranskrip : actionShortcuts.toggleLamaran
+    );
+    status.setAttribute(
+      "title",
+      shortcutKey
+        ? `Switch Valid / Tidak Valid untuk ${titleText} (Shortcut: ${shortcutKey})`
+        : `Switch Valid / Tidak Valid untuk ${titleText}`
+    );
     const track = document.createElement("span");
     track.className = "verdok-sbs-switch-track";
     const thumb = document.createElement("span");
@@ -11037,7 +11241,7 @@
     labelEl.setAttribute("data-verdok-sbs-switch-label", kind);
     labelEl.textContent = "—";
     const keyEl = document.createElement("span");
-    keyEl.className = "verdok-sbs-switch-key";
+    keyEl.className = `verdok-sbs-switch-key${shortcutKey ? "" : " is-hidden"}`;
     keyEl.setAttribute("data-verdok-sbs-switch-key", kind);
     keyEl.setAttribute("aria-hidden", "true");
     keyEl.textContent = shortcutKey;
@@ -11224,7 +11428,9 @@
     exitBtn.setAttribute("type", "button");
     exitBtn.className = "verdok-sbs-top-btn is-exit";
     exitBtn.setAttribute("data-verdok-sbs-exit", "1");
-    exitBtn.textContent = "↺ Halaman Asli (Esc)";
+    const exitLbl = formatShortcutKeyLabel(actionShortcuts.exitOverlay);
+    exitBtn.setAttribute("title", exitLbl ? `Kembali ke Halaman Asli (Shortcut: ${exitLbl})` : "Kembali ke Halaman Asli");
+    exitBtn.textContent = exitLbl ? `↺ Halaman Asli (${exitLbl})` : "↺ Halaman Asli";
     exitBtn.addEventListener("click", (ev) => {
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
@@ -11308,8 +11514,9 @@
     submitBtn.setAttribute("type", "button");
     submitBtn.className = "verdok-sbs-action-btn is-submit";
     submitBtn.setAttribute("data-verdok-sbs-submit", "1");
-    submitBtn.setAttribute("title", "Submit Verifikasi (Shortcut: S)");
-    submitBtn.textContent = "Submit Verifikasi (S)";
+    const submitLbl = formatShortcutKeyLabel(actionShortcuts.submitVerifikasi);
+    submitBtn.setAttribute("title", submitLbl ? `Submit Verifikasi (Shortcut: ${submitLbl})` : "Submit Verifikasi");
+    submitBtn.textContent = submitLbl ? `Submit Verifikasi (${submitLbl})` : "Submit Verifikasi";
     submitBtn.addEventListener("click", (ev) => {
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
@@ -11830,6 +12037,15 @@
     if (msg?.type === "SET_SLTA_SIDE_BY_SIDE") {
       try {
         sendResponse(setSltaSideBySideEnabled(Boolean(msg.enabled)));
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
+    if (msg?.type === "SET_ACTION_SHORTCUTS") {
+      try {
+        sendResponse(applyActionShortcuts(msg.shortcuts));
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });
       }

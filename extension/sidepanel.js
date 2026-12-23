@@ -9939,6 +9939,44 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
   });
 
+  // --- Pengaturan Shortcut Tombol ---
+  const ACTION_SHORTCUTS_STORAGE_KEY = "actionShortcuts";
+  const ACTION_SHORTCUT_DEFAULTS = {
+    toggleTranskrip: "1",
+    toggleLamaran: "2",
+    submitVerifikasi: "s",
+    confirmSetuju: "f",
+    recheck: " ",
+    exitOverlay: "escape",
+    unlockVerifikasi: "escape",
+  };
+  const ACTION_SHORTCUT_ITEMS = [
+    { key: "recheck", label: "↻ Cek Ulang", desc: "Cek ulang & arsir ulang (Mode Cepat)" },
+    { key: "toggleTranskrip", label: "Switch Transkrip", desc: "Toggle Valid / Tidak Valid Transkrip" },
+    { key: "toggleLamaran", label: "Switch Surat Lamaran", desc: "Toggle Valid / Tidak Valid Surat Lamaran" },
+    { key: "submitVerifikasi", label: "Submit Verifikasi", desc: "Klik tombol Submit Verifikasi SSCASN" },
+    { key: "confirmSetuju", label: "Konfirm Setuju", desc: "Klik KONFIRM SETUJU di modal konfirmasi" },
+    { key: "exitOverlay", label: "Tutup Mode 2 PDF", desc: "Kembali ke halaman asli dari Mode 2 PDF" },
+    { key: "unlockVerifikasi", label: "Buka Kunci Verifikasi", desc: "Keluar dari halaman detail normal" },
+  ];
+  const IGNORED_RECORD_KEYS = new Set([
+    "control",
+    "shift",
+    "alt",
+    "meta",
+    "capslock",
+    "numlock",
+    "scrolllock",
+    "dead",
+    "unidentified",
+    "process",
+    "altgraph",
+  ]);
+  let currentActionShortcuts = { ...ACTION_SHORTCUT_DEFAULTS };
+  let recordingShortcutField = null;
+  let shortcutSettingsBound = false;
+  let shortcutHintTimer = null;
+
   chrome.storage?.local?.get(
     [
       "hideKhusus",
@@ -9948,6 +9986,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoHighlightDocs",
       "autoPdfMagnifier",
       "sltaSideBySidePdf",
+      "actionShortcuts",
       "skipClosedApplicant",
       "closedSkippedApplicants",
       "verdokPendingDetailClose",
@@ -9999,6 +10038,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if ($("chkSltaSideBySide")) {
         $("chkSltaSideBySide").checked = Boolean(res?.sltaSideBySidePdf);
       }
+      initActionShortcutSettings(res?.actionShortcuts);
       skipClosedApplicantEnabled =
         typeof res?.skipClosedApplicant === "boolean" ? res.skipClosedApplicant : true;
       if ($("chkSkipClosedApplicant")) {
@@ -10158,6 +10198,232 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         // ignore if tab not on SSCASN
       }
     });
+  }
+
+  function normalizeShortcutKey(raw) {
+    if (typeof raw !== "string") return "";
+    if (raw === " ") return " ";
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return "";
+    if (trimmed === "space" || trimmed === "spacebar" || trimmed === "spasi") return " ";
+    if (trimmed === "esc") return "escape";
+    return trimmed;
+  }
+
+  function sanitizeActionShortcuts(raw) {
+    const out = { ...ACTION_SHORTCUT_DEFAULTS };
+    if (!raw || typeof raw !== "object") return out;
+    for (const k of Object.keys(ACTION_SHORTCUT_DEFAULTS)) {
+      if (Object.prototype.hasOwnProperty.call(raw, k) && typeof raw[k] === "string") {
+        out[k] = normalizeShortcutKey(raw[k]);
+      }
+    }
+    return out;
+  }
+
+  function formatShortcutKeyLabel(key) {
+    const norm = normalizeShortcutKey(key);
+    if (!norm) return "Nonaktif";
+    if (norm === " ") return "Space";
+    if (norm === "escape") return "Esc";
+    if (norm === "enter") return "Enter";
+    if (norm === "backspace") return "Backspace";
+    if (norm === "delete") return "Del";
+    if (norm === "tab") return "Tab";
+    if (norm === "arrowup") return "↑";
+    if (norm === "arrowdown") return "↓";
+    if (norm === "arrowleft") return "←";
+    if (norm === "arrowright") return "→";
+    if (norm.length === 1 || /^f\d+$/i.test(norm)) return norm.toUpperCase();
+    return norm.charAt(0).toUpperCase() + norm.slice(1);
+  }
+
+  function showShortcutHint(message, tone = "info", autoHideMs = 3500) {
+    const hintEl = $("shortcutSettingsHint");
+    if (!hintEl) return;
+    if (shortcutHintTimer) {
+      clearTimeout(shortcutHintTimer);
+      shortcutHintTimer = null;
+    }
+    if (!message) {
+      hintEl.className = "shortcut-hint hidden";
+      hintEl.textContent = "";
+      return;
+    }
+    hintEl.className = `shortcut-hint${tone === "warn" ? " is-warn" : tone === "ok" ? " is-ok" : ""}`;
+    hintEl.textContent = message;
+    if (autoHideMs > 0) {
+      shortcutHintTimer = setTimeout(() => {
+        hintEl.className = "shortcut-hint hidden";
+        hintEl.textContent = "";
+      }, autoHideMs);
+    }
+  }
+
+  function findShortcutConflict(field, candidateKey) {
+    if (!candidateKey) return null;
+    for (const item of ACTION_SHORTCUT_ITEMS) {
+      if (item.key === field) continue;
+      if (
+        (field === "exitOverlay" && item.key === "unlockVerifikasi") ||
+        (field === "unlockVerifikasi" && item.key === "exitOverlay")
+      ) {
+        continue;
+      }
+      if (currentActionShortcuts[item.key] === candidateKey) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  async function persistActionShortcuts(nextMap) {
+    currentActionShortcuts = sanitizeActionShortcuts(nextMap);
+    chrome.storage?.local?.set?.({ [ACTION_SHORTCUTS_STORAGE_KEY]: { ...currentActionShortcuts } });
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id) {
+        await chrome.tabs.sendMessage(tab.id, {
+          type: "SET_ACTION_SHORTCUTS",
+          shortcuts: { ...currentActionShortcuts },
+        });
+      }
+    } catch {
+      // ignore if tab not on SSCASN
+    }
+  }
+
+  function renderActionShortcutSettings() {
+    const listEl = $("shortcutSettingsList");
+    const badgeEl = $("shortcutSettingsBadge");
+    const activeCount = ACTION_SHORTCUT_ITEMS.filter((it) => Boolean(currentActionShortcuts[it.key])).length;
+    if (badgeEl) {
+      badgeEl.textContent = `${activeCount}/${ACTION_SHORTCUT_ITEMS.length} aktif`;
+    }
+    if (!listEl) return;
+    listEl.innerHTML = "";
+    for (const item of ACTION_SHORTCUT_ITEMS) {
+      const row = document.createElement("div");
+      row.className = "shortcut-row";
+      row.setAttribute("data-shortcut-row", item.key);
+
+      const info = document.createElement("div");
+      info.className = "shortcut-row-info";
+      const lbl = document.createElement("div");
+      lbl.className = "shortcut-row-label";
+      lbl.textContent = item.label;
+      const desc = document.createElement("div");
+      desc.className = "shortcut-row-desc";
+      desc.textContent = item.desc;
+      info.appendChild(lbl);
+      info.appendChild(desc);
+
+      const controls = document.createElement("div");
+      controls.className = "shortcut-row-controls";
+      const val = currentActionShortcuts[item.key] || "";
+      const isRec = recordingShortcutField === item.key;
+
+      const keyBtn = document.createElement("button");
+      keyBtn.type = "button";
+      keyBtn.className = `shortcut-key-btn${isRec ? " is-recording" : !val ? " is-disabled" : ""}`;
+      keyBtn.setAttribute("data-shortcut-key-btn", item.key);
+      keyBtn.title = isRec
+        ? "Tekan tombol keyboard untuk menyimpan (klik lagi untuk batal)"
+        : "Klik lalu tekan tombol keyboard untuk mengubah shortcut";
+      keyBtn.textContent = isRec ? "Tekan..." : formatShortcutKeyLabel(val);
+      keyBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (recordingShortcutField === item.key) {
+          recordingShortcutField = null;
+          showShortcutHint("");
+        } else {
+          recordingShortcutField = item.key;
+          showShortcutHint(`Tekan tombol keyboard untuk "${item.label}"...`, "info", 0);
+        }
+        renderActionShortcutSettings();
+      });
+
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "shortcut-clear-btn";
+      clearBtn.setAttribute("data-shortcut-clear-btn", item.key);
+      clearBtn.title = `Nonaktifkan shortcut ${item.label}`;
+      clearBtn.textContent = "×";
+      clearBtn.disabled = !val;
+      clearBtn.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        recordingShortcutField = null;
+        await persistActionShortcuts({ ...currentActionShortcuts, [item.key]: "" });
+        renderActionShortcutSettings();
+        showShortcutHint(`Shortcut "${item.label}" dinonaktifkan.`, "info");
+      });
+
+      controls.appendChild(keyBtn);
+      controls.appendChild(clearBtn);
+      row.appendChild(info);
+      row.appendChild(controls);
+      listEl.appendChild(row);
+    }
+  }
+
+  function handleShortcutRecordKeydown(ev) {
+    if (!recordingShortcutField) return;
+    const rawKey = ev?.key !== undefined && ev?.key !== "" ? ev.key : (ev?.code === "Space" ? " " : "");
+    const norm = normalizeShortcutKey(rawKey);
+    if (!norm || IGNORED_RECORD_KEYS.has(norm)) return;
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+      showShortcutHint("Gunakan tombol tanpa Ctrl/Alt/Meta.", "warn");
+      return;
+    }
+    const targetField = recordingShortcutField;
+    const targetItem = ACTION_SHORTCUT_ITEMS.find((it) => it.key === targetField);
+    const conflict = findShortcutConflict(targetField, norm);
+    if (conflict) {
+      showShortcutHint(
+        `Tombol "${formatShortcutKeyLabel(norm)}" sudah dipakai untuk "${conflict.label}". Pilih tombol lain.`,
+        "warn",
+        4500
+      );
+      return;
+    }
+    recordingShortcutField = null;
+    void persistActionShortcuts({ ...currentActionShortcuts, [targetField]: norm }).then(() => {
+      renderActionShortcutSettings();
+      showShortcutHint(
+        `✓ "${targetItem?.label || targetField}" diatur ke ${formatShortcutKeyLabel(norm)}.`,
+        "ok"
+      );
+    });
+  }
+
+  function initActionShortcutSettings(savedRaw) {
+    currentActionShortcuts = sanitizeActionShortcuts(savedRaw);
+    renderActionShortcutSettings();
+    if (shortcutSettingsBound) return;
+    shortcutSettingsBound = true;
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("keydown", handleShortcutRecordKeydown, true);
+      document.addEventListener("click", (ev) => {
+        if (!recordingShortcutField) return;
+        const t = ev?.target;
+        if (t?.closest?.("[data-shortcut-key-btn]")) return;
+        recordingShortcutField = null;
+        showShortcutHint("");
+        renderActionShortcutSettings();
+      });
+    }
+    if ($("btnResetShortcuts")) {
+      $("btnResetShortcuts").addEventListener("click", async () => {
+        recordingShortcutField = null;
+        await persistActionShortcuts({ ...ACTION_SHORTCUT_DEFAULTS });
+        renderActionShortcutSettings();
+        showShortcutHint("✓ Semua shortcut dikembalikan ke default.", "ok");
+      });
+    }
   }
   if ($("chkSkipClosedApplicant")) {
     $("chkSkipClosedApplicant").addEventListener("change", () => {

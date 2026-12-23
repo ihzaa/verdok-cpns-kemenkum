@@ -239,8 +239,8 @@ function makeSandbox({ url = "https://verifikasi-sscasn.bkn.go.id/portal/verific
       if (!windowListeners[type]) windowListeners[type] = [];
       windowListeners[type].push(fn);
     },
-    dispatchKeydown: (key, target = null) => {
-      const ev = { key, target, preventDefault() {}, stopPropagation() {} };
+    dispatchKeydown: (key, target = null, extra = {}) => {
+      const ev = { key, target, preventDefault() {}, stopPropagation() {}, ...extra };
       for (const fn of documentListeners.keydown || []) fn(ev);
       for (const fn of windowListeners.keydown || []) fn(ev);
     },
@@ -1398,4 +1398,136 @@ test("keyboard shortcut Escape clicks Buka Kunci Verifikasi in normal detail mod
   windowObj.location.href = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/12345";
   windowObj.dispatchKeydown("Escape");
   assert.equal(unlockBtn.clicks, 2, "Escape must be ignored on list URL");
+});
+
+test("Cek Ulang defaults to Space shortcut and SET_ACTION_SHORTCUTS customizes/disables all button shortcuts live", async () => {
+  const sentMessages = [];
+  const pendingCbs = [];
+  const { document, body, windowObj, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+    runtimeSendMessage: (msg, cb) => {
+      sentMessages.push(msg);
+      if (msg?.type === "VERDOK_TRIGGER_QUICK_RECHECK") pendingCbs.push(cb);
+    },
+  });
+
+  const { tr, sl } = buildSltaDetailDom(body, { openViewers: true });
+  const submitBtn = new StubElement("button", { innerText: "SUBMIT VERIFIKASI" });
+  body.appendChild(submitBtn);
+  const unlockBtn = new StubElement("button", { innerText: "Buka Kunci Verifikasi" });
+  body.appendChild(unlockBtn);
+
+  // Render floating inspector so Cek Ulang button & tooltip are present
+  await sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010099",
+    applicantNama: "TEST SHORTCUT",
+    applicantTglLahir: "2000-01-01",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: { transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] } },
+    tmsTemplates: [],
+  });
+  const recheckBtn = document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-action="recheck"]');
+  assert.ok(recheckBtn, "Cek Ulang button must render");
+  assert.ok(recheckBtn.title.includes("Shortcut: Space"), `Expected Space tooltip, got: ${recheckBtn.title}`);
+
+  // 1) Space on editable input, modal, Age Guard, focused SSCASN button, modifier, repeat, or synthetic is ignored
+  windowObj.dispatchKeydown(" ", { tagName: "INPUT" });
+  windowObj.dispatchKeydown(" ", { tagName: "TEXTAREA" });
+  windowObj.dispatchKeydown(" ", { tagName: "BUTTON" }); // focused non-verdok button
+  windowObj.dispatchKeydown(" ", null, { ctrlKey: true });
+  windowObj.dispatchKeydown(" ", null, { repeat: true });
+  windowObj.dispatchKeydown(" ", null, { isTrusted: false });
+  assert.equal(sentMessages.filter((m) => m?.type === "VERDOK_TRIGGER_QUICK_RECHECK").length, 0);
+
+  const modal = new StubElement("div", { className: "modal show", role: "dialog" });
+  modal.appendChild(new StubElement("button", { innerText: "KONFIRM SETUJU" }));
+  body.appendChild(modal);
+  windowObj.dispatchKeydown(" ");
+  assert.equal(sentMessages.filter((m) => m?.type === "VERDOK_TRIGGER_QUICK_RECHECK").length, 0);
+  modal.remove();
+
+  // 2) Space on normal detail page triggers Cek Ulang
+  windowObj.dispatchKeydown(" ");
+  let recheckMsgs = sentMessages.filter((m) => m?.type === "VERDOK_TRIGGER_QUICK_RECHECK");
+  assert.equal(recheckMsgs.length, 1, "Space must trigger Cek Ulang on normal detail page");
+  assert.equal(recheckBtn.disabled, true);
+  pendingCbs.pop()({ ok: true, mode: "slta" });
+  assert.equal(recheckBtn.disabled, false);
+  const fiToast = document.getElementById("verdok-pdf-inspector").querySelector(".verdok-fi-toast");
+  assert.equal(fiToast.textContent, "✓ Cek & arsir ulang selesai. (Space)");
+
+  // 3) Space inside Mode 2 PDF overlay also triggers Cek Ulang (and works while focused on verdok button)
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+  windowObj.dispatchKeydown(" ", { tagName: "BUTTON", className: "verdok-sbs-status" });
+  recheckMsgs = sentMessages.filter((m) => m?.type === "VERDOK_TRIGGER_QUICK_RECHECK");
+  assert.equal(recheckMsgs.length, 2, "Space must trigger Cek Ulang inside Mode 2 PDF overlay");
+  pendingCbs.pop()({ ok: true, mode: "slta" });
+
+  // 4) Live remap via SET_ACTION_SHORTCUTS updates UI labels & key handlers immediately
+  const remapResp = await sendMessage({
+    type: "SET_ACTION_SHORTCUTS",
+    shortcuts: {
+      recheck: "r",
+      toggleTranskrip: "q",
+      toggleLamaran: "",
+      submitVerifikasi: "x",
+      confirmSetuju: "y",
+      exitOverlay: "z",
+      unlockVerifikasi: "u",
+    },
+  });
+  assert.equal(remapResp.ok, true);
+  assert.ok(recheckBtn.title.includes("Shortcut: R"));
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-key="transkrip"]')?.textContent, "Q");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-switch-key="surat_lamaran"]')?.textContent, "");
+  assert.ok(overlay.querySelector('[data-verdok-sbs-switch-key="surat_lamaran"]')?.classList.contains("is-hidden"));
+  assert.equal(overlay.querySelector('[data-verdok-sbs-submit="1"]')?.textContent, "Submit Verifikasi (X)");
+  assert.equal(overlay.querySelector('[data-verdok-sbs-exit="1"]')?.textContent, "↺ Halaman Asli (Z)");
+
+  const initialTrChecked = tr.cb.checked;
+  const initialSlChecked = sl.cb.checked;
+
+  // Old defaults no longer fire
+  windowObj.dispatchKeydown(" ");
+  windowObj.dispatchKeydown("1");
+  windowObj.dispatchKeydown("2");
+  windowObj.dispatchKeydown("s");
+  windowObj.dispatchKeydown("Escape");
+  await wait(80);
+  assert.equal(sentMessages.filter((m) => m?.type === "VERDOK_TRIGGER_QUICK_RECHECK").length, 2, "Old Space key must be ignored after remap to R");
+  assert.equal(tr.cb.checked, initialTrChecked, "Old key 1 must be ignored after remap to Q");
+  assert.equal(sl.cb.checked, initialSlChecked, "Disabled key 2 must be ignored");
+  assert.equal(submitBtn.clicks, 0, "Old key S must be ignored after remap to X");
+  assert.ok(document.getElementById("verdok-sbs-overlay"), "Old Escape must not exit overlay after remap to Z");
+
+  // New keys fire cleanly
+  windowObj.dispatchKeydown("r");
+  assert.equal(sentMessages.filter((m) => m?.type === "VERDOK_TRIGGER_QUICK_RECHECK").length, 3, "Remapped R must trigger Cek Ulang");
+  pendingCbs.pop()({ ok: true, mode: "slta" });
+
+  windowObj.dispatchKeydown("q");
+  await wait(160);
+  assert.equal(tr.cb.checked, !initialTrChecked, "Remapped Q must toggle Transkrip");
+
+  windowObj.dispatchKeydown("x");
+  assert.equal(submitBtn.clicks, 1, "Remapped X must trigger Submit Verifikasi");
+
+  const confirmModal = new StubElement("div", { className: "modal show", role: "dialog" });
+  const confirmBtn = new StubElement("button", { innerText: "KONFIRM SETUJU" });
+  confirmModal.appendChild(confirmBtn);
+  body.appendChild(confirmModal);
+  windowObj.dispatchKeydown("y");
+  assert.equal(confirmBtn.clicks, 1, "Remapped Y must click KONFIRM SETUJU");
+  confirmModal.remove();
+
+  windowObj.dispatchKeydown("z");
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null, "Remapped Z must exit Mode 2 PDF overlay");
+
+  windowObj.dispatchKeydown("u");
+  assert.equal(unlockBtn.clicks, 1, "Remapped U must click Buka Kunci Verifikasi");
 });

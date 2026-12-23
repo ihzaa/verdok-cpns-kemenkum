@@ -52,6 +52,11 @@ class StubElement {
   set className(v) {
     this.classList._set = new Set(String(v || "").split(/\s+/).filter(Boolean));
   }
+  get innerHTML() { return this._innerHTML || ""; }
+  set innerHTML(v) {
+    this._innerHTML = String(v ?? "");
+    if (this._innerHTML === "") this.children = [];
+  }
 
   addEventListener(type, fn) {
     if (!this.listeners[type]) this.listeners[type] = [];
@@ -1475,6 +1480,8 @@ test("Cek Ulang defaults to Space shortcut and SET_ACTION_SHORTCUTS customizes/d
       recheck: "r",
       toggleTranskrip: "q",
       toggleLamaran: "",
+      inspectTranskrip: "",
+      inspectLamaran: "",
       submitVerifikasi: "x",
       confirmSetuju: "y",
       exitOverlay: "z",
@@ -1530,4 +1537,99 @@ test("Cek Ulang defaults to Space shortcut and SET_ACTION_SHORTCUTS customizes/d
 
   windowObj.dispatchKeydown("u");
   assert.equal(unlockBtn.clicks, 1, "Remapped U must click Buka Kunci Verifikasi");
+});
+
+test("Floating inspector doc switcher pills default to Z and X shortcuts with live remap/disable", async () => {
+  const { document, body, windowObj, sendMessage } = makeSandbox({
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+
+  await sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010077",
+    applicantNama: "GEBY YULINDA",
+    applicantTglLahir: "2002-09-25",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "WARN", title: "Cek nama" }] },
+      surat_lamaran: { docType: "surat_lamaran", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: [],
+  });
+
+  const getCard = () => document.getElementById("verdok-pdf-inspector");
+  const getPill = (kind) => getCard()?.querySelector(`[data-verdok-fi-doc="${kind}"]`);
+  const getKeyBadge = (kind) => getCard()?.querySelector(`[data-verdok-fi-doc-key="${kind}"]`);
+
+  assert.equal(getKeyBadge("transkrip")?.textContent, "Z");
+  assert.equal(getKeyBadge("surat_lamaran")?.textContent, "X");
+  assert.ok(getPill("transkrip")?.title.includes("Shortcut: Z"));
+  assert.ok(getPill("surat_lamaran")?.title.includes("Shortcut: X"));
+  assert.ok(getPill("transkrip")?.classList.contains("is-active"));
+  assert.equal(getCard()?.querySelector(".verdok-fi-title")?.textContent, "📋 Rincian: Daftar Nilai SLTA");
+
+  // Guard checks: editable target, modifier, repeat, synthetic, open modal must be ignored
+  windowObj.dispatchKeydown("x", { tagName: "INPUT" });
+  windowObj.dispatchKeydown("x", null, { ctrlKey: true });
+  windowObj.dispatchKeydown("x", null, { repeat: true });
+  windowObj.dispatchKeydown("x", null, { isTrusted: false });
+  assert.ok(getPill("transkrip")?.classList.contains("is-active"));
+
+  const modal = new StubElement("div", { className: "modal show", role: "dialog" });
+  modal.appendChild(new StubElement("button", { innerText: "KONFIRM SETUJU" }));
+  body.appendChild(modal);
+  windowObj.dispatchKeydown("x");
+  assert.ok(getPill("transkrip")?.classList.contains("is-active"));
+  modal.remove();
+
+  // Default X switches to Surat Lamaran
+  windowObj.dispatchKeydown("x");
+  assert.ok(getPill("surat_lamaran")?.classList.contains("is-active"));
+  assert.ok(!getPill("transkrip")?.classList.contains("is-active"));
+  assert.equal(getCard()?.querySelector(".verdok-fi-title")?.textContent, "📋 Rincian: Surat Lamaran");
+
+  // Default Z switches back to Daftar Nilai SLTA
+  windowObj.dispatchKeydown("z");
+  assert.ok(getPill("transkrip")?.classList.contains("is-active"));
+  assert.equal(getCard()?.querySelector(".verdok-fi-title")?.textContent, "📋 Rincian: Daftar Nilai SLTA");
+
+  // Pressing X when inspector is minimized expands it directly to Surat Lamaran
+  getCard().querySelector('[data-verdok-fi-action="toggle-minimize"]').click();
+  assert.ok(getCard().classList.contains("is-minimized"));
+  windowObj.dispatchKeydown("x");
+  assert.ok(!getCard().classList.contains("is-minimized"));
+  assert.ok(getPill("surat_lamaran")?.classList.contains("is-active"));
+
+  // Pressing Z when inspector is closed/dismissed reopens it directly to Daftar Nilai SLTA
+  getCard().querySelector('[data-verdok-fi-action="close"]').click();
+  assert.equal(getCard(), null);
+  windowObj.dispatchKeydown("z");
+  assert.ok(getCard(), "Z should reopen floating inspector on Daftar Nilai SLTA");
+  assert.ok(getPill("transkrip")?.classList.contains("is-active"));
+
+  // Live remap & disable via SET_ACTION_SHORTCUTS
+  await sendMessage({
+    type: "SET_ACTION_SHORTCUTS",
+    shortcuts: {
+      inspectTranskrip: "a",
+      inspectLamaran: "",
+    },
+  });
+  assert.equal(getKeyBadge("transkrip")?.textContent, "A");
+  assert.ok(getPill("transkrip")?.title.includes("Shortcut: A"));
+  assert.equal(getKeyBadge("surat_lamaran")?.textContent, "");
+  assert.ok(getKeyBadge("surat_lamaran")?.classList.contains("is-hidden"));
+  assert.ok(!getPill("surat_lamaran")?.title.includes("Shortcut:"));
+
+  // Old Z/X no longer switch; remapped A switches to Daftar Nilai SLTA
+  windowObj.dispatchKeydown("x");
+  assert.ok(getPill("transkrip")?.classList.contains("is-active"), "Disabled X must not switch");
+  getPill("surat_lamaran").click();
+  assert.ok(getPill("surat_lamaran")?.classList.contains("is-active"));
+  windowObj.dispatchKeydown("z");
+  assert.ok(getPill("surat_lamaran")?.classList.contains("is-active"), "Old Z must not switch after remap");
+  windowObj.dispatchKeydown("a");
+  assert.ok(getPill("transkrip")?.classList.contains("is-active"), "Remapped A must switch to Daftar Nilai SLTA");
 });

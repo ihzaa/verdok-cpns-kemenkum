@@ -10333,6 +10333,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const ACTION_SHORTCUT_DEFAULTS = {
     toggleTranskrip: "1",
     toggleLamaran: "2",
+    inspectTranskrip: "z",
+    inspectLamaran: "x",
     submitVerifikasi: "s",
     confirmSetuju: "f",
     recheck: " ",
@@ -10343,6 +10345,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     { key: "recheck", label: "↻ Cek Ulang", desc: "Cek ulang & arsir ulang (Mode Cepat)" },
     { key: "toggleTranskrip", label: "Switch Transkrip", desc: "Toggle Valid / Tidak Valid Transkrip" },
     { key: "toggleLamaran", label: "Switch Surat Lamaran", desc: "Toggle Valid / Tidak Valid Surat Lamaran" },
+    { key: "inspectTranskrip", label: "Rincian Transkrip / Nilai", desc: "Pilih pil Transkrip / Daftar Nilai di panel Rincian" },
+    { key: "inspectLamaran", label: "Rincian Surat Lamaran", desc: "Pilih pil Surat Lamaran di panel Rincian" },
     { key: "submitVerifikasi", label: "Submit Verifikasi", desc: "Klik tombol Submit Verifikasi SSCASN" },
     { key: "confirmSetuju", label: "Konfirm Setuju", desc: "Klik KONFIRM SETUJU di modal konfirmasi" },
     { key: "exitOverlay", label: "Tutup Mode 2 PDF", desc: "Kembali ke halaman asli dari Mode 2 PDF" },

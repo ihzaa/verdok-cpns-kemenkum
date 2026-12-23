@@ -4983,13 +4983,27 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const DEFAULT_STANDBY_TABS = 5;
   const MAX_PREBOOK_TABS = 500;
   const PRELOCK_BATCH_MAX_WINS = 10;
-  const PREBOOK_QUEUE_TTL_MS = 10 * 60 * 1000;
+  const PREBOOK_LOCK_DURATION_MS = 30 * 60 * 1000;
+  const PREBOOK_RECLAIM_DELAY_MS = 100;
+  const PREBOOK_RECLAIM_GRACE_MS = 45 * 1000;
+  const PREBOOK_QUEUE_TTL_MS = PREBOOK_LOCK_DURATION_MS;
+  const PREBOOK_HARD_TTL_MS = PREBOOK_LOCK_DURATION_MS + PREBOOK_RECLAIM_GRACE_MS;
+  const PREBOOK_RECLAIM_CONCURRENCY = 3;
+  const PREBOOK_RECLAIM_MAX_ATTEMPTS = 3;
+  const PREBOOK_STORAGE_KEY = "verdokPreBookQueueV1";
+  const PREBOOK_PERSIST_DEBOUNCE_MS = 500;
   let autoSltaMultiTabEnabled = false;
   let autoSltaStandbyTarget = DEFAULT_STANDBY_TABS;
   let autoSltaPreBookEnabled = false;
   let autoSltaPreBookTarget = DEFAULT_STANDBY_TABS + 1;
   const preBookQueue = [];
   let drainingPreBookPromise = null;
+  let preBookReclaimRunning = false;
+  let preBookReclaimRunId = 0;
+  let preBookReclaimCooldownUntil = 0;
+  let preBookReclaimTimer = null;
+  let preBookPersistTimer = null;
+  const preBookReclaimingIds = new Set();
   let standbyWindowId = null;
   let standbyListUrl = "";
   let autoStartUrl = "";
@@ -7467,24 +7481,363 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return false;
   }
 
-  function prunePreBookQueue() {
-    if (preBookQueue.length === 0) return 0;
+  function getPreBookStorageArea() {
+    return chrome.storage?.session || null;
+  }
+
+  function serializePreBookQueue() {
+    const templates = [];
+    const templateIdxMap = new Map();
+    const filterReqs = [];
+    const filterReqIdxMap = new Map();
+    const items = [];
+    for (const item of preBookQueue) {
+      if (!item || !item.id || !item.responseText || !item.winningItem) continue;
+      const tpl = String(item.filterResponseTemplate || "[]");
+      let tplIdx = templateIdxMap.get(tpl);
+      if (tplIdx === undefined) {
+        tplIdx = templates.length;
+        templates.push(tpl);
+        templateIdxMap.set(tpl, tplIdx);
+      }
+      let frIdx = -1;
+      if (item.filterReq && item.filterReq.url && item.filterReq.bodyText) {
+        const frKey = `${item.filterReq.url}\n${item.filterReq.bodyText}\n${item.filterReq.contentType || ""}`;
+        frIdx = filterReqIdxMap.get(frKey);
+        if (frIdx === undefined) {
+          frIdx = filterReqs.length;
+          filterReqs.push({
+            url: item.filterReq.url,
+            bodyText: item.filterReq.bodyText,
+            contentType: item.filterReq.contentType || "application/json",
+          });
+          filterReqIdxMap.set(frKey, frIdx);
+        }
+      }
+      items.push({
+        id: String(item.id),
+        nik: String(item.nik || "").trim(),
+        noRegister: String(item.noRegister || "").trim(),
+        nama: String(item.nama || ""),
+        winningItem: item.winningItem,
+        responseText: String(item.responseText),
+        t: tplIdx,
+        f: frIdx,
+        apiBase: String(item.apiBase || ""),
+        bookedAt: Number(item.bookedAt) || Date.now(),
+        reclaimAttempts: Number(item.reclaimAttempts) || 0,
+        nextReclaimAt: Number(item.nextReclaimAt) || 0,
+      });
+    }
+    return {
+      v: 1,
+      savedAt: Date.now(),
+      templates,
+      filterReqs,
+      items,
+    };
+  }
+
+  async function flushPreBookQueueStorage() {
+    if (preBookPersistTimer) {
+      clearTimeout(preBookPersistTimer);
+      preBookPersistTimer = null;
+    }
+    const area = getPreBookStorageArea();
+    if (!area) return false;
+    try {
+      if (preBookQueue.length === 0) {
+        if (typeof area.remove === "function") {
+          await area.remove(PREBOOK_STORAGE_KEY);
+        } else if (typeof area.set === "function") {
+          await area.set({ [PREBOOK_STORAGE_KEY]: null });
+        }
+        return true;
+      }
+      if (typeof area.set === "function") {
+        await area.set({ [PREBOOK_STORAGE_KEY]: serializePreBookQueue() });
+        return true;
+      }
+    } catch {
+      // Ignore quota/transient storage failures; in-memory queue remains active
+    }
+    return false;
+  }
+
+  function schedulePreBookQueuePersist() {
+    if (!getPreBookStorageArea()) return;
+    if (preBookPersistTimer) return;
+    preBookPersistTimer = setTimeout(() => {
+      preBookPersistTimer = null;
+      void flushPreBookQueueStorage();
+    }, PREBOOK_PERSIST_DEBOUNCE_MS);
+  }
+
+  async function loadPreBookQueueFromStorage() {
+    const area = getPreBookStorageArea();
+    if (!area || typeof area.get !== "function") return 0;
+    let raw = null;
+    try {
+      const res = await area.get([PREBOOK_STORAGE_KEY]);
+      raw = res?.[PREBOOK_STORAGE_KEY] || null;
+    } catch {
+      return 0;
+    }
+    if (!raw || raw.v !== 1 || !Array.isArray(raw.items)) return 0;
+    const templates = Array.isArray(raw.templates) ? raw.templates : [];
+    const filterReqs = Array.isArray(raw.filterReqs) ? raw.filterReqs : [];
     const nowTs = Date.now();
+    const allowGrace = autoSltaEnabled && isPreBookSltaActive();
+    const maxAgeMs = allowGrace ? PREBOOK_HARD_TTL_MS : PREBOOK_LOCK_DURATION_MS;
+    let restored = 0;
+    for (const row of raw.items) {
+      if (!row || !row.id || !row.responseText || !row.winningItem) continue;
+      const bookedAt = Number(row.bookedAt) || 0;
+      const ageMs = nowTs - bookedAt;
+      if (bookedAt <= 0 || ageMs > maxAgeMs) continue;
+      const nik = String(row.nik || "").trim();
+      const noRegister = String(row.noRegister || "").trim();
+      if (
+        hasApplicantInTabPool({ id: row.id, nik, noRegister }) ||
+        hasApplicantInPreBookQueue({ id: row.id, nik, noRegister })
+      ) {
+        continue;
+      }
+      preBookQueue.push({
+        id: String(row.id),
+        nik,
+        noRegister,
+        nama: String(row.nama || ""),
+        winningItem: row.winningItem,
+        responseText: String(row.responseText),
+        filterResponseTemplate: templates[row.t] || "[]",
+        filterReq: row.f >= 0 ? filterReqs[row.f] || null : null,
+        apiBase: String(row.apiBase || ""),
+        bookedAt,
+        reclaimAttempts: Number(row.reclaimAttempts) || 0,
+        nextReclaimAt: Number(row.nextReclaimAt) || 0,
+      });
+      restored += 1;
+    }
+    if (restored > 0) {
+      preBookQueue.sort((a, b) => (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0));
+      updateMultiTabBadge();
+      scheduleNextPreBookReclaimTimer();
+    }
+    return restored;
+  }
+
+  function clearPreBookQueue({ persist = true } = {}) {
+    if (preBookReclaimTimer) {
+      clearTimeout(preBookReclaimTimer);
+      preBookReclaimTimer = null;
+    }
+    preBookReclaimingIds.clear();
+    preBookQueue.length = 0;
+    updateMultiTabBadge();
+    if (persist) {
+      void flushPreBookQueueStorage();
+    }
+  }
+
+  function isPreBookItemDueForReclaim(item, nowTs = Date.now()) {
+    if (!item || !item.id || !item.winningItem) return false;
+    if (preBookReclaimingIds.has(String(item.id))) return false;
+    const attempts = Number(item.reclaimAttempts) || 0;
+    if (attempts >= PREBOOK_RECLAIM_MAX_ATTEMPTS) return false;
+    const ageMs = nowTs - (Number(item.bookedAt) || 0);
+    if (ageMs < PREBOOK_LOCK_DURATION_MS + PREBOOK_RECLAIM_DELAY_MS) return false;
+    if (ageMs > PREBOOK_HARD_TTL_MS) return false;
+    const nextAt = Number(item.nextReclaimAt) || 0;
+    if (nextAt > 0 && nowTs < nextAt) return false;
+    return true;
+  }
+
+  function scheduleNextPreBookReclaimTimer() {
+    if (preBookReclaimTimer) {
+      clearTimeout(preBookReclaimTimer);
+      preBookReclaimTimer = null;
+    }
+    if (!autoSltaEnabled || !isPreBookSltaActive() || preBookQueue.length === 0) return;
+    const nowTs = Date.now();
+    let earliestTarget = Infinity;
+    for (const item of preBookQueue) {
+      if (!item || !item.id || preBookReclaimingIds.has(String(item.id))) continue;
+      if ((Number(item.reclaimAttempts) || 0) >= PREBOOK_RECLAIM_MAX_ATTEMPTS) continue;
+      const targetAt =
+        Number(item.nextReclaimAt) > 0
+          ? Number(item.nextReclaimAt)
+          : (Number(item.bookedAt) || 0) + PREBOOK_LOCK_DURATION_MS + PREBOOK_RECLAIM_DELAY_MS;
+      if (targetAt < earliestTarget) earliestTarget = targetAt;
+    }
+    if (!Number.isFinite(earliestTarget)) return;
+    const effectiveTarget = Math.max(earliestTarget, preBookReclaimCooldownUntil);
+    const delayMs = Math.max(50, Math.min(60000, effectiveTarget - nowTs));
+    preBookReclaimTimer = setTimeout(() => {
+      preBookReclaimTimer = null;
+      if (!autoSltaEnabled || !isPreBookSltaActive()) return;
+      void reclaimDuePreBookItems();
+    }, delayMs);
+  }
+
+  function prunePreBookQueue() {
+    if (preBookQueue.length === 0) {
+      if (preBookReclaimTimer) {
+        clearTimeout(preBookReclaimTimer);
+        preBookReclaimTimer = null;
+      }
+      return 0;
+    }
+    const nowTs = Date.now();
+    const allowReclaimGrace = autoSltaEnabled && isPreBookSltaActive();
+    const maxAgeMs = allowReclaimGrace ? PREBOOK_HARD_TTL_MS : PREBOOK_LOCK_DURATION_MS;
     let removed = 0;
     for (let i = preBookQueue.length - 1; i >= 0; i -= 1) {
       const item = preBookQueue[i];
       const ageMs = nowTs - (Number(item?.bookedAt) || 0);
-      const expired = !item || !item.id || !item.responseText || !item.winningItem || ageMs > PREBOOK_QUEUE_TTL_MS;
+      const exhaustedReclaim =
+        allowReclaimGrace &&
+        (Number(item?.reclaimAttempts) || 0) >= PREBOOK_RECLAIM_MAX_ATTEMPTS &&
+        (!item?.nextReclaimAt || nowTs >= Number(item.nextReclaimAt));
+      const expired =
+        !item || !item.id || !item.responseText || !item.winningItem || ageMs > maxAgeMs || exhaustedReclaim;
       const inPool =
         !expired &&
         hasApplicantInTabPool({ id: item.id, nik: item.nik, noRegister: item.noRegister });
       if (expired || inPool) {
+        if (item?.id) preBookReclaimingIds.delete(String(item.id));
         preBookQueue.splice(i, 1);
         removed += 1;
       }
     }
-    if (removed > 0) updateMultiTabBadge();
+    if (removed > 0) {
+      updateMultiTabBadge();
+      schedulePreBookQueuePersist();
+    }
+    scheduleNextPreBookReclaimTimer();
     return removed;
+  }
+
+  async function reclaimDuePreBookItems() {
+    if (preBookReclaimRunning) return 0;
+    if (!autoSltaEnabled || !isPreBookSltaActive()) return 0;
+    if (Date.now() < preBookReclaimCooldownUntil) {
+      scheduleNextPreBookReclaimTimer();
+      return 0;
+    }
+    prunePreBookQueue();
+    const nowTs = Date.now();
+    const dueItems = preBookQueue
+      .filter((item) => isPreBookItemDueForReclaim(item, nowTs))
+      .sort((a, b) => (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0))
+      .slice(0, PREBOOK_RECLAIM_CONCURRENCY);
+    if (dueItems.length === 0) {
+      scheduleNextPreBookReclaimTimer();
+      return 0;
+    }
+    const relayTabId = pickPreLockRelayTabId();
+    if (!relayTabId) {
+      scheduleNextPreBookReclaimTimer();
+      return 0;
+    }
+
+    const epoch = multiTabSessionEpoch;
+    const runId = ++preBookReclaimRunId;
+    preBookReclaimRunning = true;
+    const dueIds = dueItems.map((it) => String(it.id));
+    for (const id of dueIds) preBookReclaimingIds.add(id);
+
+    let reclaimedCount = 0;
+    let droppedCount = 0;
+    let mutatedAttempts = false;
+    try {
+      const cap = getValidCapturedFilterForMode("slta");
+      const res = await sendTabMessageSafe(relayTabId, {
+        type: "RECLAIM_PREBOOK_APPLICANTS",
+        apiBase: cap?.apiBase || "",
+        concurrency: PREBOOK_RECLAIM_CONCURRENCY,
+        items: dueItems.map((it) => ({
+          id: it.id,
+          winningItem: it.winningItem,
+          apiBase: it.apiBase || cap?.apiBase || "",
+        })),
+      });
+
+      if (epoch !== multiTabSessionEpoch || !autoSltaEnabled || !isPreBookSltaActive()) {
+        return 0;
+      }
+
+      if (!res?.ok || !Array.isArray(res.results)) {
+        preBookReclaimCooldownUntil = Date.now() + 2000;
+        return 0;
+      }
+
+      const resultById = new Map();
+      for (const r of res.results) {
+        if (r && r.id) resultById.set(String(r.id), r);
+      }
+      let sawFatal = false;
+      for (let i = preBookQueue.length - 1; i >= 0; i -= 1) {
+        const item = preBookQueue[i];
+        if (!item || !resultById.has(String(item.id))) continue;
+        const r = resultById.get(String(item.id));
+        if (r.ok) {
+          item.bookedAt = Date.now();
+          if (r.text) item.responseText = String(r.text);
+          item.reclaimAttempts = 0;
+          item.nextReclaimAt = 0;
+          reclaimedCount += 1;
+        } else if (r.isFatal) {
+          sawFatal = true;
+          preBookReclaimCooldownUntil = Date.now() + 5000;
+        } else {
+          item.reclaimAttempts = (Number(item.reclaimAttempts) || 0) + 1;
+          if (item.reclaimAttempts >= PREBOOK_RECLAIM_MAX_ATTEMPTS) {
+            preBookQueue.splice(i, 1);
+            droppedCount += 1;
+          } else {
+            item.nextReclaimAt = Date.now() + (r.isTransient ? 1500 : 500);
+          }
+          mutatedAttempts = true;
+        }
+      }
+      if (reclaimedCount > 0 || droppedCount > 0) {
+        updateMultiTabBadge();
+        schedulePreBookQueuePersist();
+        if (reclaimedCount > 0) {
+          preLockStatusText = `🔄 [Booking API] ${reclaimedCount} cadangan berhasil di-claim ulang (${preBookQueue.length}/${getPreBookReserveTarget()} siap ganti)`;
+          setAutoSltaStatus(preLockStatusText);
+        }
+      } else if (mutatedAttempts) {
+        schedulePreBookQueuePersist();
+      }
+      if (!sawFatal && tabPool.size < autoSltaStandbyTarget && reclaimedCount > 0) {
+        void drainPreBookQueueToStandbyTabs({ epoch });
+      }
+      if (droppedCount > 0 && canUseStandbyApiPreLock() && tabPool.size + preBookQueue.length < getEffectiveSltaLockTarget()) {
+        void pumpStandbyApiPreLock();
+      }
+    } catch {
+      preBookReclaimCooldownUntil = Date.now() + 2000;
+    } finally {
+      if (runId === preBookReclaimRunId) {
+        for (const id of dueIds) preBookReclaimingIds.delete(id);
+        preBookReclaimRunning = false;
+        if (autoSltaEnabled && isPreBookSltaActive()) {
+          const hasMoreDue = preBookQueue.some((it) => isPreBookItemDueForReclaim(it, Date.now()));
+          if (hasMoreDue && Date.now() >= preBookReclaimCooldownUntil) {
+            if (preBookReclaimTimer) clearTimeout(preBookReclaimTimer);
+            preBookReclaimTimer = setTimeout(() => {
+              preBookReclaimTimer = null;
+              if (autoSltaEnabled && isPreBookSltaActive()) void reclaimDuePreBookItems();
+            }, 120);
+          } else {
+            scheduleNextPreBookReclaimTimer();
+          }
+        }
+      }
+    }
+    return reclaimedCount;
   }
 
   function enqueuePreBookedWin(win, { fallbackCap = null } = {}) {
@@ -7509,8 +7862,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       filterReq: win.filterReq || fallbackCap?.filterReq || null,
       apiBase: win.apiBase || fallbackCap?.apiBase || "",
       bookedAt: Date.now(),
+      reclaimAttempts: 0,
+      nextReclaimAt: 0,
     });
     updateMultiTabBadge();
+    schedulePreBookQueuePersist();
+    scheduleNextPreBookReclaimTimer();
     return true;
   }
 
@@ -7529,8 +7886,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         tabPool.size < autoSltaStandbyTarget &&
         preBookQueue.length > 0
       ) {
-        const nextWin = preBookQueue.shift();
+        const nowTs = Date.now();
+        const freshIdx = preBookQueue.findIndex(
+          (item) =>
+            item &&
+            nowTs - (Number(item.bookedAt) || 0) < PREBOOK_LOCK_DURATION_MS &&
+            !preBookReclaimingIds.has(String(item.id))
+        );
+        if (freshIdx < 0) break;
+        const [nextWin] = preBookQueue.splice(freshIdx, 1);
         updateMultiTabBadge();
+        schedulePreBookQueuePersist();
         const tid = await spawnPreLockStandbyTabFromWin(nextWin, {
           fallbackCap: getValidCapturedSltaFilter(),
           epoch,
@@ -7538,19 +7904,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         if (tid) {
           opened += 1;
         } else if (
-          epoch === multiTabSessionEpoch &&
-          autoSltaEnabled &&
-          isMultiTabSltaActive() &&
-          tabPool.size >= autoSltaStandbyTarget &&
           nextWin &&
-          !hasApplicantInTabPool({ id: nextWin.id, nik: nextWin.nik, noRegister: nextWin.noRegister })
+          !hasApplicantInTabPool({ id: nextWin.id, nik: nextWin.nik, noRegister: nextWin.noRegister }) &&
+          !isApplicantNonTargetSkipped({ nik: nextWin.nik, noRegister: nextWin.noRegister, mode: nextWin.mode || autoMode })
         ) {
-          // Pool became full while awaiting tab create — put the booked win back at front
+          // Pool became full, epoch changed, or tabs.create failed — put booked win back at front
           preBookQueue.unshift(nextWin);
           updateMultiTabBadge();
+          schedulePreBookQueuePersist();
           break;
         }
       }
+      scheduleNextPreBookReclaimTimer();
       return opened;
     };
     drainingPreBookPromise = run().finally(() => {
@@ -8385,6 +8750,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.syncPreBookCountDropdown = syncPreBookCountDropdown;
     globalThis.enqueuePreBookedWin = enqueuePreBookedWin;
     globalThis.drainPreBookQueueToStandbyTabs = drainPreBookQueueToStandbyTabs;
+    globalThis.prunePreBookQueue = prunePreBookQueue;
+    globalThis.reclaimDuePreBookItems = reclaimDuePreBookItems;
+    globalThis.loadPreBookQueueFromStorage = loadPreBookQueueFromStorage;
+    globalThis.flushPreBookQueueStorage = flushPreBookQueueStorage;
+    globalThis.clearPreBookQueue = clearPreBookQueue;
+    globalThis.PREBOOK_LOCK_DURATION_MS = PREBOOK_LOCK_DURATION_MS;
+    globalThis.PREBOOK_RECLAIM_DELAY_MS = PREBOOK_RECLAIM_DELAY_MS;
+    globalThis.PREBOOK_HARD_TTL_MS = PREBOOK_HARD_TTL_MS;
     globalThis.getEffectiveSltaLockTarget = getEffectiveSltaLockTarget;
     globalThis.getPreBookReserveTarget = getPreBookReserveTarget;
     globalThis.reconcilePreLockTabs = reconcilePreLockTabs;
@@ -8436,8 +8809,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     preLockPumpRunning = false;
     preLockCooldownUntil = 0;
     preLockStatusText = "";
-    preBookQueue.length = 0;
     drainingPreBookPromise = null;
+    if (preBookReclaimTimer) {
+      clearTimeout(preBookReclaimTimer);
+      preBookReclaimTimer = null;
+    }
+    preBookReclaimingIds.clear();
+    preBookReclaimRunId += 1;
+    preBookReclaimRunning = false;
+    preBookReclaimCooldownUntil = 0;
+    prunePreBookQueue();
+    void flushPreBookQueueStorage();
     reconcilingPreLockTabIds.clear();
     abortAllS1Requests();
     if (autoSltaPollTimer) {
@@ -8520,6 +8902,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       ocrClosedTabIds.clear();
       ocrTrackedInPoolTabs.clear();
       clearSltaOcrQueue();
+      prunePreBookQueue();
       multiTabAnchorPromise = anchorMultiTabPoolFromActiveTab().finally(() => {
         multiTabAnchorPromise = null;
       });
@@ -8657,6 +9040,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         await reconcileDetailTabsReturnedToList();
         await reconcilePreLockTabs();
         if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+        if (isPreBookSltaActive() && preBookQueue.length > 0) {
+          prunePreBookQueue();
+          if (preBookQueue.some((it) => isPreBookItemDueForReclaim(it, Date.now()))) {
+            void reclaimDuePreBookItems();
+          }
+        }
         const lockTarget = getEffectiveSltaLockTarget();
         if (
           activeRoamTabId === null &&
@@ -10128,6 +10517,19 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         syncAutoStartUrlToSsoRelogin(autoStartUrl);
       }
       void loadAutoStartUrlFromServer();
+      void loadPreBookQueueFromStorage();
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("beforeunload", () => {
+          void flushPreBookQueueStorage();
+        });
+      }
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "hidden") {
+            void flushPreBookQueueStorage();
+          }
+        });
+      }
       if (res?.autoMode === "s1" || res?.autoMode === "slta") {
         setAutoMode(res.autoMode, { silent: true });
       } else {

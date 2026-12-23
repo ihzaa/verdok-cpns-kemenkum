@@ -135,6 +135,7 @@ function makeEventRegistry() {
 
 function buildSidepanelMultiTabHarness({
   initialStorage = {},
+  initialSessionStorage = {},
   initialTabs = [
     {
       id: 303,
@@ -210,6 +211,7 @@ function buildSidepanelMultiTabHarness({
   const tabCreateCalls = [];
   const tabRemoveCalls = [];
   const storageState = { ...initialStorage };
+  const sessionStorageState = { ...initialSessionStorage };
   const storageListeners = [];
   const copiedTexts = [];
   const sentMessages = [];
@@ -262,6 +264,28 @@ function buildSidepanelMultiTabHarness({
           },
           remove: (key) => {
             delete storageState[key];
+          },
+        },
+        session: {
+          get: async (keys) => {
+            if (!keys) return { ...sessionStorageState };
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out = {};
+            for (const k of list) {
+              if (Object.prototype.hasOwnProperty.call(sessionStorageState, k)) {
+                out[k] = sessionStorageState[k];
+              }
+            }
+            return out;
+          },
+          set: async (obj) => {
+            for (const [k, v] of Object.entries(obj || {})) {
+              sessionStorageState[k] = v;
+            }
+          },
+          remove: async (keys) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) delete sessionStorageState[k];
           },
         },
         onChanged: { addListener: (fn) => storageListeners.push(fn) },
@@ -328,7 +352,11 @@ function buildSidepanelMultiTabHarness({
       if (onFetch) return onFetch(u, init);
       return { ok: true, json: async () => ({ ok: true }) };
     },
-    setTimeout,
+    setTimeout: (fn, ms) => {
+      const t = setTimeout(fn, ms);
+      if (ms >= 1000 && typeof t?.unref === "function") t.unref();
+      return t;
+    },
     clearTimeout,
     setInterval: (fn, ms) => {
       if (ms > 0 && ms < 1000) intervalCb = fn;
@@ -348,6 +376,7 @@ function buildSidepanelMultiTabHarness({
     tabCreateCalls,
     tabRemoveCalls,
     storageState,
+    sessionStorageState,
     sentMessages,
     copiedTexts,
     ctx,
@@ -730,9 +759,9 @@ test("hydrateSidePanelFromTabCache(tabId) restores cached cards, form fields, de
   assert.match(docsText, /Surat Lamaran B/);
 
   // Interactive click listeners on restored cards still fire properly
-  const copyBtns = findButtons(h.getEl("sltaQuickResults"), (b) => /Salin TMS \[3o\]/i.test(b.textContent));
+  const copyBtns = findButtons(h.getEl("sltaQuickResults"), (b) => /Salin TMS \[3q\]/i.test(b.textContent));
   const fillBtns = findButtons(h.getEl("sltaQuickResults"), (b) => /Isi.*Kotak TMS/i.test(b.textContent));
-  assert.ok(copyBtns.length >= 1, "Restored card must contain Salin TMS [3o] button");
+  assert.ok(copyBtns.length >= 1, "Restored card must contain Salin TMS [3q] button");
   assert.ok(fillBtns.length >= 1, "Restored card must contain Isi ke Kotak TMS button");
 
   copyBtns[0].trigger("click");
@@ -2367,5 +2396,251 @@ test("Booking Take-Detail pre-books reserve applicants and instantly replaces a 
 
   h.getEl("btnToggleAutoSlta").trigger("click");
   await h.flush();
-  assert.equal(h.evalInCtx("preBookQueue").length, 0, "Stopping Auto SLTA clears preBookQueue");
+  assert.equal(h.evalInCtx("preBookQueue").length, 2, "Stopping Auto SLTA preserves preBookQueue within 30m");
+  assert.ok(h.sessionStorageState.verdokPreBookQueueV1?.items?.length === 2, "Queue flushed to chrome.storage.session on Stop");
+});
+
+test("Booking Take-Detail persists compactly in chrome.storage.session, hydrates within 30m, and drops expired entries", async () => {
+  const h1 = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+    },
+  });
+  await h1.flush();
+
+  assert.equal(h1.evalInCtx("PREBOOK_LOCK_DURATION_MS"), 30 * 60 * 1000, "Lock duration must be 30 minutes");
+  const sharedTpl = JSON.stringify({ data: [{ id: "template-placeholder" }] });
+  const sharedFilterReq = {
+    url: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi/filter",
+    bodyText: JSON.stringify({ byJenisFormasiId: "1" }),
+    contentType: "application/json",
+  };
+  for (let i = 1; i <= 3; i += 1) {
+    h1.evalInCtx(`enqueuePreBookedWin(${JSON.stringify({
+      id: `p-${i}`,
+      nik: `317101010300000${i}`,
+      noRegister: `PRE-${i}`,
+      nama: `Pre ${i}`,
+      winningItem: { id: `p-${i}`, nik: `317101010300000${i}` },
+      responseText: JSON.stringify({ ok: true, id: `p-${i}` }),
+      filterResponseTemplate: sharedTpl,
+      filterReq: sharedFilterReq,
+      apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+    })})`);
+  }
+  await h1.evalInCtx("flushPreBookQueueStorage()");
+
+  const saved = h1.sessionStorageState.verdokPreBookQueueV1;
+  assert.ok(saved && saved.v === 1, "Snapshot saved with version 1");
+  assert.equal(saved.items.length, 3);
+  assert.equal(saved.templates.length, 1, "Shared filterResponseTemplate is deduplicated once");
+  assert.equal(saved.filterReqs.length, 1, "Shared filterReq is deduplicated once");
+
+  // Items older than 10m but under 30m must NOT be pruned
+  h1.advanceMs(15 * 60 * 1000);
+  assert.equal(h1.evalInCtx("prunePreBookQueue()"), 0, "15-minute-old bookings must remain kept");
+  assert.equal(h1.evalInCtx("preBookQueue").length, 3);
+
+  // Hydrate into a fresh side panel instance with the saved session snapshot
+  const h2 = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+    },
+    initialSessionStorage: { verdokPreBookQueueV1: saved },
+  });
+  await h2.flush();
+  assert.equal(h2.evalInCtx("preBookQueue").length, 3, "Fresh side panel restores 30m-valid bookings");
+  assert.equal(h2.evalInCtx("preBookQueue")[0].filterResponseTemplate, sharedTpl, "Template reconstructed properly");
+
+  // Advancing past 30m while stopped prunes expired bookings
+  h2.advanceMs(31 * 60 * 1000);
+  assert.equal(h2.evalInCtx("prunePreBookQueue()"), 3, "Stopped mode prunes items strictly past 30 minutes");
+  assert.equal(h2.evalInCtx("preBookQueue").length, 0);
+});
+
+test("Booking Take-Detail auto re-claims items at 30m + 100ms, refreshes bookedAt on 200 OK, and drops after failed retries", async () => {
+  const reclaimCalls = [];
+  let failMode = "ok";
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs: [
+      {
+        id: 303,
+        windowId: 1,
+        active: true,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+      },
+    ],
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+      autoApiDirect: true,
+      verdokCapturedSltaFilter: {
+        filterVersion: 2,
+        filterReq: {
+          url: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi/filter",
+          bodyText: JSON.stringify({ byJenisFormasiId: "1" }),
+          contentType: "application/json",
+        },
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        filterResponseTemplate: "[]",
+        listUrl: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026",
+        capturedAt: 300000,
+      },
+    },
+    onMessage: async (msg) => {
+      if (msg?.type === "RECLAIM_PREBOOK_APPLICANTS") {
+        reclaimCalls.push(msg.items.map((x) => x.id));
+        if (failMode === "ok") {
+          return {
+            ok: true,
+            results: msg.items.map((it) => ({
+              id: it.id,
+              ok: true,
+              status: 200,
+              text: JSON.stringify({ ok: true, reclaimed: true, id: it.id }),
+              message: "",
+              isFatal: false,
+              isTransient: false,
+              isLocked: false,
+            })),
+          };
+        }
+        return {
+          ok: true,
+          results: msg.items.map((it) => ({
+            id: it.id,
+            ok: false,
+            status: 400,
+            text: "",
+            message: "Sedang diverifikasi",
+            isFatal: false,
+            isTransient: false,
+            isLocked: true,
+          })),
+        };
+      }
+      if (msg?.type === "GET_SSCASN_PAGE_STATE") {
+        return { ok: true, state: { pageType: "detail", detailReady: true, isSltaDetail: true } };
+      }
+      return { ok: true };
+    },
+  });
+  await h.flush();
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+  h.evalInCtx(`
+    tabPool.set(303, { tabId: 303, role: "detail", stage: "ready", nik: "3171010101000000", noRegister: "REG-0", applicantKey: "3171010101000000" });
+    tabPool.set(304, { tabId: 304, role: "detail", stage: "ready", nik: "3171010101000001", noRegister: "REG-1", applicantKey: "3171010101000001" });
+    activeRoamTabId = null;
+    enqueuePreBookedWin({
+      id: "rc-1",
+      nik: "3171010104000001",
+      noRegister: "RC-1",
+      nama: "Reclaim 1",
+      winningItem: { id: "rc-1", nik: "3171010104000001" },
+      responseText: JSON.stringify({ ok: true, id: "rc-1" }),
+      apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+    });
+  `);
+
+  const originalBookedAt = h.evalInCtx("preBookQueue[0].bookedAt");
+
+  // Advance to 30m + 100ms -> item stays in queue for reclaim grace and gets renewed via 200 OK
+  h.advanceMs(30 * 60 * 1000 + 100);
+  const renewed = await h.evalInCtx("reclaimDuePreBookItems()");
+  assert.equal(renewed, 1, "Due booking must be reclaimed at 30m + 100ms");
+  assert.deepEqual(Array.from(reclaimCalls[0]), ["rc-1"]);
+  assert.equal(h.evalInCtx("preBookQueue").length, 1);
+  assert.ok(h.evalInCtx("preBookQueue[0].bookedAt") > originalBookedAt, "bookedAt updated after 200 OK reclaim");
+  assert.match(h.evalInCtx("preBookQueue[0].responseText"), /"reclaimed":true/, "responseText refreshed");
+
+  // Now fail 3 times in a row -> item is cleanly removed after max attempts
+  failMode = "locked";
+  h.advanceMs(30 * 60 * 1000 + 100);
+  await h.evalInCtx("reclaimDuePreBookItems()");
+  assert.equal(h.evalInCtx("preBookQueue").length, 1, "Kept after 1st failed attempt for quick clock-skew retry");
+  h.advanceMs(600);
+  await h.evalInCtx("reclaimDuePreBookItems()");
+  assert.equal(h.evalInCtx("preBookQueue").length, 1, "Kept after 2nd failed attempt");
+  h.advanceMs(600);
+  await h.evalInCtx("reclaimDuePreBookItems()");
+  assert.equal(h.evalInCtx("preBookQueue").length, 0, "Dropped after 3rd failed attempt");
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("drainPreBookQueueToStandbyTabs skips expired entries awaiting reclaim and re-queues on tab creation failure", async () => {
+  let failCreate = true;
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs: [
+      {
+        id: 303,
+        windowId: 1,
+        active: true,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+      },
+    ],
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+      autoApiDirect: true,
+    },
+    onTabCreate: async () => {
+      if (failCreate) throw new Error("tab create failed");
+      return null;
+    },
+  });
+  await h.flush();
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  h.evalInCtx(`
+    tabPool.set(303, { tabId: 303, role: "detail", stage: "ready", nik: "3171010101000000", noRegister: "REG-0", applicantKey: "3171010101000000" });
+    activeRoamTabId = null;
+    enqueuePreBookedWin({
+      id: "old-1",
+      nik: "3171010105000001",
+      noRegister: "OLD-1",
+      nama: "Old 1",
+      winningItem: { id: "old-1", nik: "3171010105000001" },
+      responseText: JSON.stringify({ ok: true, id: "old-1" }),
+    });
+    preBookQueue[0].bookedAt = Date.now() - (30 * 60 * 1000 + 200);
+    enqueuePreBookedWin({
+      id: "fresh-1",
+      nik: "3171010105000002",
+      noRegister: "FRESH-1",
+      nama: "Fresh 1",
+      winningItem: { id: "fresh-1", nik: "3171010105000002" },
+      responseText: JSON.stringify({ ok: true, id: "fresh-1" }),
+    });
+  `);
+
+  // tabs.create fails -> fresh-1 must NOT be lost, old-1 stays untouched for reclaim
+  const openedFail = await h.evalInCtx("drainPreBookQueueToStandbyTabs()");
+  assert.equal(openedFail, 0);
+  assert.equal(h.evalInCtx("preBookQueue").length, 2, "Failed tab creation must preserve queued applicant");
+
+  // tabs.create succeeds -> fresh-1 opens, old-1 stays in queue awaiting reclaim
+  failCreate = false;
+  const openedOk = await h.evalInCtx("drainPreBookQueueToStandbyTabs()");
+  assert.equal(openedOk, 1);
+  assert.equal(h.evalInCtx("preBookQueue").length, 1);
+  assert.equal(h.evalInCtx("preBookQueue[0].id"), "old-1", "Expired item skipped during drain so reclaim can renew it");
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
 });

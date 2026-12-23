@@ -1851,3 +1851,57 @@ test("api_hook.js dynamic Auto JK stays on ALL when paginatedRequest.size=10 ret
   assert.equal(res?.ok, true);
   assert.equal(res?.id, "win-f-1");
 });
+
+test("api_hook.js handles VERDOK_API_RECLAIM_PREBOOK directly via take-detail without calling /filter", async () => {
+  const filterHits = [];
+  const takeHits = [];
+  const h = createApiHookHarness({
+    href: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-2026/detail",
+    fetchImpl: async (url) => {
+      if (url.includes("/filter")) {
+        filterHits.push(url);
+        return { ok: true, status: 200, text: async () => "[]" };
+      }
+      const id = url.split("/").pop();
+      takeHits.push(id);
+      if (id === "rc-ok") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ id: "rc-ok", renewed: true }) };
+      }
+      if (id === "rc-lock") {
+        return {
+          ok: false,
+          status: 500,
+          text: async () => JSON.stringify({ message: "Pendaftar ini sedang diverifikasi oleh verifikator lain" }),
+        };
+      }
+      return { ok: false, status: 429, text: async () => JSON.stringify({ message: "Too many requests" }) };
+    },
+  });
+  h.win.localStorage.getItem = (k) => (k === "auth_session" ? JSON.stringify({ accessToken: "relay-jwt" }) : null);
+  Object.defineProperty(h.win.localStorage, "auth_session", { value: "1", enumerable: true });
+
+  h.sendContentMsg({
+    type: "VERDOK_API_RECLAIM_PREBOOK",
+    requestId: "rc-req-1",
+    apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+    concurrency: 2,
+    items: [
+      { id: "rc-ok", winningItem: { id: "rc-ok" } },
+      { id: "rc-lock", winningItem: { id: "rc-lock" } },
+      { id: "rc-429", winningItem: { id: "rc-429" } },
+    ],
+  });
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(filterHits.length, 0, "Direct reclaim must never call /filter");
+  assert.equal(takeHits.length, 3);
+  const res = h.postedMessages.find((m) => m.type === "VERDOK_API_RECLAIM_RESULT" && m.requestId === "rc-req-1");
+  assert.equal(res?.ok, true);
+  assert.equal(res.results.length, 3);
+  const byId = Object.fromEntries(res.results.map((r) => [r.id, r]));
+  assert.equal(byId["rc-ok"].ok, true);
+  assert.match(byId["rc-ok"].text, /"renewed":true/);
+  assert.equal(byId["rc-lock"].ok, false);
+  assert.equal(byId["rc-lock"].isLocked, true);
+  assert.equal(byId["rc-429"].isFatal, true);
+});

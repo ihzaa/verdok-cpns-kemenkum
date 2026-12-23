@@ -263,6 +263,8 @@
   let lastStateS1Target = "ALL_S1";
   const pendingPreLockResolvers = new Map();
   let preLockReqSeq = 0;
+  const pendingReclaimResolvers = new Map();
+  let reclaimReqSeq = 0;
   const LOCK_BADGE_CLASS = "verdok-lock-badge";
   const LOCKED_CARD_TTL_MS = 5 * 60 * 1000;
   const lockedCardInfoByKey = new Map(); // nik or noRegister -> { lockedBy, message, at }
@@ -12217,6 +12219,43 @@
       return true;
     }
 
+    if (msg?.type === "RECLAIM_PREBOOK_APPLICANTS") {
+      try {
+        const requestId = `rc_${Date.now()}_${++reclaimReqSeq}`;
+        const timeoutMs = Math.max(4000, Math.min(25000, Number(msg.timeoutMs) || 15000));
+        const timer = setTimeout(() => {
+          const entry = pendingReclaimResolvers.get(requestId);
+          if (!entry) return;
+          pendingReclaimResolvers.delete(requestId);
+          entry.resolve({ ok: false, code: "timeout", error: "Timeout re-claim cadangan API SSCASN" });
+        }, timeoutMs);
+        pendingReclaimResolvers.set(requestId, {
+          timer,
+          resolve: (res) => {
+            try {
+              sendResponse(res);
+            } catch {
+              // channel already closed
+            }
+          },
+        });
+        window.postMessage(
+          {
+            source: "verdok-content",
+            type: "VERDOK_API_RECLAIM_PREBOOK",
+            requestId,
+            apiBase: msg.apiBase || "",
+            concurrency: Number(msg.concurrency) || 3,
+            items: Array.isArray(msg.items) ? msg.items : [],
+          },
+          "*"
+        );
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+      return true;
+    }
+
     if (msg?.type === "CANCEL_PRELOCK_API") {
       try {
         window.postMessage({ source: "verdok-content", type: "VERDOK_API_PRELOCK_CANCEL" }, "*");
@@ -13608,6 +13647,17 @@
         if (entry) {
           clearTimeout(entry.timer);
           pendingPreLockResolvers.delete(reqId);
+          entry.resolve(ev.data);
+        }
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_RECLAIM_RESULT") {
+        apiHookPongAt = Date.now();
+        const reqId = String(ev.data.requestId || "");
+        const entry = pendingReclaimResolvers.get(reqId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingReclaimResolvers.delete(reqId);
           entry.resolve(ev.data);
         }
         return;

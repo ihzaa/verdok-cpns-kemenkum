@@ -1218,6 +1218,83 @@
     return true;
   }
 
+  async function runReclaimPreBookItems(req = {}) {
+    const requestId = String(req.requestId || "");
+    const reply = (payload) => {
+      emitToContent("VERDOK_API_RECLAIM_RESULT", { requestId, ...payload });
+    };
+    try {
+      const authHeader = getAuthHeader();
+      if (!authHeader) {
+        reply({ ok: false, code: "no_auth", error: "Token Authorization belum tersedia." });
+        return;
+      }
+      const items = Array.isArray(req.items) ? req.items.filter((it) => it && it.id && it.winningItem) : [];
+      if (items.length === 0) {
+        reply({ ok: true, results: [] });
+        return;
+      }
+      const defaultApiBase = String(req.apiBase || lastApiBase || "").replace(/\/+$/, "");
+      const concurrency = Math.max(1, Math.min(3, Number(req.concurrency) || 3, items.length));
+      const results = new Array(items.length);
+      let nextIdx = 0;
+
+      const worker = async () => {
+        while (nextIdx < items.length) {
+          const idx = nextIdx++;
+          const entry = items[idx];
+          const id = String(entry.id || "");
+          const apiBase = String(entry.apiBase || defaultApiBase || "").replace(/\/+$/, "");
+          try {
+            const res = await tryLockOne(
+              entry.winningItem,
+              authHeader,
+              undefined,
+              apiBase,
+              TAKE_DETAIL_RACE_TIMEOUT_MS
+            );
+            const st = Number(res?.status) || 0;
+            const msg = String(res?.message || "");
+            const isFatal = !res.ok && (st === 401 || st === 403 || st === 429);
+            const isLocked = !res.ok && !isFatal && isLockErrorResponse(st, msg);
+            const isTransient = !res.ok && !isFatal && !isLocked && (st === 0 || st >= 500 || /timeout|failed\s+to\s+fetch|network/i.test(msg));
+            results[idx] = {
+              id,
+              ok: Boolean(res.ok),
+              status: st,
+              text: res.ok ? String(res.text || "") : "",
+              message: msg,
+              isFatal,
+              isTransient,
+              isLocked,
+            };
+          } catch (err) {
+            const msg = String(err?.message || err || "Gagal re-claim API SSCASN");
+            results[idx] = {
+              id,
+              ok: false,
+              status: 0,
+              text: "",
+              message: msg,
+              isFatal: false,
+              isTransient: true,
+              isLocked: false,
+            };
+          }
+        }
+      };
+
+      const workers = [];
+      for (let i = 0; i < concurrency; i += 1) {
+        workers.push(worker());
+      }
+      await Promise.all(workers);
+      reply({ ok: true, results: results.filter(Boolean) });
+    } catch (err) {
+      reply({ ok: false, error: String(err?.message || err || "Gagal re-claim cadangan") });
+    }
+  }
+
   async function runBackgroundPreLock(req = {}) {
     const requestId = String(req.requestId || "");
     const progressId = String(req.progressId || "");
@@ -2684,6 +2761,8 @@
       }
     } else if (ev.data.type === "VERDOK_API_PRELOCK_RUN") {
       void runBackgroundPreLock(ev.data);
+    } else if (ev.data.type === "VERDOK_API_RECLAIM_PREBOOK") {
+      void runReclaimPreBookItems(ev.data);
     } else if (ev.data.type === "VERDOK_API_PRELOCK_CANCEL") {
       cancelActivePreLock(ev.data.requestId || "");
     } else if (ev.data.type === "VERDOK_API_INSTALL_PRELOCK") {

@@ -1408,6 +1408,9 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
       const effAkredLookupStatus = String(effAkChecks?.akred_lookup_status || "").trim();
       const effAkredLookupMs = Boolean(effAkChecks?.akred_lookup_ms);
       const effAkredLookupSource = String(effAkChecks?.akred_lookup_source || "").trim();
+      const effAkredLookupKodePt = String(effAkChecks?.akred_lookup_kode_pt || "").trim();
+      const effAkredLookupMatchedPt = String(effAkChecks?.akred_lookup_matched_pt || "").trim();
+      const effAkredLookupMatchedProdi = String(effAkChecks?.akred_lookup_matched_prodi || "").trim();
       const effAkredLookupPtRows = Array.isArray(effAkChecks?.akred_lookup_pt_rows)
         ? effAkChecks.akred_lookup_pt_rows
         : [];
@@ -1444,6 +1447,9 @@ async function pushTmsGuardContextToTab(tabId, opts = {}) {
               ...(effAkredLookupStatus ? { akredLookupStatus: effAkredLookupStatus } : {}),
               ...(effAkredLookupMs ? { akredLookupMs: true } : {}),
               ...(effAkredLookupSource ? { akredLookupSource: effAkredLookupSource } : {}),
+              ...(effAkredLookupKodePt ? { akredLookupKodePt: effAkredLookupKodePt } : {}),
+              ...(effAkredLookupMatchedPt ? { akredLookupMatchedPt: effAkredLookupMatchedPt } : {}),
+              ...(effAkredLookupMatchedProdi ? { akredLookupMatchedProdi: effAkredLookupMatchedProdi } : {}),
               ...(effAkredLookupPtRows.length > 0 ? { akredLookupPtRows: effAkredLookupPtRows } : {}),
               ...(effAkredLookupProdiRows.length > 0 ? { akredLookupProdiRows: effAkredLookupProdiRows } : {}),
               ...(effAkredLookupLinks.length > 0 ? { akredLookupLinks: effAkredLookupLinks } : {}),
@@ -9074,7 +9080,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (fi.files?.[0]) sendFileToOcr(fi.files[0]);
   });
 
-  chrome.runtime?.onMessage?.addListener?.((msg, sender) => {
+  chrome.runtime?.onMessage?.addListener?.((msg, sender, sendResponse) => {
     const senderTabId = sender?.tab?.id ?? null;
     const senderWindowId = sender?.tab?.windowId ?? null;
     if (
@@ -9083,6 +9089,33 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       senderWindowId !== sidepanelWindowId
     ) {
       return;
+    }
+    if (msg?.type === "VERDOK_TRIGGER_QUICK_RECHECK") {
+      const quickBtn = $("btnQuickSlta");
+      if (quickBtn?.disabled) {
+        sendResponse?.({ ok: false, reason: "busy", error: "Pengecekan sedang berjalan." });
+        return false;
+      }
+      const modeHint = msg.modeHint === "s1" || msg.modeHint === "slta" ? msg.modeHint : "";
+      const runMode = modeHint || (autoMode === "s1" ? "s1" : "slta");
+      const opts = senderTabId !== null ? { tabId: senderTabId } : {};
+      const promise = runMode === "s1" ? runQuickS1Check(null, opts) : runQuickSltaCheck(null, opts);
+      Promise.resolve(promise)
+        .then((res) => {
+          sendResponse?.({
+            ok: Boolean(res?.ok !== false),
+            mode: runMode,
+            error: res?.ok === false ? String(res?.error || "Gagal menjalankan cek ulang.") : "",
+          });
+        })
+        .catch((err) => {
+          sendResponse?.({
+            ok: false,
+            mode: runMode,
+            error: String(err?.message || err || "Gagal menjalankan cek ulang."),
+          });
+        });
+      return true;
     }
     if (msg?.type === "SSCASN_DETAIL_CLOSE_CLICKED") {
       const closeEntry = {

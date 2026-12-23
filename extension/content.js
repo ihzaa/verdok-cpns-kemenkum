@@ -266,6 +266,8 @@
     toastText: "",
     toastWarn: false,
     toastTimer: null,
+    recheckBusy: false,
+    recheckTimer: null,
   };
 
   function isDetailPageUrl(url = window.location?.href || "") {
@@ -1073,13 +1075,44 @@
       #verdok-pdf-inspector .verdok-fi-applicant {
         flex-shrink: 0;
         display: grid;
-        grid-template-columns: auto 1fr;
+        grid-template-columns: auto minmax(0, 1fr) auto;
         align-items: baseline;
         gap: 2px 8px;
         padding: 6px 10px;
         background: #eff6ff;
         border-bottom: 1px solid #dbeafe;
         user-select: text;
+      }
+      #verdok-pdf-inspector .verdok-fi-recheck-btn {
+        grid-column: 3;
+        grid-row: 1 / span 2;
+        align-self: center;
+        justify-self: end;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        padding: 5px 9px;
+        border: 1px solid #0f6536;
+        border-radius: 6px;
+        background: #147a43;
+        color: #ffffff;
+        font-size: 10.5px;
+        font-weight: 700;
+        line-height: 1.2;
+        white-space: nowrap;
+        cursor: pointer;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
+        transition: background 0.15s ease, opacity 0.15s ease;
+        user-select: none;
+      }
+      #verdok-pdf-inspector .verdok-fi-recheck-btn:hover:not(:disabled) {
+        background: #0f6536;
+      }
+      #verdok-pdf-inspector .verdok-fi-recheck-btn:disabled,
+      #verdok-pdf-inspector .verdok-fi-recheck-btn.is-busy {
+        opacity: 0.65;
+        cursor: wait;
       }
       #verdok-pdf-inspector .verdok-fi-applicant-label {
         font-size: 10.5px;
@@ -1110,6 +1143,7 @@
         margin: 3px 0 2px;
       }
       #verdok-pdf-inspector .verdok-fi-applicant-val-sub {
+        grid-column: 2 / -1;
         font-size: 11px;
         font-weight: 600;
         color: #1e293b;
@@ -6915,6 +6949,7 @@
       floatingInspectorState.toastTimer = null;
     }
     floatingInspectorState.toastText = "";
+    clearFloatingInspectorRecheckState();
     removeFloatingInspector();
   }
 
@@ -7205,6 +7240,98 @@
     }, 0);
   }
 
+  const FLOATING_RECHECK_TIMEOUT_MS = 90000;
+
+  function syncFloatingInspectorRecheckButton() {
+    const btn = document
+      .getElementById?.(FLOATING_INSPECTOR_ID)
+      ?.querySelector?.('[data-verdok-fi-action="recheck"]');
+    if (!btn) return;
+    const busy = Boolean(floatingInspectorState.recheckBusy);
+    btn.disabled = busy;
+    btn.className = `verdok-fi-recheck-btn${busy ? " is-busy" : ""}`;
+    btn.textContent = busy ? "⟳ Cek..." : "↻ Cek Ulang";
+  }
+
+  function clearFloatingInspectorRecheckState() {
+    if (floatingInspectorState.recheckTimer) {
+      clearTimeout(floatingInspectorState.recheckTimer);
+      floatingInspectorState.recheckTimer = null;
+    }
+    floatingInspectorState.recheckBusy = false;
+  }
+
+  function triggerFloatingInspectorRecheck() {
+    if (floatingInspectorState.recheckBusy) return;
+    const prevKey = floatingInspectorState.applicantKey || "";
+    floatingInspectorState.recheckBusy = true;
+    if (floatingInspectorState.recheckTimer) {
+      clearTimeout(floatingInspectorState.recheckTimer);
+    }
+    floatingInspectorState.recheckTimer = setTimeout(() => {
+      if (!floatingInspectorState.recheckBusy) return;
+      floatingInspectorState.recheckBusy = false;
+      floatingInspectorState.recheckTimer = null;
+      syncFloatingInspectorRecheckButton();
+      showFloatingInspectorToast("Timeout cek ulang — silakan coba lagi.", true);
+    }, FLOATING_RECHECK_TIMEOUT_MS);
+    syncFloatingInspectorRecheckButton();
+
+    const modeHint = floatingInspectorState.jenjang
+      ? (isS1FloatingInspector() ? "s1" : "slta")
+      : "";
+    const payload = {
+      type: "VERDOK_TRIGGER_QUICK_RECHECK",
+      applicantKey: prevKey,
+      jenjang: floatingInspectorState.jenjang || "",
+      modeHint,
+    };
+
+    let settled = false;
+    const finish = (resp, errMsg = "") => {
+      if (settled) return;
+      settled = true;
+      if (prevKey && floatingInspectorState.applicantKey && floatingInspectorState.applicantKey !== prevKey) return;
+      clearFloatingInspectorRecheckState();
+      syncFloatingInspectorRecheckButton();
+      if (errMsg) {
+        showFloatingInspectorToast(errMsg, true);
+        return;
+      }
+      if (!resp?.ok) {
+        const msg = resp?.reason === "busy"
+          ? "Cek sedang berjalan, tunggu sebentar..."
+          : (resp?.error || "Gagal menjalankan cek ulang.");
+        showFloatingInspectorToast(msg, true);
+        return;
+      }
+      showFloatingInspectorToast("✓ Cek & arsir ulang selesai.");
+    };
+
+    try {
+      if (!chrome?.runtime?.sendMessage) {
+        finish(null, "Extension runtime tidak tersedia — silakan refresh tab.");
+        return;
+      }
+      const maybePromise = chrome.runtime.sendMessage(payload, (resp) => {
+        const lastErr = chrome?.runtime?.lastError;
+        if (lastErr) {
+          finish(null, "Buka panel samping VerDok untuk cek ulang.");
+          return;
+        }
+        finish(resp || { ok: false, error: "Tidak ada respons dari panel samping." });
+      });
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(
+          (resp) => finish(resp || { ok: false, error: "Tidak ada respons dari panel samping." }),
+          () => finish(null, "Buka panel samping VerDok untuk cek ulang.")
+        );
+      }
+    } catch {
+      finish(null, "Gagal menghubungi panel samping VerDok.");
+    }
+  }
+
   function renderFloatingInspector() {
     if (!document.body || typeof document.createElement !== "function") return;
     if (!isDetailPageUrl() || isSupervisorPageUrl()) {
@@ -7340,6 +7467,19 @@
       appendRow("Nama", "nama", (el) => {
         el.textContent = applicantInfo.nama || "-";
       });
+      const recheckBtn = document.createElement("button");
+      recheckBtn.type = "button";
+      const isRechecking = Boolean(floatingInspectorState.recheckBusy);
+      recheckBtn.className = `verdok-fi-recheck-btn${isRechecking ? " is-busy" : ""}`;
+      recheckBtn.setAttribute("data-verdok-fi-action", "recheck");
+      recheckBtn.disabled = isRechecking;
+      recheckBtn.title = "Cek ulang & arsir ulang dokumen peserta ini (Mode Cepat)";
+      recheckBtn.textContent = isRechecking ? "⟳ Cek..." : "↻ Cek Ulang";
+      recheckBtn.addEventListener("click", (ev) => {
+        ev?.stopPropagation?.();
+        triggerFloatingInspectorRecheck();
+      });
+      appBar.appendChild(recheckBtn);
       appendRow("Tgl Lahir", "tgl_lahir", (el) => {
         el.textContent = applicantInfo.tglLahirDisplay || "-";
         if (applicantInfo.tglLahirIjazahDiffDisplay) {
@@ -8029,6 +8169,9 @@
       floatingInspectorState.searchQuery = "";
       floatingInspectorState.showAllTemplates = false;
       floatingInspectorState.dismissed = false;
+    }
+    if (isNewApplicant) {
+      clearFloatingInspectorRecheckState();
     }
 
     if (incomingKey) floatingInspectorState.applicantKey = incomingKey;

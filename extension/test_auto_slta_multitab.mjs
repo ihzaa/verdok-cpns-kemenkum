@@ -2678,3 +2678,113 @@ test("drainPreBookQueueToStandbyTabs skips expired entries awaiting reclaim and 
   h.getEl("btnToggleAutoSlta").trigger("click");
   await h.flush();
 });
+
+test("Starting Auto SLTA on a list tab immediately drains existing preBookQueue into standby tabs", async () => {
+  const h = buildSidepanelMultiTabHarness({
+    initialTabs: [
+      {
+        id: 303,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/abc-123",
+        active: true,
+        windowId: 1,
+      },
+    ],
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 4,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 10,
+      autoApiDirect: true,
+    },
+    onMessage: async (_tabId, msg) => {
+      if (msg?.type === "GET_SSCASN_PAGE_STATE") {
+        return {
+          ok: true,
+          state: {
+            pageType: "list",
+            url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/abc-123",
+            visibleNiks: [],
+          },
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await h.flush();
+
+  h.evalInCtx(`
+    for (let i = 1; i <= 5; i += 1) {
+      enqueuePreBookedWin({
+        id: "queued-" + i,
+        nik: "317101010900000" + i,
+        noRegister: "Q-" + i,
+        nama: "Queued " + i,
+        winningItem: { id: "queued-" + i, nik: "317101010900000" + i },
+        responseText: JSON.stringify({ ok: true, id: "queued-" + i }),
+      });
+    }
+  `);
+  assert.equal(h.evalInCtx("preBookQueue").length, 5);
+
+  // Start Auto SLTA while on the list page (activeRoamTabId becomes 303)
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+
+  assert.equal(h.evalInCtx("activeRoamTabId"), 303, "Anchored list tab remains activeRoamTabId");
+  assert.equal(h.tabCreateCalls.length, 3, "3 background standby tabs opened immediately from preBookQueue");
+  assert.equal(h.evalInCtx("tabPool").size, 4, "Pool fills to target (1 list + 3 prelock)");
+  assert.equal(h.evalInCtx("preBookQueue").length, 2, "Remaining 2 reserve applicants stay queued");
+
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+});
+
+test("checkOcrHealth retries transient TimeoutError before failing and distinguishes timeout from offline", async () => {
+  let healthMode = "ok";
+  let healthCalls = 0;
+  const h = buildSidepanelMultiTabHarness();
+  await h.flush();
+
+  const origFetch = h.evalInCtx("fetch");
+  h.ctx.fetch = async (url, init) => {
+    if (String(url).endsWith("/health")) {
+      healthCalls += 1;
+      if (healthMode === "ok") {
+        return { ok: true, status: 200, json: async () => ({ status: "ok", warmed: true }) };
+      }
+      if (healthMode === "flaky_timeout") {
+        if (healthCalls === 1) {
+          const err = new Error("timed out");
+          err.name = "TimeoutError";
+          throw err;
+        }
+        return { ok: true, status: 200, json: async () => ({ status: "ok", warmed: true }) };
+      }
+      const err = new Error("timed out");
+      err.name = "TimeoutError";
+      throw err;
+    }
+    return origFetch(url, init);
+  };
+
+  assert.equal(await h.evalInCtx("checkOcrHealth(true)"), true);
+  assert.equal(h.evalInCtx("lastOcrOnline"), true);
+
+  // Single transient timeout should succeed on retry without going offline
+  healthMode = "flaky_timeout";
+  healthCalls = 0;
+  assert.equal(await h.evalInCtx("checkOcrHealth(true)"), true);
+  assert.equal(healthCalls, 2, "checkOcrHealth should retry once after TimeoutError");
+  assert.equal(h.evalInCtx("lastOcrOnline"), true);
+  assert.equal(h.evalInCtx("lastOcrErrorKind"), "");
+
+  // Persistent timeout should report 'timeout' / 'sibuk/timeout', not 'offline (jalankan ./start.sh)'
+  healthMode = "always_timeout";
+  healthCalls = 0;
+  assert.equal(await h.evalInCtx("checkOcrHealth(true)"), false);
+  assert.equal(healthCalls, 2);
+  assert.equal(h.evalInCtx("lastOcrErrorKind"), "timeout");
+  assert.match(h.evalInCtx("formatOcrUnavailableMessage()"), /sibuk\/timeout/i);
+  assert.doesNotMatch(h.evalInCtx("formatOcrUnavailableMessage()"), /jalankan \.\/start\.sh/i);
+  assert.match(h.getEl("ocrBadge").textContent, /Sibuk\/Timeout/i);
+});

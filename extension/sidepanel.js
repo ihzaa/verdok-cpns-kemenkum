@@ -519,45 +519,102 @@ if (typeof globalThis !== "undefined") {
 
 let lastOcrOnline = false;
 let lastOcrCheckAt = 0;
+let lastOcrErrorKind = "";
+let ocrHealthInFlight = null;
 let onOcrServerOnlineHook = null;
 let autoCheckUpdateHook = null;
 let onUpdateServerOfflineHook = null;
+
+function formatOcrUnavailableMessage(suffix = "") {
+  if (lastOcrErrorKind === "timeout") {
+    return `Local OCR Server sedang sibuk/timeout${suffix ? ` ${suffix}` : " (coba lagi)."}`;
+  }
+  if (lastOcrErrorKind === "http") {
+    return `Local OCR Server error sementara${suffix ? ` ${suffix}` : " (coba lagi)."}`;
+  }
+  return `Local OCR Server offline (jalankan ./start.sh)${suffix ? ` ${suffix}` : "."}`;
+}
 
 async function checkOcrHealth(force = false) {
   const badge = $("ocrBadge");
   if (!force && lastOcrOnline && Date.now() - lastOcrCheckAt < 5000) {
     return true;
   }
-  const wasOffline = !lastOcrOnline;
-  try {
-    const resp = await fetch(`${OCR_SERVER}/health`, { signal: AbortSignal.timeout(1800) });
-    if (resp.ok) {
-      const info = await resp.json().catch(() => ({}));
-      lastOcrOnline = true;
-      lastOcrCheckAt = Date.now();
-      badge.textContent = info.warmed ? "OCR: Online ⚡" : "OCR: Online (Lokal)";
-      badge.className = "badge badge-online";
-      if (wasOffline) {
-        if (typeof onOcrServerOnlineHook === "function") {
-          void onOcrServerOnlineHook();
+  if (ocrHealthInFlight) {
+    return await ocrHealthInFlight;
+  }
+
+  ocrHealthInFlight = (async () => {
+    const wasOffline = !lastOcrOnline;
+    const timeouts = [2500, 3500];
+    let errKind = "network";
+    let lastErr = null;
+    let lastStatus = 0;
+
+    for (let attempt = 0; attempt < timeouts.length; attempt++) {
+      try {
+        const resp = await fetch(`${OCR_SERVER}/health`, {
+          signal: AbortSignal.timeout(timeouts[attempt]),
+          cache: "no-store",
+        });
+        if (resp.ok) {
+          const info = await resp.json().catch(() => ({}));
+          lastOcrOnline = true;
+          lastOcrErrorKind = "";
+          lastOcrCheckAt = Date.now();
+          if (badge) {
+            badge.textContent = info.warmed ? "OCR: Online ⚡" : "OCR: Online (Lokal)";
+            badge.className = "badge badge-online";
+          }
+          if (wasOffline) {
+            if (typeof onOcrServerOnlineHook === "function") {
+              void onOcrServerOnlineHook();
+            }
+            if (typeof autoCheckUpdateHook === "function") {
+              void autoCheckUpdateHook();
+            }
+          }
+          return true;
         }
-        if (typeof autoCheckUpdateHook === "function") {
-          void autoCheckUpdateHook();
-        }
+        lastStatus = resp.status;
+        errKind = "http";
+        // Only retry transient 5xx responses
+        if (resp.status < 500) break;
+      } catch (err) {
+        lastErr = err;
+        const name = String(err?.name || "");
+        errKind = name === "TimeoutError" || name === "AbortError" ? "timeout" : "network";
       }
-      return true;
+
+      if (attempt < timeouts.length - 1) {
+        const shouldRetry = !wasOffline || errKind === "timeout" || (errKind === "http" && lastStatus >= 500);
+        if (!shouldRetry) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
     }
-  } catch {
-    // offline
+
+    lastOcrOnline = false;
+    lastOcrErrorKind = errKind;
+    lastOcrCheckAt = Date.now();
+    if (typeof console !== "undefined" && typeof console.warn === "function") {
+      const detail = lastStatus ? `HTTP ${lastStatus}` : lastErr?.name || lastErr?.message || errKind;
+      console.warn(`[verdok] OCR /health gagal (${errKind}): ${detail}`);
+    }
+    if (badge) {
+      badge.textContent = errKind === "timeout" ? "OCR: Sibuk/Timeout" : "OCR: Offline";
+      badge.className = "badge badge-offline";
+    }
+    if (typeof onUpdateServerOfflineHook === "function") {
+      onUpdateServerOfflineHook();
+    }
+    return false;
+  })();
+
+  try {
+    return await ocrHealthInFlight;
+  } finally {
+    ocrHealthInFlight = null;
   }
-  lastOcrOnline = false;
-  lastOcrCheckAt = Date.now();
-  badge.textContent = "OCR: Offline";
-  badge.className = "badge badge-offline";
-  if (typeof onUpdateServerOfflineHook === "function") {
-    onUpdateServerOfflineHook();
-  }
-  return false;
 }
 
 async function base64ToFile(base64, contentType, filename) {
@@ -3003,22 +3060,26 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
     const online = await checkOcrHealth();
     if (!online) {
+      const msg = formatOcrUnavailableMessage();
       out.appendChild(
         renderFindingCard({
           severity: "WARN",
-          title: "Local OCR Server Offline",
-          detail: "Usia sudah dicek di bawah, tapi scan e-KTP & 2 PDF butuh ./start.sh menyala di http://127.0.0.1:8765.",
+          title: lastOcrErrorKind === "timeout" ? "Local OCR Server Sibuk/Timeout" : "Local OCR Server Offline",
+          detail:
+            lastOcrErrorKind === "timeout"
+              ? "Usia sudah dicek di bawah, tapi server OCR di http://127.0.0.1:8765 tidak sempat merespons (sedang sibuk). Coba scan ulang sebentar lagi."
+              : "Usia sudah dicek di bawah, tapi scan e-KTP & 2 PDF butuh ./start.sh menyala di http://127.0.0.1:8765.",
         })
       );
       if (isBackground && targetTabId) {
         tabResultsCache.set(targetTabId, {
           tabId: targetTabId,
           stage: "error",
-          errorText: "Local OCR Server offline (jalankan ./start.sh).",
+          errorText: msg,
           updatedAt: Date.now(),
         });
       }
-      return { ok: false, error: "Local OCR Server offline (jalankan ./start.sh)." };
+      return { ok: false, isNetworkOrServerError: true, error: msg };
     }
 
     if (!targetTabId) {
@@ -3938,11 +3999,15 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
       const online = await checkOcrHealth();
       if (!online) {
+        const msg = formatOcrUnavailableMessage();
         out.appendChild(
           renderFindingCard({
             severity: "WARN",
-            title: "Local OCR Server Offline",
-            detail: "Usia, Prodi & IPK SSCASN sudah dicek di bawah, tapi scan e-KTP, Transkrip+Akreditasi & Surat Lamaran butuh ./start.sh menyala di http://127.0.0.1:8765.",
+            title: lastOcrErrorKind === "timeout" ? "Local OCR Server Sibuk/Timeout" : "Local OCR Server Offline",
+            detail:
+              lastOcrErrorKind === "timeout"
+                ? "Usia, Prodi & IPK SSCASN sudah dicek di bawah, tapi server OCR di http://127.0.0.1:8765 tidak sempat merespons (sedang sibuk). Coba scan ulang sebentar lagi."
+                : "Usia, Prodi & IPK SSCASN sudah dicek di bawah, tapi scan e-KTP, Transkrip+Akreditasi & Surat Lamaran butuh ./start.sh menyala di http://127.0.0.1:8765.",
           })
         );
         if (isBackground && targetTabId && !isSltaOcrTabClosed(targetTabId)) {
@@ -3950,11 +4015,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             tabId: targetTabId,
             mode: "s1",
             stage: "error",
-            errorText: "Local OCR Server offline (jalankan ./start.sh).",
+            errorText: msg,
             updatedAt: Date.now(),
           });
         }
-        return { ok: false, isNetworkOrServerError: true, error: "Local OCR Server offline (jalankan ./start.sh)." };
+        return { ok: false, isNetworkOrServerError: true, error: msg };
       }
 
       if (!targetTabId) {
@@ -9072,6 +9137,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           if (preBookQueue.some((it) => isPreBookItemDueForReclaim(it, Date.now()))) {
             void reclaimDuePreBookItems();
           }
+          if (standbyListUrl && tabPool.size < autoSltaStandbyTarget) {
+            await drainPreBookQueueToStandbyTabs({ epoch: multiTabSessionEpoch });
+            if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
+          }
         }
         const lockTarget = getEffectiveSltaLockTarget();
         if (
@@ -9295,7 +9364,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
         const online = await ensureOcrOnlineFast();
         if (!online) {
-          stopAutoSlta(`${modeLabel} dijeda: Local OCR Server offline. Jalankan ./start.sh terlebih dulu.`);
+          const msg = formatOcrUnavailableMessage();
+          if (lastOcrErrorKind === "timeout") {
+            setAutoSltaStatus(`${modeLabel}: ${msg}`);
+          } else {
+            stopAutoSlta(`${modeLabel} dijeda: ${msg}`);
+          }
           return;
         }
 

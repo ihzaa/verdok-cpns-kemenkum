@@ -161,7 +161,7 @@ function buildSidepanelMultiTabHarness({
       if (id === "chkAutoNotifSound") el.checked = true;
       if (id === "chkAutoSltaMultiTab") el.checked = false;
       if (id === "inAutoSltaStandbyCount") {
-        for (let n = 2; n <= 4; n++) {
+        for (let n = 2; n <= 10; n++) {
           const val = String(n);
           el.appendChild(new StubEl("option", { value: val, textContent: `${val} tab` }));
         }
@@ -360,7 +360,10 @@ test("manifest.json declares tabs permission and sidepanel.html exposes Multi-Ta
   assert.match(sidepanelHtml, /<option[^>]*value="2"[^>]*>/i);
   assert.match(sidepanelHtml, /<option[^>]*value="3"[^>]*>/i);
   assert.match(sidepanelHtml, /<option[^>]*value="4"[^>]*selected[^>]*>/i);
-  assert.doesNotMatch(sidepanelHtml, /<option[^>]*value="5"[^>]*>/i, "Max standby tabs in standard is 4");
+  for (let n = 5; n <= 10; n++) {
+    assert.match(sidepanelHtml, new RegExp(`<option[^>]*value="${n}"[^>]*>`, "i"));
+  }
+  assert.doesNotMatch(sidepanelHtml, /<option[^>]*value="11"[^>]*>/i, "Max standby tabs in standard is 10");
   assert.match(sidepanelHtml, /id="sltaMultiTabBadge"[^>]*class="[^"]*hidden/i);
 
   const h = buildSidepanelMultiTabHarness();
@@ -370,24 +373,24 @@ test("manifest.json declares tabs permission and sidepanel.html exposes Multi-Ta
   assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4", "inAutoSltaStandbyCount defaults to 4");
   assert.equal(
     h.getEl("inAutoSltaStandbyCount").options.map((o) => o.value).join(","),
-    "2,3,4",
-    "Standby count select must contain options 2..4"
+    "2,3,4,5,6,7,8,9,10",
+    "Standby count select must contain options 2..10"
   );
   assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab visible in SLTA mode");
   assert.equal(h.getEl("sltaMultiTabBadge").classList.contains("hidden"), true, "#sltaMultiTabBadge hidden while Multi-Tab is OFF");
 
-  // Switching to S-1 mode keeps #wrapSltaMultiTab visible and caps dropdown options at 4
+  // Switching to S-1 mode keeps #wrapSltaMultiTab visible and caps dropdown options at 10
   h.getEl("btnModeS1").trigger("click");
   await h.flush();
   assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab must stay visible in S-1 mode");
-  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4", "S-1 standby count defaults to max 4 in standard");
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4", "S-1 standby count defaults to 4 in standard");
   for (const opt of h.getEl("inAutoSltaStandbyCount").options) {
     const n = parseInt(opt.value, 10);
-    assert.equal(Boolean(opt.disabled), n > 4, `option ${opt.value} disabled state mismatch in S-1`);
-    assert.equal(Boolean(opt.hidden), n > 4, `option ${opt.value} hidden state mismatch in S-1`);
+    assert.equal(Boolean(opt.disabled), n > 10, `option ${opt.value} disabled state mismatch in S-1`);
+    assert.equal(Boolean(opt.hidden), n > 10, `option ${opt.value} hidden state mismatch in S-1`);
   }
 
-  // Switching back to SLTA mode keeps #wrapSltaMultiTab options 2..4 and value 4
+  // Switching back to SLTA mode keeps #wrapSltaMultiTab options 2..10 and value 4
   h.getEl("btnModeSlta").trigger("click");
   await h.flush();
   assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "#wrapSltaMultiTab visible again in SLTA mode");
@@ -398,52 +401,52 @@ test("manifest.json declares tabs permission and sidepanel.html exposes Multi-Ta
   }
 });
 
-test("Multi-Tab Standby toggle and count persist to chrome.storage.local and clamp 2..4", async () => {
+test("Multi-Tab Standby toggle and count persist to chrome.storage.local and clamp 2..10", async () => {
   const h = buildSidepanelMultiTabHarness();
   await h.flush();
 
   h.getEl("chkAutoSltaMultiTab").checked = true;
   h.getEl("chkAutoSltaMultiTab").trigger("change");
 
-  h.getEl("inAutoSltaStandbyCount").value = "3";
+  h.getEl("inAutoSltaStandbyCount").value = "7";
   h.getEl("inAutoSltaStandbyCount").trigger("change");
   await h.flush();
 
   assert.equal(h.storageState.autoSltaMultiTab, true);
-  assert.equal(h.storageState.autoSltaStandbyCount, 3);
+  assert.equal(h.storageState.autoSltaStandbyCount, 7);
   assert.equal(h.getEl("sltaMultiTabBadge").classList.contains("hidden"), false, "Badge shown when Multi-Tab ON in SLTA mode");
 
-  // Clamping: 4 is valid, >4 clamps to 4, <2 clamps to 2
-  h.getEl("inAutoSltaStandbyCount").value = "4";
+  // Clamping: 10 is valid, >10 clamps to 10, <2 clamps to 2
+  h.getEl("inAutoSltaStandbyCount").value = "10";
   h.getEl("inAutoSltaStandbyCount").trigger("change");
-  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4");
-  assert.equal(h.storageState.autoSltaStandbyCount, 4);
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "10");
+  assert.equal(h.storageState.autoSltaStandbyCount, 10);
 
   h.getEl("inAutoSltaStandbyCount").value = "12";
   h.getEl("inAutoSltaStandbyCount").trigger("change");
-  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4");
-  assert.equal(h.storageState.autoSltaStandbyCount, 4);
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "10");
+  assert.equal(h.storageState.autoSltaStandbyCount, 10);
 
   h.getEl("inAutoSltaStandbyCount").value = "1";
   h.getEl("inAutoSltaStandbyCount").trigger("change");
   assert.equal(h.getEl("inAutoSltaStandbyCount").value, "2");
   assert.equal(h.storageState.autoSltaStandbyCount, 2);
 
-  h.getEl("inAutoSltaStandbyCount").value = "3";
+  h.getEl("inAutoSltaStandbyCount").value = "6";
   h.getEl("inAutoSltaStandbyCount").trigger("change");
-  assert.equal(h.storageState.autoSltaStandbyCount, 3);
+  assert.equal(h.storageState.autoSltaStandbyCount, 6);
 
   // Reload harness from saved storage
   const h2 = buildSidepanelMultiTabHarness({ initialStorage: { ...h.storageState } });
   await h2.flush();
   assert.equal(h2.getEl("chkAutoSltaMultiTab").checked, true);
-  assert.equal(h2.getEl("inAutoSltaStandbyCount").value, "3");
+  assert.equal(h2.getEl("inAutoSltaStandbyCount").value, "6");
   assert.equal(h2.getEl("sltaMultiTabBadge").classList.contains("hidden"), false);
 
-  // Out-of-bounds storage values clamp 2..4 on reload
+  // Out-of-bounds storage values clamp 2..10 on reload
   const hHigh = buildSidepanelMultiTabHarness({ initialStorage: { autoSltaMultiTab: true, autoSltaStandbyCount: 99 } });
   await hHigh.flush();
-  assert.equal(hHigh.getEl("inAutoSltaStandbyCount").value, "4");
+  assert.equal(hHigh.getEl("inAutoSltaStandbyCount").value, "10");
 
   const hLow = buildSidepanelMultiTabHarness({ initialStorage: { autoSltaMultiTab: true, autoSltaStandbyCount: 0 } });
   await hLow.flush();
@@ -2010,8 +2013,8 @@ test("Fix6: spawn after Stop removes the just-created tab; create failure return
   assert.equal(h.evalInCtx("activeRoamTabId"), null);
 });
 
-test("Standby Multi-Tab caps target strictly at max 4 tabs", async () => {
-  const applicants = Array.from({ length: 6 }, (_, idx) => ({
+test("Standby Multi-Tab caps target strictly at max 10 tabs", async () => {
+  const applicants = Array.from({ length: 12 }, (_, idx) => ({
     nik: `32010100000000${String(idx + 1).padStart(2, "0")}`,
     no_register: `9900${String(idx + 1).padStart(2, "0")}`,
     nama: `PELAMAR ${idx + 1}`,
@@ -2026,28 +2029,28 @@ test("Standby Multi-Tab caps target strictly at max 4 tabs", async () => {
   h.getEl("btnToggleAutoSlta").trigger("click");
   await h.flush();
 
-  for (let i = 1; i <= 4; i++) {
+  for (let i = 1; i <= 10; i++) {
     h.advanceMs(200);
-    await h.tick(); // detailReady on Tab i -> promotes warm Tab i+1 (if < 4)
+    await h.tick(); // detailReady on Tab i -> promotes warm Tab i+1 (if < 10)
     const tabId = h.tabs[i - 1].id;
     ocrGates.get(tabId)?.resolve();
     await h.flush();
-    if (i < 4) {
+    if (i < 10) {
       h.advanceMs(200);
       await h.tick(); // claims on Tab i+1
     }
   }
 
   const pool = h.evalInCtx("tabPool");
-  assert.equal(pool.size, 4, "tabPool caps strictly at MAX_STANDBY_TABS = 4");
-  assert.equal(h.tabCreateCalls.length, 3, "chrome.tabs.create total calls = 3 (Tabs 2..4)");
-  assert.equal(h.evalInCtx("activeRoamTabId"), null, "No activeRoamTabId once 4 standby detail tabs are reached");
+  assert.equal(pool.size, 10, "tabPool caps strictly at MAX_STANDBY_TABS = 10");
+  assert.equal(h.tabCreateCalls.length, 9, "chrome.tabs.create total calls = 9 (Tabs 2..10)");
+  assert.equal(h.evalInCtx("activeRoamTabId"), null, "No activeRoamTabId once 10 standby detail tabs are reached");
 
-  // Extra tick must NOT spawn Tab 5
+  // Extra tick must NOT spawn Tab 11
   h.advanceMs(200);
   await h.tick();
-  assert.equal(h.tabCreateCalls.length, 3, "No additional background tab may spawn at tabPool.size === 4");
-  assert.equal(pool.size, 4);
+  assert.equal(h.tabCreateCalls.length, 9, "No additional background tab may spawn at tabPool.size === 10");
+  assert.equal(pool.size, 10);
 
   h.getEl("btnToggleAutoSlta").trigger("click");
   await h.flush();

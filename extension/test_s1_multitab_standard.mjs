@@ -177,50 +177,50 @@ function buildHarness(initialStorage = {}) {
   };
 }
 
-test("standard caps Multi-Tab strictly at max 4 tabs for both SLTA and S-1 with separate storage keys", async () => {
-  const h = buildHarness({ autoSltaStandbyCount: 8, autoS1StandbyCount: 10 });
+test("standard caps Multi-Tab strictly at max 10 tabs for both SLTA and S-1 with separate storage keys", async () => {
+  const h = buildHarness({ autoSltaStandbyCount: 8, autoS1StandbyCount: 15 });
   await h.flush();
 
-  // SLTA capped at 4
-  assert.equal(h.ctx.getMaxStandbyTabs("slta"), 4);
-  assert.equal(h.ctx.getStandbyTarget("slta"), 4);
-  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4");
+  // SLTA allows 8 (<= 10)
+  assert.equal(h.ctx.getMaxStandbyTabs("slta"), 10);
+  assert.equal(h.ctx.getStandbyTarget("slta"), 8);
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "8");
 
-  // Switch to S-1 -> capped at 4, options > 4 hidden & disabled
+  // Switch to S-1 -> capped at 10, options > 10 hidden & disabled
   h.getEl("btnModeS1").trigger("click");
   await h.flush();
   assert.equal(h.getEl("wrapSltaMultiTab").classList.contains("hidden"), false, "Multi-Tab row visible in S-1");
-  assert.equal(h.ctx.getMaxStandbyTabs("s1"), 4);
-  assert.equal(h.ctx.getStandbyTarget("s1"), 4);
-  assert.equal(h.ctx.clampStandbyTabCount(12, "s1"), 4);
+  assert.equal(h.ctx.getMaxStandbyTabs("s1"), 10);
+  assert.equal(h.ctx.getStandbyTarget("s1"), 10);
+  assert.equal(h.ctx.clampStandbyTabCount(12, "s1"), 10);
   assert.equal(h.ctx.clampStandbyTabCount(1, "s1"), 2);
-  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4");
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "10");
   for (const opt of h.getEl("inAutoSltaStandbyCount").options) {
     const n = parseInt(opt.value, 10);
-    assert.equal(opt.hidden, n > 4);
-    assert.equal(opt.disabled, n > 4);
+    assert.equal(opt.hidden, n > 10);
+    assert.equal(opt.disabled, n > 10);
   }
 
-  // Change S-1 dropdown to 3 -> saves autoS1StandbyCount without changing autoSltaStandbyCount
-  h.getEl("inAutoSltaStandbyCount").value = "3";
+  // Change S-1 dropdown to 6 -> saves autoS1StandbyCount without changing autoSltaStandbyCount
+  h.getEl("inAutoSltaStandbyCount").value = "6";
   h.getEl("inAutoSltaStandbyCount").trigger("change");
   await h.flush();
-  assert.equal(h.storage.autoS1StandbyCount, 3);
+  assert.equal(h.storage.autoS1StandbyCount, 6);
   assert.equal(h.storage.autoSltaStandbyCount, 8);
 
-  // Switch back to SLTA -> clamped to max 4 and options > 4 stay blocked
+  // Switch back to SLTA -> restored to 8 and options > 10 stay blocked
   h.getEl("btnModeSlta").trigger("click");
   await h.flush();
-  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "4");
+  assert.equal(h.getEl("inAutoSltaStandbyCount").value, "8");
   for (const opt of h.getEl("inAutoSltaStandbyCount").options) {
     const n = parseInt(opt.value, 10);
-    assert.equal(opt.hidden, n > 4);
-    assert.equal(opt.disabled, n > 4);
+    assert.equal(opt.hidden, n > 10);
+    assert.equal(opt.disabled, n > 10);
   }
 });
 
-test("standard S-1 spawnNextStandbyListTab refuses to exceed 4 standby tabs", async () => {
-  const h = buildHarness({ autoMode: "s1", autoSltaMultiTab: true, autoS1StandbyCount: 4 });
+test("standard S-1 spawnNextStandbyListTab refuses to exceed 10 standby tabs", async () => {
+  const h = buildHarness({ autoMode: "s1", autoSltaMultiTab: true, autoS1StandbyCount: 10 });
   await h.flush();
 
   h.getEl("chkAutoSltaMultiTab").checked = true;
@@ -228,13 +228,13 @@ test("standard S-1 spawnNextStandbyListTab refuses to exceed 4 standby tabs", as
   h.getEl("btnToggleAutoSlta").trigger("click");
   await h.flush();
 
-  // Fill pool to 4 tabs
-  for (let i = 1; i <= 4; i++) {
+  // Fill pool to 10 tabs
+  for (let i = 1; i <= 10; i++) {
     h.ctx.tabPool.set(900 + i, { tabId: 900 + i, role: "detail", mode: "s1", stage: "ready", nik: `1000${i}` });
   }
   h.ctx.activeRoamTabId = null;
   const before = h.createdTabs.length;
   const spawned = await h.ctx.spawnNextStandbyListTab();
-  assert.equal(spawned, null, "S-1 must NOT spawn a 5th tab in standard");
+  assert.equal(spawned, null, "S-1 must NOT spawn an 11th tab in standard");
   assert.equal(h.createdTabs.length, before);
 });

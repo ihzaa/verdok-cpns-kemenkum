@@ -4942,8 +4942,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let autoLastNotifiedDetailKey = "";
   let notifAudioCtx = null;
   const MIN_STANDBY_TABS = 2;
-  const MAX_STANDBY_TABS = 4;
-  const MAX_S1_STANDBY_TABS = 4;
+  const MAX_STANDBY_TABS = 10;
+  const MAX_S1_STANDBY_TABS = 10;
   const DEFAULT_STANDBY_TABS = 4;
   const DEFAULT_S1_STANDBY_TABS = 4;
   const WARM_TAB_CHECK_INTERVAL_MS = 1200;

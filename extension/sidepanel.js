@@ -12114,7 +12114,15 @@ function initSsoReloginPanel() {
     }
 
     if (rt.blockedReason) {
-      setStatus(`⛔ ${rt.blockedReason}`, true);
+      const extraParts = [];
+      if (rt.blockedKind === "rate_limit" && rt.lastAttemptReason) {
+        extraParts.push(`Pemicu terakhir: ${rt.lastAttemptReason}.`);
+      }
+      if (rt.blockedKind === "rate_limit") {
+        extraParts.push("Otomatis lanjut setelah 5 menit.");
+      }
+      const extraText = extraParts.length > 0 ? ` (${extraParts.join(" ")})` : "";
+      setStatus(`⛔ ${rt.blockedReason}${extraText}`, true);
     } else if (rt.lastEvent) {
       setStatus(rt.lastEvent, false);
     } else if (sum.complete) {

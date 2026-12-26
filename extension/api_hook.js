@@ -2491,7 +2491,11 @@
     if (tdMatch) {
       const tdId = String(tdMatch[1] || "").trim();
       const endTd = beginTakeDetailTrack({ id: tdId });
-      this.addEventListener("abort", () => endTd(0, false));
+      let tdAborted = false;
+      this.addEventListener("abort", () => {
+        tdAborted = true;
+        endTd(0, false);
+      });
       this.addEventListener("error", () => endTd(0, false));
       this.addEventListener("loadend", () => {
         endTd(this.status, this.status === 200);
@@ -2499,6 +2503,7 @@
           reportApiAuthStatus(200, url);
           return;
         }
+        if (this.status === 0 && tdAborted) return;
         if (!tdId) return;
         try {
           const raw =
@@ -2565,11 +2570,16 @@
       }
 
       const endFilterXhr = beginFilterTrack();
-      this.addEventListener("abort", () => endFilterXhr(0, false));
+      let filterAborted = false;
+      this.addEventListener("abort", () => {
+        filterAborted = true;
+        endFilterXhr(0, false);
+      });
       this.addEventListener("error", () => endFilterXhr(0, false));
       this.addEventListener("loadend", () => {
         endFilterXhr(this.status, this.status === 200);
         if (this.status !== 200) {
+          if (this.status === 0 && filterAborted) return;
           let errMsg = "";
           try {
             const rawErr =
@@ -2773,7 +2783,11 @@
           .catch((err) => {
             if (endFetchTd) endFetchTd(0, false);
             if (endFetchFilter) endFetchFilter(0, false);
-            reportApiAuthStatus(0, url, String(err?.message || err || "Failed to fetch"));
+            const errMsg = String(err?.message || err || "Failed to fetch");
+            if (err?.name === "AbortError" || /\babort(?:ed)?\b|\bcancel(?:ed|led)?\b/i.test(errMsg)) {
+              return;
+            }
+            reportApiAuthStatus(0, url, errMsg);
           });
       }
       return promise;

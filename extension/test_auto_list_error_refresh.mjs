@@ -519,7 +519,7 @@ test("sidepanel.js Auto SLTA uses <=100ms polling and roams Card 1 -> Card 2 -> 
   assert.equal(h.sentMessages.filter((m) => m.type === "RELOAD_SSCASN_PAGE").length, 0);
 });
 
-test("sidepanel.js Auto SLTA always uses Refresh button across sweeps without periodic full page reload, and pauses after 1000 sweeps", async () => {
+test("sidepanel.js Auto SLTA always uses Refresh button across sweeps without periodic full page reload or sweep cap", async () => {
   const pool = ["3317100000000001", "3317100000000002"];
   let activeToast = "";
 
@@ -578,7 +578,7 @@ test("sidepanel.js Auto SLTA always uses Refresh button across sweeps without pe
   assert.equal(h.sentMessages.filter((m) => m.type === "CLICK_SSCASN_REFRESH_BUTTON").length, 10);
   assert.equal(h.sentMessages.filter((m) => m.type === "RELOAD_SSCASN_PAGE").length, 0);
 
-  // Sweeps 11..1001 -> continues well past 100 sweeps using Refresh button only and pauses after exceeding 1000 sweeps
+  // Sweeps 11..1001 -> continues well past 100 and 1000 sweeps using Refresh button only (unlimited /∞)
   for (let s = 11; s <= 105; s++) {
     h.advanceMs(2900);
     await h.tick(); // click Card 1
@@ -588,7 +588,7 @@ test("sidepanel.js Auto SLTA always uses Refresh button across sweeps without pe
     await h.tick(); // exhaust -> sweep++
   }
   assert.match(h.getEl("btnToggleAutoSlta").textContent, /Stop Auto SLTA/i, "must keep running past 100 sweeps");
-  assert.match(h.getEl("autoSltaStatus").textContent, /\(105\/1000\)/);
+  assert.match(h.getEl("autoSltaStatus").textContent, /\(105\/∞\)/);
   assert.equal(h.sentMessages.filter((m) => m.type === "RELOAD_SSCASN_PAGE").length, 0);
 
   for (let s = 106; s <= 1001; s++) {
@@ -599,10 +599,10 @@ test("sidepanel.js Auto SLTA always uses Refresh button across sweeps without pe
     h.advanceMs(90);
     await h.tick(); // exhaust -> sweep++
   }
-  assert.equal(h.sentMessages.filter((m) => m.type === "CLICK_SSCASN_REFRESH_BUTTON").length, 1000);
+  assert.equal(h.sentMessages.filter((m) => m.type === "CLICK_SSCASN_REFRESH_BUTTON").length, 1001);
   assert.equal(h.sentMessages.filter((m) => m.type === "RELOAD_SSCASN_PAGE").length, 0);
-  assert.match(h.getEl("autoSltaStatus").textContent, /dijeda: gagal mendapatkan pelamar setelah 1000x refresh/i);
-  assert.match(h.getEl("btnToggleAutoSlta").textContent, /Mulai Auto SLTA/i);
+  assert.match(h.getEl("autoSltaStatus").textContent, /\(1001\/∞\)/);
+  assert.match(h.getEl("btnToggleAutoSlta").textContent, /Stop Auto SLTA/i, "must keep running past 1000 sweeps");
 });
 
 test("content.js and sidepanel.js detect 'Data Tidak Ditemukan', re-refresh fast on refreshSettled, guard refreshPending, and claim when cards appear", async () => {
@@ -671,10 +671,10 @@ test("content.js and sidepanel.js detect 'Data Tidak Ditemukan', re-refresh fast
     },
   });
 
-  // Tick 1: Data Tidak Ditemukan -> presses Refresh button (1/1000)
+  // Tick 1: Data Tidak Ditemukan -> presses Refresh button (1/∞)
   await h.startAuto();
   assert.equal(h.sentMessages.filter((m) => m.type === "CLICK_SSCASN_REFRESH_BUTTON").length, 1);
-  assert.match(h.getEl("autoSltaStatus").textContent, /Data Tidak Ditemukan.*menekan tombol Refresh \(1\/1000\)/i);
+  assert.match(h.getEl("autoSltaStatus").textContent, /Data Tidak Ditemukan.*menekan tombol Refresh \(1\/∞\)/i);
 
   // While refreshPending=true at 220ms -> does NOT double-click Refresh!
   phase = "pending";
@@ -776,7 +776,7 @@ test("sidepanel.js does NOT trigger RELOAD_SSCASN_PAGE when Refresh button retur
   h.advanceMs(100);
   await h.tick();
   assert.equal(h.sentMessages.filter((m) => m.type === "RELOAD_SSCASN_PAGE").length, 0);
-  assert.match(h.getEl("autoSltaStatus").textContent, /\(1\/1000\)/);
+  assert.match(h.getEl("autoSltaStatus").textContent, /\(1\/∞\)/);
 });
 
 test("sidepanel.js uses cached OCR health on list ticks without blocking card claim", async () => {

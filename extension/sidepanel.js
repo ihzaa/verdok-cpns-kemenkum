@@ -5057,6 +5057,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const PREBOOK_RECLAIM_CONCURRENCY = 2;
   const PREBOOK_RECLAIM_MAX_ATTEMPTS = 3;
   const PREBOOK_STORAGE_KEY = "verdokPreBookQueueV1";
+  const PREBOOK_BACKUP_STORAGE_KEY = "verdokPreBookBackup";
   const PREBOOK_PERSIST_DEBOUNCE_MS = 500;
   let autoSltaMultiTabEnabled = false;
   let autoSltaStandbyTarget = DEFAULT_STANDBY_TABS;
@@ -5069,6 +5070,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let preBookReclaimCooldownUntil = 0;
   let preBookReclaimTimer = null;
   let preBookPersistTimer = null;
+  let preBookStorageLoaded = false;
+  let preBookQueueDirty = false;
+  let preBookPersistSeq = 0;
+  let preBookLoadEpoch = 0;
   const preBookReclaimingIds = new Set();
   let standbyWindowId = null;
   let standbyListUrl = "";
@@ -6986,6 +6991,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const multiTabOn = isMultiTabSltaActive();
     if (wrapMultiTab) wrapMultiTab.classList.remove("hidden");
     if (wrapPreBook) wrapPreBook.classList.toggle("hidden", isS1);
+    const wrapPreBookBackup = $("wrapSltaPreBookBackup");
+    if (wrapPreBookBackup) wrapPreBookBackup.classList.toggle("hidden", isS1);
     syncPreBookCountDropdown();
     updateMultiTabBadge();
     renderS1TmsHuntUi();
@@ -7551,6 +7558,123 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return chrome.storage?.session || null;
   }
 
+  function getPreBookBackupStorageArea() {
+    return chrome.storage?.local || null;
+  }
+
+  function storageAreaGet(area, keys) {
+    return new Promise((resolve, reject) => {
+      if (!area || typeof area.get !== "function") {
+        resolve({});
+        return;
+      }
+      let settled = false;
+      const finish = (val, err) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve(val || {});
+      };
+      try {
+        const maybePromise = area.get(keys, (res) => {
+          const err = chrome.runtime?.lastError;
+          if (err) finish(null, new Error(err.message || String(err)));
+          else finish(res, null);
+        });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then((res) => finish(res, null), (err) => finish(null, err));
+        }
+      } catch (err) {
+        finish(null, err);
+      }
+    });
+  }
+
+  function storageAreaSet(area, obj) {
+    return new Promise((resolve, reject) => {
+      if (!area || typeof area.set !== "function") {
+        reject(new Error("Storage tidak tersedia"));
+        return;
+      }
+      let settled = false;
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve(true);
+      };
+      try {
+        const maybePromise = area.set(obj, () => {
+          const err = chrome.runtime?.lastError;
+          if (err) finish(new Error(err.message || String(err)));
+          else finish(null);
+        });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(() => finish(null), (err) => finish(err));
+        }
+      } catch (err) {
+        finish(err);
+      }
+    });
+  }
+
+  function storageAreaRemove(area, keys) {
+    return new Promise((resolve, reject) => {
+      if (!area || typeof area.remove !== "function") {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve(true);
+      };
+      try {
+        const maybePromise = area.remove(keys, () => {
+          const err = chrome.runtime?.lastError;
+          if (err) finish(new Error(err.message || String(err)));
+          else finish(null);
+        });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(() => finish(null), (err) => finish(err));
+        }
+      } catch (err) {
+        finish(err);
+      }
+    });
+  }
+
+  function formatBackupClock(ts) {
+    const n = Number(ts) || 0;
+    if (n <= 0) return "";
+    const d = new Date(n);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  function setPreBookBackupInfo(text, tone = "") {
+    const el = $("sltaPreBookBackupInfo");
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle("is-ok", tone === "ok");
+    el.classList.toggle("is-error", tone === "error");
+    el.title = text;
+  }
+
+  function setClearPreBookBackupVisible(visible) {
+    const btn = $("btnClearPreBookBackup");
+    if (!btn) return;
+    btn.classList.toggle("hidden", !visible);
+  }
+
+  function markPreBookQueueDirty() {
+    preBookQueueDirty = true;
+    preBookPersistSeq += 1;
+  }
+
   function serializePreBookQueue() {
     const templates = [];
     const templateIdxMap = new Map();
@@ -7605,69 +7729,35 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     };
   }
 
-  async function flushPreBookQueueStorage() {
-    if (preBookPersistTimer) {
-      clearTimeout(preBookPersistTimer);
-      preBookPersistTimer = null;
+  function hydratePreBookQueueSnapshot(raw, { nowTs = Date.now(), allowGrace = false } = {}) {
+    if (!raw || raw.v !== 1 || !Array.isArray(raw.items)) {
+      return { total: 0, restored: 0, skippedExpired: 0, skippedDuplicate: 0, skippedInvalid: 0 };
     }
-    const area = getPreBookStorageArea();
-    if (!area) return false;
-    try {
-      if (preBookQueue.length === 0) {
-        if (typeof area.remove === "function") {
-          await area.remove(PREBOOK_STORAGE_KEY);
-        } else if (typeof area.set === "function") {
-          await area.set({ [PREBOOK_STORAGE_KEY]: null });
-        }
-        return true;
-      }
-      if (typeof area.set === "function") {
-        await area.set({ [PREBOOK_STORAGE_KEY]: serializePreBookQueue() });
-        return true;
-      }
-    } catch {
-      // Ignore quota/transient storage failures; in-memory queue remains active
-    }
-    return false;
-  }
-
-  function schedulePreBookQueuePersist() {
-    if (!getPreBookStorageArea()) return;
-    if (preBookPersistTimer) return;
-    preBookPersistTimer = setTimeout(() => {
-      preBookPersistTimer = null;
-      void flushPreBookQueueStorage();
-    }, PREBOOK_PERSIST_DEBOUNCE_MS);
-  }
-
-  async function loadPreBookQueueFromStorage() {
-    const area = getPreBookStorageArea();
-    if (!area || typeof area.get !== "function") return 0;
-    let raw = null;
-    try {
-      const res = await area.get([PREBOOK_STORAGE_KEY]);
-      raw = res?.[PREBOOK_STORAGE_KEY] || null;
-    } catch {
-      return 0;
-    }
-    if (!raw || raw.v !== 1 || !Array.isArray(raw.items)) return 0;
     const templates = Array.isArray(raw.templates) ? raw.templates : [];
     const filterReqs = Array.isArray(raw.filterReqs) ? raw.filterReqs : [];
-    const nowTs = Date.now();
-    const allowGrace = autoSltaEnabled && isPreBookSltaActive();
     const maxAgeMs = allowGrace ? PREBOOK_HARD_TTL_MS : PREBOOK_LOCK_DURATION_MS;
     let restored = 0;
+    let skippedExpired = 0;
+    let skippedDuplicate = 0;
+    let skippedInvalid = 0;
     for (const row of raw.items) {
-      if (!row || !row.id || !row.responseText || !row.winningItem) continue;
+      if (!row || !row.id || !row.responseText || !row.winningItem) {
+        skippedInvalid += 1;
+        continue;
+      }
       const bookedAt = Number(row.bookedAt) || 0;
       const ageMs = nowTs - bookedAt;
-      if (bookedAt <= 0 || ageMs > maxAgeMs) continue;
+      if (bookedAt <= 0 || ageMs > maxAgeMs) {
+        skippedExpired += 1;
+        continue;
+      }
       const nik = String(row.nik || "").trim();
       const noRegister = String(row.noRegister || "").trim();
       if (
         hasApplicantInTabPool({ id: row.id, nik, noRegister }) ||
         hasApplicantInPreBookQueue({ id: row.id, nik, noRegister })
       ) {
+        skippedDuplicate += 1;
         continue;
       }
       preBookQueue.push({
@@ -7692,10 +7782,245 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       updateMultiTabBadge();
       scheduleNextPreBookReclaimTimer();
     }
-    return restored;
+    return {
+      total: raw.items.length,
+      restored,
+      skippedExpired,
+      skippedDuplicate,
+      skippedInvalid,
+    };
+  }
+
+  async function flushPreBookQueueStorage({ force = false } = {}) {
+    if (preBookPersistTimer) {
+      clearTimeout(preBookPersistTimer);
+      preBookPersistTimer = null;
+    }
+    const area = getPreBookStorageArea();
+    if (!area) return false;
+    // Prevent an untouched/unloaded empty side panel from deleting a valid session queue
+    // written by another context (e.g., service worker restore) during beforeunload/visibilitychange.
+    if (!force && !preBookQueueDirty) {
+      return false;
+    }
+    if (!force && preBookQueue.length === 0 && !preBookStorageLoaded) {
+      return false;
+    }
+    const writeSeq = ++preBookPersistSeq;
+    try {
+      if (preBookQueue.length === 0) {
+        if (typeof area.remove === "function") {
+          await area.remove(PREBOOK_STORAGE_KEY);
+        } else if (typeof area.set === "function") {
+          await area.set({ [PREBOOK_STORAGE_KEY]: null });
+        } else {
+          return false;
+        }
+      } else if (typeof area.set === "function") {
+        await area.set({ [PREBOOK_STORAGE_KEY]: serializePreBookQueue() });
+      } else {
+        return false;
+      }
+      if (writeSeq === preBookPersistSeq) {
+        preBookQueueDirty = false;
+      }
+      return true;
+    } catch {
+      // Ignore quota/transient storage failures; in-memory queue stays dirty for retry
+      return false;
+    }
+  }
+
+  function schedulePreBookQueuePersist() {
+    markPreBookQueueDirty();
+    if (!getPreBookStorageArea()) return;
+    if (preBookPersistTimer) return;
+    preBookPersistTimer = setTimeout(() => {
+      preBookPersistTimer = null;
+      void flushPreBookQueueStorage();
+    }, PREBOOK_PERSIST_DEBOUNCE_MS);
+  }
+
+  async function loadPreBookQueueFromStorage() {
+    const area = getPreBookStorageArea();
+    const loadEpoch = preBookLoadEpoch;
+    if (!area || typeof area.get !== "function") {
+      preBookStorageLoaded = true;
+      return 0;
+    }
+    let raw = null;
+    try {
+      const res = await area.get([PREBOOK_STORAGE_KEY]);
+      raw = res?.[PREBOOK_STORAGE_KEY] || null;
+    } catch {
+      if (loadEpoch === preBookLoadEpoch) preBookStorageLoaded = true;
+      return 0;
+    }
+    if (loadEpoch !== preBookLoadEpoch) {
+      return 0;
+    }
+    preBookStorageLoaded = true;
+    const stats = hydratePreBookQueueSnapshot(raw, {
+      nowTs: Date.now(),
+      allowGrace: autoSltaEnabled && isPreBookSltaActive(),
+    });
+    return stats.restored;
+  }
+
+  function summarizePreBookBackup(raw, nowTs = Date.now()) {
+    if (!raw || raw.v !== 1 || !Array.isArray(raw.items) || raw.items.length === 0) {
+      return { exists: false, total: 0, fresh: 0, savedAt: 0 };
+    }
+    const maxAgeMs = autoSltaEnabled && isPreBookSltaActive() ? PREBOOK_HARD_TTL_MS : PREBOOK_LOCK_DURATION_MS;
+    let fresh = 0;
+    for (const row of raw.items) {
+      if (!row || !row.id || !row.responseText || !row.winningItem) continue;
+      const bookedAt = Number(row.bookedAt) || 0;
+      if (bookedAt > 0 && nowTs - bookedAt <= maxAgeMs) {
+        fresh += 1;
+      }
+    }
+    return {
+      exists: true,
+      total: raw.items.length,
+      fresh,
+      savedAt: Number(raw.savedAt) || 0,
+    };
+  }
+
+  function renderPreBookBackupSummary(summary) {
+    if (!summary?.exists) {
+      setClearPreBookBackupVisible(false);
+      setPreBookBackupInfo("Backup cadangan: belum ada");
+      return;
+    }
+    setClearPreBookBackupVisible(true);
+    const clock = formatBackupClock(summary.savedAt);
+    const clockSuffix = clock ? ` (${clock})` : "";
+    if (summary.fresh === 0) {
+      setPreBookBackupInfo(`Backup: 0/${summary.total} aktif — expired${clockSuffix}`, "error");
+    } else if (summary.fresh < summary.total) {
+      setPreBookBackupInfo(`Backup: ${summary.fresh}/${summary.total} aktif${clockSuffix}`, "ok");
+    } else {
+      setPreBookBackupInfo(`Backup: ${summary.total} aktif${clockSuffix}`, "ok");
+    }
+  }
+
+  async function refreshPreBookBackupSummary() {
+    const area = getPreBookBackupStorageArea();
+    if (!area) {
+      renderPreBookBackupSummary({ exists: false });
+      return { exists: false, total: 0, fresh: 0, savedAt: 0 };
+    }
+    try {
+      const res = await storageAreaGet(area, [PREBOOK_BACKUP_STORAGE_KEY]);
+      const summary = summarizePreBookBackup(res?.[PREBOOK_BACKUP_STORAGE_KEY] || null);
+      renderPreBookBackupSummary(summary);
+      return summary;
+    } catch {
+      renderPreBookBackupSummary({ exists: false });
+      return { exists: false, total: 0, fresh: 0, savedAt: 0 };
+    }
+  }
+
+  async function backupPreBookQueueToLocal() {
+    const area = getPreBookBackupStorageArea();
+    if (!area) {
+      setPreBookBackupInfo("Storage lokal tidak tersedia.", "error");
+      return { ok: false, count: 0 };
+    }
+    prunePreBookQueue();
+    if (preBookQueue.length === 0) {
+      setPreBookBackupInfo("Tidak ada cadangan aktif untuk di-backup.", "error");
+      return { ok: false, count: 0, reason: "empty" };
+    }
+    const snapshot = serializePreBookQueue();
+    if (!snapshot.items.length) {
+      setPreBookBackupInfo("Tidak ada cadangan valid untuk di-backup.", "error");
+      return { ok: false, count: 0, reason: "empty" };
+    }
+    try {
+      await storageAreaSet(area, { [PREBOOK_BACKUP_STORAGE_KEY]: snapshot });
+      const clock = formatBackupClock(snapshot.savedAt);
+      setClearPreBookBackupVisible(true);
+      setPreBookBackupInfo(`Backup OK: ${snapshot.items.length} cadangan${clock ? ` (${clock})` : ""}`, "ok");
+      return { ok: true, count: snapshot.items.length, savedAt: snapshot.savedAt };
+    } catch (err) {
+      const msg = String(err?.message || err || "gagal menyimpan");
+      setPreBookBackupInfo(`Gagal backup: ${msg}`, "error");
+      return { ok: false, count: 0, error: msg };
+    }
+  }
+
+  async function restorePreBookQueueFromLocal() {
+    const area = getPreBookBackupStorageArea();
+    if (!area) {
+      setPreBookBackupInfo("Storage lokal tidak tersedia.", "error");
+      return { ok: false, restored: 0 };
+    }
+    let raw = null;
+    try {
+      const res = await storageAreaGet(area, [PREBOOK_BACKUP_STORAGE_KEY]);
+      raw = res?.[PREBOOK_BACKUP_STORAGE_KEY] || null;
+    } catch (err) {
+      const msg = String(err?.message || err || "gagal membaca backup");
+      setPreBookBackupInfo(`Gagal restore: ${msg}`, "error");
+      return { ok: false, restored: 0, error: msg };
+    }
+    if (!raw || raw.v !== 1 || !Array.isArray(raw.items) || raw.items.length === 0) {
+      setClearPreBookBackupVisible(false);
+      setPreBookBackupInfo("Belum ada backup cadangan tersimpan.", "error");
+      return { ok: false, restored: 0, reason: "missing" };
+    }
+    const stats = hydratePreBookQueueSnapshot(raw, {
+      nowTs: Date.now(),
+      allowGrace: autoSltaEnabled && isPreBookSltaActive(),
+    });
+    setClearPreBookBackupVisible(true);
+    if (stats.restored > 0) {
+      preBookStorageLoaded = true;
+      markPreBookQueueDirty();
+      await flushPreBookQueueStorage({ force: true });
+      const extraParts = [];
+      if (stats.skippedExpired > 0) extraParts.push(`${stats.skippedExpired} >30 mnt`);
+      if (stats.skippedDuplicate > 0) extraParts.push(`${stats.skippedDuplicate} sudah ada`);
+      const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
+      setPreBookBackupInfo(`Restore OK: ${stats.restored} dimuat${suffix}`, "ok");
+      if (
+        autoSltaEnabled &&
+        isPreBookSltaActive() &&
+        standbyListUrl &&
+        tabPool.size < autoSltaStandbyTarget
+      ) {
+        void drainPreBookQueueToStandbyTabs({ epoch: multiTabSessionEpoch });
+      }
+      return { ok: true, ...stats };
+    }
+    if (stats.skippedExpired > 0 && stats.skippedDuplicate === 0) {
+      setPreBookBackupInfo(`Backup expired (${stats.skippedExpired} >30 mnt).`, "error");
+    } else if (stats.skippedDuplicate > 0) {
+      setPreBookBackupInfo(`Semua ${stats.skippedDuplicate} cadangan backup sudah aktif.`, "ok");
+    } else {
+      setPreBookBackupInfo("Backup tidak berisi cadangan valid.", "error");
+    }
+    return { ok: false, ...stats };
+  }
+
+  async function clearPreBookBackupFromLocal() {
+    const area = getPreBookBackupStorageArea();
+    if (!area) return false;
+    try {
+      await storageAreaRemove(area, PREBOOK_BACKUP_STORAGE_KEY);
+      renderPreBookBackupSummary({ exists: false });
+      return true;
+    } catch (err) {
+      setPreBookBackupInfo(`Gagal hapus backup: ${String(err?.message || err)}`, "error");
+      return false;
+    }
   }
 
   function clearPreBookQueue({ persist = true } = {}) {
+    preBookLoadEpoch += 1;
     if (preBookReclaimTimer) {
       clearTimeout(preBookReclaimTimer);
       preBookReclaimTimer = null;
@@ -7704,7 +8029,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     preBookQueue.length = 0;
     updateMultiTabBadge();
     if (persist) {
-      void flushPreBookQueueStorage();
+      preBookStorageLoaded = true;
+      markPreBookQueueDirty();
+      void flushPreBookQueueStorage({ force: true });
     }
   }
 
@@ -8846,6 +9173,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.loadPreBookQueueFromStorage = loadPreBookQueueFromStorage;
     globalThis.flushPreBookQueueStorage = flushPreBookQueueStorage;
     globalThis.clearPreBookQueue = clearPreBookQueue;
+    globalThis.backupPreBookQueueToLocal = backupPreBookQueueToLocal;
+    globalThis.restorePreBookQueueFromLocal = restorePreBookQueueFromLocal;
+    globalThis.clearPreBookBackupFromLocal = clearPreBookBackupFromLocal;
+    globalThis.refreshPreBookBackupSummary = refreshPreBookBackupSummary;
     globalThis.PREBOOK_LOCK_DURATION_MS = PREBOOK_LOCK_DURATION_MS;
     globalThis.PREBOOK_RENEW_AT_MS = PREBOOK_RENEW_AT_MS;
     globalThis.PREBOOK_RECLAIM_DELAY_MS = PREBOOK_RECLAIM_DELAY_MS;
@@ -10427,6 +10758,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (changes.verdokPendingDetailClose) {
       pendingClosedApplicant = changes.verdokPendingDetailClose.newValue || null;
     }
+    if (Object.prototype.hasOwnProperty.call(changes, PREBOOK_BACKUP_STORAGE_KEY)) {
+      renderPreBookBackupSummary(summarizePreBookBackup(changes[PREBOOK_BACKUP_STORAGE_KEY]?.newValue || null));
+    }
   });
 
   // --- Pengaturan Shortcut Tombol ---
@@ -10623,6 +10957,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
       void loadAutoStartUrlFromServer();
       void loadPreBookQueueFromStorage();
+      void refreshPreBookBackupSummary();
       if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
         window.addEventListener("beforeunload", () => {
           void flushPreBookQueueStorage();
@@ -11090,6 +11425,21 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       ) {
         void triggerStandbySlotFill();
       }
+    });
+  }
+  if ($("btnBackupPreBook")) {
+    $("btnBackupPreBook").addEventListener("click", () => {
+      void backupPreBookQueueToLocal();
+    });
+  }
+  if ($("btnRestorePreBook")) {
+    $("btnRestorePreBook").addEventListener("click", () => {
+      void restorePreBookQueueFromLocal();
+    });
+  }
+  if ($("btnClearPreBookBackup")) {
+    $("btnClearPreBookBackup").addEventListener("click", () => {
+      void clearPreBookBackupFromLocal();
     });
   }
   if ($("chkS1KoreksiMode")) {

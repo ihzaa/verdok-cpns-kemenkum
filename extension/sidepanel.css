@@ -815,6 +815,37 @@ input[type="text"], input[type="date"], select {
   font-weight: 700;
   color: #065f46;
 }
+.slta-prebook-backup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 3px;
+  padding-left: 30px;
+}
+.slta-prebook-backup-info {
+  font-size: 10px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+.slta-prebook-backup-info.is-ok {
+  color: #065f46;
+  font-weight: 600;
+}
+.slta-prebook-backup-info.is-error {
+  color: #9b1c1c;
+  font-weight: 600;
+}
+.slta-prebook-backup-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .s1-hunt-box {
   margin-top: 6px;
   padding: 6px 8px;

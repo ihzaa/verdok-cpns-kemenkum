@@ -148,6 +148,7 @@ function buildSidepanelMultiTabHarness({
   onFetch,
   onTabCreate,
   onTabRemove,
+  onSessionGet,
 } = {}) {
   const elements = new Map();
   const getEl = (id) => {
@@ -185,6 +186,7 @@ function buildSidepanelMultiTabHarness({
       }
       if (id === "sltaMultiTabBadge") el.classList.add("hidden");
       if (id === "sltaPreBookBadge") el.classList.add("hidden");
+      if (id === "btnClearPreBookBackup") el.classList.add("hidden");
       if (id === "chkS1TmsHunt") el.checked = false;
       if (id === "chkS1TmsHunt1Page") el.checked = true;
       if (id === "chkS1TmsHuntBiodata") el.checked = true;
@@ -213,8 +215,11 @@ function buildSidepanelMultiTabHarness({
   const storageState = { ...initialStorage };
   const sessionStorageState = { ...initialSessionStorage };
   const storageListeners = [];
+  const windowListeners = {};
+  const documentListeners = {};
   const copiedTexts = [];
   const sentMessages = [];
+  let documentVisibilityState = "visible";
 
   class MockDate extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
@@ -231,6 +236,10 @@ function buildSidepanelMultiTabHarness({
     btoa: (str) => Buffer.from(str, "binary").toString("base64"),
     window: {
       RULES_2026: RULES,
+      addEventListener: (evt, fn) => {
+        windowListeners[evt] = windowListeners[evt] || [];
+        windowListeners[evt].push(fn);
+      },
     },
     navigator: {
       clipboard: {
@@ -243,7 +252,11 @@ function buildSidepanelMultiTabHarness({
       getElementById: (id) => getEl(id),
       createElement: (tag) => new StubEl(tag),
       querySelectorAll: () => [],
-      addEventListener: () => {},
+      get visibilityState() { return documentVisibilityState; },
+      addEventListener: (evt, fn) => {
+        documentListeners[evt] = documentListeners[evt] || [];
+        documentListeners[evt].push(fn);
+      },
     },
     AbortSignal: { timeout: () => undefined },
     chrome: {
@@ -253,21 +266,65 @@ function buildSidepanelMultiTabHarness({
       },
       storage: {
         local: {
-          get: (_k, cb) => cb?.({ ...storageState }),
-          set: (obj) => {
+          get: (keys, cb) => {
+            let out;
+            if (!keys) {
+              out = { ...storageState };
+            } else if (Array.isArray(keys)) {
+              out = {};
+              for (const k of keys) {
+                if (Object.prototype.hasOwnProperty.call(storageState, k)) {
+                  out[k] = storageState[k];
+                }
+              }
+            } else if (typeof keys === "string") {
+              out = Object.prototype.hasOwnProperty.call(storageState, keys)
+                ? { [keys]: storageState[keys] }
+                : {};
+            } else {
+              out = { ...storageState };
+            }
+            if (typeof cb === "function") {
+              cb(out);
+              return undefined;
+            }
+            return Promise.resolve(out);
+          },
+          set: (obj, cb) => {
             const changes = {};
             for (const [k, v] of Object.entries(obj)) {
               changes[k] = { oldValue: storageState[k], newValue: v };
               storageState[k] = v;
             }
             for (const fn of storageListeners) fn(changes, "local");
+            if (typeof cb === "function") {
+              cb();
+              return undefined;
+            }
+            return Promise.resolve();
           },
-          remove: (key) => {
-            delete storageState[key];
+          remove: (keys, cb) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            const changes = {};
+            for (const key of list) {
+              if (Object.prototype.hasOwnProperty.call(storageState, key)) {
+                changes[key] = { oldValue: storageState[key], newValue: undefined };
+                delete storageState[key];
+              }
+            }
+            if (Object.keys(changes).length > 0) {
+              for (const fn of storageListeners) fn(changes, "local");
+            }
+            if (typeof cb === "function") {
+              cb();
+              return undefined;
+            }
+            return Promise.resolve();
           },
         },
         session: {
           get: async (keys) => {
+            if (onSessionGet) return await onSessionGet(keys, sessionStorageState);
             if (!keys) return { ...sessionStorageState };
             const list = Array.isArray(keys) ? keys : [keys];
             const out = {};
@@ -385,6 +442,13 @@ function buildSidepanelMultiTabHarness({
     emitTabActivated: (info) => onActivated.emit(info),
     emitTabRemoved: (tabId, info) => onRemoved.emit(tabId, info),
     emitTabUpdated: (tabId, changeInfo, tab) => onUpdated.emit(tabId, changeInfo, tab),
+    emitWindowEvent: (evt) => {
+      for (const fn of windowListeners[evt] || []) fn();
+    },
+    emitDocumentEvent: (evt, visState) => {
+      if (visState) documentVisibilityState = visState;
+      for (const fn of documentListeners[evt] || []) fn();
+    },
     advanceMs: (ms) => { now += ms; },
     tick: async () => {
       if (intervalCb) await intervalCb();
@@ -2787,4 +2851,223 @@ test("checkOcrHealth retries transient TimeoutError before failing and distingui
   assert.match(h.evalInCtx("formatOcrUnavailableMessage()"), /sibuk\/timeout/i);
   assert.doesNotMatch(h.evalInCtx("formatOcrUnavailableMessage()"), /jalankan \.\/start\.sh/i);
   assert.match(h.getEl("ocrBadge").textContent, /Sibuk\/Timeout/i);
+});
+
+test("Booking Take-Detail backup/restore/clear buttons persist to chrome.storage.local and preserve valid items", async () => {
+  assert.match(sidepanelHtml, /id="wrapSltaPreBookBackup"/i);
+  assert.match(sidepanelHtml, /id="sltaPreBookBackupInfo"/i);
+  assert.match(sidepanelHtml, /id="btnBackupPreBook"/i);
+  assert.match(sidepanelHtml, /id="btnRestorePreBook"/i);
+  assert.match(sidepanelHtml, /id="btnClearPreBookBackup"/i);
+
+  const h1 = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+    },
+  });
+  await h1.flush();
+
+  // Initially no backup exists
+  assert.match(h1.getEl("sltaPreBookBackupInfo").textContent, /belum ada/i);
+  assert.equal(h1.getEl("btnClearPreBookBackup").classList.contains("hidden"), true);
+
+  // S-1 mode hides backup row; SLTA mode restores visibility
+  h1.getEl("btnModeS1").trigger("click");
+  await h1.flush();
+  assert.equal(h1.getEl("wrapSltaPreBookBackup").classList.contains("hidden"), true);
+  h1.getEl("btnModeSlta").trigger("click");
+  await h1.flush();
+  assert.equal(h1.getEl("wrapSltaPreBookBackup").classList.contains("hidden"), false);
+
+  // Clicking Backup with empty queue fails gracefully without writing empty backup
+  h1.getEl("btnBackupPreBook").trigger("click");
+  await h1.flush();
+  assert.equal(h1.storageState.verdokPreBookBackup, undefined);
+  assert.match(h1.getEl("sltaPreBookBackupInfo").textContent, /tidak ada cadangan/i);
+
+  // Enqueue 3 applicants (1 will be >30m old by restore time)
+  h1.evalInCtx(`enqueuePreBookedWin(${JSON.stringify({
+    id: "bk-old",
+    nik: "3171010104000001",
+    noRegister: "BK-1",
+    nama: "Old",
+    winningItem: { id: "bk-old" },
+    responseText: JSON.stringify({ ok: true, id: "bk-old" }),
+    apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+  })})`);
+  h1.advanceMs(20 * 60 * 1000);
+  for (let i = 2; i <= 3; i += 1) {
+    h1.evalInCtx(`enqueuePreBookedWin(${JSON.stringify({
+      id: `bk-${i}`,
+      nik: `317101010400000${i}`,
+      noRegister: `BK-${i}`,
+      nama: `Backup ${i}`,
+      winningItem: { id: `bk-${i}` },
+      responseText: JSON.stringify({ ok: true, id: `bk-${i}` }),
+      apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+    })})`);
+  }
+
+  // Click Backup button
+  h1.getEl("btnBackupPreBook").trigger("click");
+  await h1.flush();
+  const backup = h1.storageState.verdokPreBookBackup;
+  assert.ok(backup && backup.v === 1);
+  assert.equal(backup.items.length, 3);
+  assert.equal(h1.getEl("btnClearPreBookBackup").classList.contains("hidden"), false);
+  assert.match(h1.getEl("sltaPreBookBackupInfo").textContent, /Backup OK: 3 cadangan/i);
+
+  // Clicking Backup when queue is empty MUST NOT overwrite existing backup
+  h1.evalInCtx("clearPreBookQueue({ persist: false })");
+  h1.getEl("btnBackupPreBook").trigger("click");
+  await h1.flush();
+  assert.equal(h1.storageState.verdokPreBookBackup.items.length, 3);
+
+  // Simulate browser restart: fresh sidepanel with empty session storage and saved local backup
+  const nowAfterRestart = backup.savedAt + 12 * 60 * 1000;
+  const h3 = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+      verdokPreBookBackup: backup,
+    },
+    initialSessionStorage: {},
+  });
+  await h3.flush();
+  h3.advanceMs(nowAfterRestart - h3.evalInCtx("Date.now()"));
+  await h3.evalInCtx("refreshPreBookBackupSummary()");
+  await h3.flush();
+  assert.equal(h3.evalInCtx("preBookQueue").length, 0);
+  assert.match(h3.getEl("sltaPreBookBackupInfo").textContent, /Backup: 2\/3 aktif/i);
+  assert.equal(h3.getEl("btnClearPreBookBackup").classList.contains("hidden"), false);
+
+  // Pre-seed bk-2 to verify Restore deduplicates and reports skipped counts
+  h3.evalInCtx(`enqueuePreBookedWin(${JSON.stringify({
+    id: "bk-2",
+    nik: "3171010104000002",
+    noRegister: "BK-2",
+    nama: "Backup 2",
+    winningItem: { id: "bk-2" },
+    responseText: JSON.stringify({ ok: true, id: "bk-2" }),
+    apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+  })})`);
+  assert.equal(h3.evalInCtx("preBookQueue").length, 1);
+
+  h3.getEl("btnRestorePreBook").trigger("click");
+  await h3.flush();
+  assert.equal(h3.evalInCtx("preBookQueue").length, 2, "Restores bk-3 while skipping expired bk-old and duplicate bk-2");
+  assert.deepEqual(
+    Array.from(h3.evalInCtx("preBookQueue.map((x) => x.id)").sort()),
+    ["bk-2", "bk-3"]
+  );
+  assert.equal(h3.sessionStorageState.verdokPreBookQueueV1?.items?.length, 2, "Restored queue flushed to chrome.storage.session");
+  assert.match(h3.getEl("sltaPreBookBadge").textContent, /\(2\/4 cadangan\)/);
+  assert.match(h3.getEl("sltaPreBookBackupInfo").textContent, /Restore OK: 1 dimuat \(1 >30 mnt, 1 sudah ada\)/i);
+
+  // Clicking Hapus removes backup from chrome.storage.local
+  h3.getEl("btnClearPreBookBackup").trigger("click");
+  await h3.flush();
+  assert.equal(h3.storageState.verdokPreBookBackup, undefined);
+  assert.equal(h3.getEl("btnClearPreBookBackup").classList.contains("hidden"), true);
+  assert.match(h3.getEl("sltaPreBookBackupInfo").textContent, /belum ada/i);
+
+  // Storage quota/lastError on Backup surfaces error cleanly
+  h3.ctx.chrome.storage.local.set = (_obj, cb) => {
+    h3.ctx.chrome.runtime.lastError = { message: "QUOTA_BYTES exceeded" };
+    cb?.();
+    delete h3.ctx.chrome.runtime.lastError;
+  };
+  h3.getEl("btnBackupPreBook").trigger("click");
+  await h3.flush();
+  assert.match(h3.getEl("sltaPreBookBackupInfo").textContent, /Gagal backup: QUOTA_BYTES exceeded/i);
+});
+
+test("Untouched empty side panel does NOT wipe verdokPreBookQueueV1 on beforeunload/visibilitychange", async () => {
+  const h = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+    },
+    initialSessionStorage: {},
+  });
+  await h.flush();
+
+  const externalSnapshot = {
+    v: 1,
+    savedAt: h.evalInCtx("Date.now()"),
+    templates: ["[]"],
+    filterReqs: [],
+    items: [
+      {
+        id: "ext-1",
+        nik: "3171010105000001",
+        noRegister: "EXT-1",
+        nama: "External 1",
+        winningItem: { id: "ext-1" },
+        responseText: JSON.stringify({ ok: true, id: "ext-1" }),
+        t: 0,
+        f: -1,
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        bookedAt: h.evalInCtx("Date.now()"),
+        reclaimAttempts: 0,
+        nextReclaimAt: 0,
+        unlockedPendingReclaim: false,
+      },
+    ],
+  };
+
+  // Simulate another context (e.g., service worker restore) populating chrome.storage.session
+  // while this side panel still has an empty, untouched in-memory preBookQueue
+  h.sessionStorageState.verdokPreBookQueueV1 = externalSnapshot;
+
+  h.emitDocumentEvent("visibilitychange", "hidden");
+  h.emitWindowEvent("beforeunload");
+  await h.flush();
+
+  assert.equal(
+    h.sessionStorageState.verdokPreBookQueueV1?.items?.length,
+    1,
+    "visibilitychange/beforeunload on untouched empty side panel must preserve session snapshot"
+  );
+
+  // Also ensure an in-flight initial load (preBookStorageLoaded === false) never deletes session storage
+  let resolveSlowGet;
+  const hSlow = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+    },
+    initialSessionStorage: { verdokPreBookQueueV1: externalSnapshot },
+    onSessionGet: () =>
+      new Promise((resolve) => {
+        resolveSlowGet = resolve;
+      }),
+  });
+  await hSlow.flush();
+  assert.equal(typeof resolveSlowGet, "function", "Initial loadPreBookQueueFromStorage should be waiting on session.get");
+  hSlow.emitWindowEvent("beforeunload");
+  hSlow.emitDocumentEvent("visibilitychange", "hidden");
+  await hSlow.flush();
+  assert.equal(
+    hSlow.sessionStorageState.verdokPreBookQueueV1?.items?.length,
+    1,
+    "Unloaded side panel must not delete verdokPreBookQueueV1 on unload"
+  );
+  resolveSlowGet({ verdokPreBookQueueV1: externalSnapshot });
+  await hSlow.flush();
+  assert.equal(hSlow.evalInCtx("preBookQueue").length, 1);
+
+  // Legitimate clearPreBookQueue() DOES remove verdokPreBookQueueV1 from chrome.storage.session
+  hSlow.evalInCtx("clearPreBookQueue({ persist: true })");
+  await hSlow.flush();
+  assert.equal(hSlow.sessionStorageState.verdokPreBookQueueV1, undefined);
 });

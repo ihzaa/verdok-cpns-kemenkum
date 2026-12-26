@@ -2564,7 +2564,7 @@ test("MS-only and Combined TMS+MS HIT Pasti MS on 1-page Transkrip with strong i
 
     assert.equal(hMs.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0, `${variant.label}: MS-only must HIT Pasti MS on strong inline akred`);
     assert.equal(hMs.soundEvents[0]?.kind, "ms_found", `${variant.label}: plays ms_found`);
-    assert.ok(hMs.sentMessages.some((m) => m.type === "SET_DOC_VALID" && m.docKind === "transkrip"), `${variant.label}: must auto-set Valid on Transkrip`);
+    assert.ok(hMs.sentMessages.some((m) => m.type === "SET_DOC_VALID" && /Transkrip/i.test(String(m.buttonText || ""))), `${variant.label}: must auto-set Valid on Transkrip`);
 
     // Combined TMS + MS mode must HIT Pasti MS (never TMS 4a!)
     const hComb = buildSidepanelHuntHarness({
@@ -2610,7 +2610,7 @@ test("MS-only and Combined TMS+MS HIT Pasti MS on 1-page Transkrip with strong i
     await new Promise((r) => setTimeout(r, 30));
 
     assert.equal(hComb.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0, `${variant.label}: combined must HIT Pasti MS`);
-    assert.ok(hComb.sentMessages.some((m) => m.type === "SET_DOC_VALID" && m.docKind === "transkrip"), `${variant.label}: must set Valid`);
+    assert.ok(hComb.sentMessages.some((m) => m.type === "SET_DOC_VALID" && /Transkrip/i.test(String(m.buttonText || ""))), `${variant.label}: must set Valid`);
     assert.equal(hComb.soundEvents[0]?.kind, "ms_found", `${variant.label}: plays ms_found`);
     assert.equal(hComb.sentMessages.some((m) => m.type === "SELECT_DOC_TMS_REASON"), false, `${variant.label}: must NOT select TMS 4a`);
   }

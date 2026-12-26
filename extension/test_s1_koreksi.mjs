@@ -166,7 +166,7 @@ test("extractPageData ignores KOREKSI badge & date when scraping headerNama and 
     body,
   });
 
-  const resp = await send({ type: "SCRAPE_PAGE" });
+  const resp = await send({ type: "EXTRACT_SSCASN_DATA" });
   assert.equal(resp.ok, true);
   assert.equal(resp.data.nama, "RIZQI BAYU MUTADHO");
   assert.equal(resp.data.koreksi_info.is_koreksi, true);
@@ -189,7 +189,7 @@ test("Mode Koreksi S-1 opens KOREKSI S-1 card directly without requiring filterA
   };
 
   const cNonKoreksi = makeCard({
-    name: "NON KOREKSI S1",
+    name: "PELAMAR BIASA S1",
     badgeText: "",
     formasi: "Analis Kekayaan Intelektual Ahli Pertama | Kementerian Hukum",
     nik: "3326100101940001",

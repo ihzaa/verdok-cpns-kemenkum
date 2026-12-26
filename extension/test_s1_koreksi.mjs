@@ -175,6 +175,84 @@ test("extractPageData ignores KOREKSI badge & date when scraping headerNama and 
   assert.match(resp.data.koreksi_info.alasan_verif_sebelumnya, /AKREDITASI/i);
 });
 
+test("extractPageData ignores compound status badges like SELESAI - MS / TMS and SUDAH - MS / TMS above NIK", async () => {
+  const statusBadges = [
+    "SELESAI - MS",
+    "SELESAI - TMS",
+    "SELESAI – MS",
+    "SUDAH - MS",
+    "SUDAH - TMS",
+    "SELESAI MS",
+    "TERVERIFIKASI - MS",
+    "SUDAH DIVERIFIKASI - TMS",
+    "SELESAI - MS (PERBAIKAN)",
+    "SELESAI - BUTUH KOREKSI",
+    "HASIL SUPERVISI - TMS",
+    "DISETUJUI - MS",
+    "DITOLAK - TMS",
+  ];
+
+  for (const badgeText of statusBadges) {
+    const bodyText = [
+      "#3038119944482999 Verifikasi Administrasi",
+      "RIZKY NUR AYLA AZZURA PUTRI",
+      "26-12-2026",
+      badgeText,
+      "1208196703080001 -",
+      "PEMATANG SIANTAR, Tgl Lahir Ijazah :27-03-2008, Tgl Lahir KTP :27-03-2008 Perempuan",
+    ].join("\n");
+    const body = new StubEl("body", { innerText: bodyText });
+    const { send } = loadContentHarness({
+      url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/detail/selesai",
+      body,
+    });
+    const resp = await send({ type: "EXTRACT_SSCASN_DATA" });
+    assert.equal(resp.ok, true, `badge=${badgeText}`);
+    assert.equal(resp.data.nama, "RIZKY NUR AYLA AZZURA PUTRI", `badge=${badgeText}`);
+  }
+
+  // Real applicant names containing status-like words or substrings must still pass
+  for (const realName of ["SUDAHRI", "MUHAMMAD SELESAI", "MS. SARI DEWI", "SITI BARU PUTRI"]) {
+    const bodyText = [
+      "#3038119944482998 Verifikasi Administrasi",
+      realName,
+      "26-12-2026",
+      "SELESAI - MS",
+      "1208196703080001 -",
+      "PEMATANG SIANTAR, Tgl Lahir Ijazah :27-03-2008, Tgl Lahir KTP :27-03-2008 Perempuan",
+    ].join("\n");
+    const body = new StubEl("body", { innerText: bodyText });
+    const { send } = loadContentHarness({
+      url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/detail/realname",
+      body,
+    });
+    const resp = await send({ type: "EXTRACT_SSCASN_DATA" });
+    assert.equal(resp.ok, true, `name=${realName}`);
+    assert.equal(resp.data.nama, realName, `name=${realName}`);
+  }
+
+  // When a table field Nama KTP erroneously holds a status badge, fall back to headerNama
+  {
+    const bodyText = [
+      "#3038119944482997 Verifikasi Administrasi",
+      "RIZKY NUR AYLA AZZURA PUTRI",
+      "26-12-2026",
+      "SELESAI - TMS",
+      "1208196703080001 -",
+      "PEMATANG SIANTAR, Tgl Lahir Ijazah :27-03-2008, Tgl Lahir KTP :27-03-2008 Perempuan",
+      "Nama KTP: SELESAI - TMS",
+    ].join("\n");
+    const body = new StubEl("body", { innerText: bodyText });
+    const { send } = loadContentHarness({
+      url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/detail/fallback",
+      body,
+    });
+    const resp = await send({ type: "EXTRACT_SSCASN_DATA" });
+    assert.equal(resp.ok, true);
+    assert.equal(resp.data.nama, "RIZKY NUR AYLA AZZURA PUTRI");
+  }
+});
+
 test("Mode Koreksi S-1 opens KOREKSI S-1 card directly without requiring filterActive and skips non-KOREKSI or SLTA", async () => {
   const body = new StubEl("body", { innerText: "Daftar Pelamar\nFilter Data: Klik di sini untuk memfilter data pelamar..." });
   const makeCard = ({ name, badgeText, formasi, nik, reg }) => {

@@ -2955,6 +2955,28 @@
     return "";
   }
 
+  const SCRAPED_NAMA_STATUS_TOKEN_SRC =
+    "(?:butuh\\s+koreksi|koreksi|memenuhi\\s+syarat|tidak\\s+memenuhi(?:\\s+syarat)?|tidak\\s+valid|valid|tms|ms|terverifikasi|diverifikasi|verifikasi|supervisi|disetujui|ditolak|selesai|sudah|belum|sedang|diproses|proses|menunggu|pending|perbaikan|perlu\\s+perbaikan|hasil\\s+verifikasi|hasil\\s+supervisi|draf|draft|baru|terkunci)";
+  const SCRAPED_NAMA_STATUS_RE = new RegExp(
+    `^\\(?${SCRAPED_NAMA_STATUS_TOKEN_SRC}(?:(?:\\s*[-–—/:|(),]+\\s*|\\s+)${SCRAPED_NAMA_STATUS_TOKEN_SRC})*\\)?$`,
+    "i"
+  );
+  const SCRAPED_NAMA_SINGLE_RE =
+    /^(?:pria|wanita|laki[\s\-]?laki|perempuan|belum[\s_]?kawin|kawin|cerai(?:\s+hidup|\s+mati)?|informasi\s+kunci\s+dokumen|buka\s+kunci\s+verifikasi)$/i;
+
+  function cleanScrapedNama(raw) {
+    const s = String(raw || "").replace(/^[\s:;=\-–—]+|[\s:;=\-–—]+$/g, "").trim();
+    if (!s || s.length < 2 || s.length > 80) return "";
+    if (/^[-—–:]+$/.test(s) || /\d{4,}/.test(s) || /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(s)) return "";
+    if (/^(?:verifikasi|pelamar|daftar|nik|detail|data|status|formasi|jabatan|instansi|no\.?\s*reg|nomor\s+registrasi|tempat|tgl|tanggal)\b/i.test(s)) {
+      return "";
+    }
+    if (SCRAPED_NAMA_STATUS_RE.test(s) || SCRAPED_NAMA_SINGLE_RE.test(s)) {
+      return "";
+    }
+    return s;
+  }
+
   function extractPageData() {
     const bodyText = document.body ? document.body.innerText || "" : "";
 
@@ -2965,22 +2987,6 @@
     const tmpIjazahMatch = bodyText.match(/Tempat\s*Lahir\s*Ijazah\s*[:\-]?\s*([^\n\r]+)/i);
     const namaKtpMatch = bodyText.match(/Nama\s*(?:Lengkap\s*)?\(?\s*(?:Sesuai\s*)?KTP\s*\)?\s*[:\-]?\s*([^\n\r]+)/i);
     const namaIjazahMatch = bodyText.match(/Nama\s*(?:Lengkap\s*)?\(?\s*(?:Sesuai\s*)?Ijazah\s*\)?\s*[:\-]?\s*([^\n\r]+)/i);
-    const cleanScrapedNama = (raw) => {
-      const s = String(raw || "").replace(/^[\s:;=\-–—]+/, "").trim();
-      if (!s || s.length < 2 || s.length > 80) return "";
-      if (/^[-—–:]+$/.test(s) || /\d{4,}/.test(s) || /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(s)) return "";
-      if (/^(?:verifikasi|pelamar|daftar|nik|detail|data|status|formasi|jabatan|instansi|no\.?\s*reg|nomor\s+registrasi|tempat|tgl|tanggal)\b/i.test(s)) {
-        return "";
-      }
-      if (
-        /^(?:(?:butuh\s+)?koreksi|tms|ms|valid|tidak\s+valid|memenuhi\s+syarat|tidak\s+memenuhi(?:\s+syarat)?|terverifikasi|belum\s+(?:di)?verifikasi|sedang\s+diverifikasi|supervisi|disetujui|ditolak|selesai|draf|draft|baru|pria|wanita|laki[\s\-]?laki|perempuan|belum[\s_]?kawin|kawin|cerai(?:\s+hidup|\s+mati)?|hasil\s+verifikasi|informasi\s+kunci\s+dokumen|buka\s+kunci\s+verifikasi)$/i.test(
-          s
-        )
-      ) {
-        return "";
-      }
-      return s;
-    };
     const regMatch = bodyText.match(/#(\d{12,20})/) || bodyText.match(/Nomor\s+Registrasi\s*[:\-]?\s*(\d{12,20})/i);
     const noRegister = regMatch ? regMatch[1] : "";
 
@@ -3004,7 +3010,7 @@
       );
       if (nikIdx < 0) nikIdx = lines.findIndex((l) => l.includes(nikVal));
       if (nikIdx > 0) {
-        for (let back = 1; back <= Math.min(5, nikIdx); back++) {
+        for (let back = 1; back <= Math.min(6, nikIdx); back++) {
           const cand = cleanScrapedNama(lines[nikIdx - back]);
           if (cand && /^[A-Za-z][A-Za-z\s.'`,-]{2,60}$/.test(cand)) {
             headerNama = cand;
@@ -4676,7 +4682,7 @@
     return {
       nik,
       noRegister,
-      nama: namaMatch ? namaMatch[1].trim() : "",
+      nama: cleanScrapedNama(namaMatch ? namaMatch[1] : ""),
       applicantKey: nik || noRegister || "",
     };
   }

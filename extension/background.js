@@ -70,15 +70,17 @@ const CONFIG_KEY = "verdokAutoReloginConfig";
 const CREDS_KEY = "verdokAutoReloginCreds";
 const RUNTIME_KEY = "verdokAutoReloginRuntime";
 
-const RELOGIN_LOCK_TTL_MS = 75 * 1000;
+const RELOGIN_LOCK_TTL_MS = 90 * 1000;
 const RELOGIN_ATTEMPT_WINDOW_MS = 5 * 60 * 1000;
 const RELOGIN_MAX_ATTEMPTS = 3;
 const RELOGIN_COOLDOWN_MS = 8 * 1000;
 const CLICK_SSO_COOLDOWN_MS = 18 * 1000;
 const OIDC_CALLBACK_WAIT_MS = 20 * 1000;
 const POST_LOGIN_GRACE_MS = 15 * 1000;
+const OIDC_TOKEN_VALID_WINDOW_MS = 60 * 1000;
 const CONSECUTIVE_502_WINDOW_MS = 45 * 1000;
 const DEDUPE_502_WINDOW_MS = 2500;
+const NETWORK_ZERO_COOLDOWN_MS = 3000;
 const DEFAULT_CONSECUTIVE_502_THRESHOLD = 2;
 
 const DEFAULT_RELOGIN_CONFIG = {
@@ -100,20 +102,36 @@ const DEFAULT_RUNTIME = {
   reason: "",
   waitingTabIds: [],
   attempts: [],
+  attemptReasons: [],
   lastAttemptAt: 0,
   lastSuccessAt: 0,
   lastEvent: "",
   lastEventAt: 0,
   blockedReason: "",
+  blockedKind: "", // "" | "rate_limit" | "auth" | "stuck" | "otp"
+  blockedAt: 0,
   consecutive502Count: 0,
   last502At: 0,
   last502Url: "",
+  lastZeroErrAt: 0,
+  recent502Urls: {},
   lastStepKey: "",
   lastStepAt: 0,
 };
 
-let runtimeState = { ...DEFAULT_RUNTIME };
+function createDefaultRuntime() {
+  return {
+    ...DEFAULT_RUNTIME,
+    waitingTabIds: [],
+    attempts: [],
+    attemptReasons: [],
+    recent502Urls: {},
+  };
+}
+
+let runtimeState = createDefaultRuntime();
 let runtimeLoaded = false;
+let runtimeLoadPromise = null;
 
 chrome.sidePanel
   ?.setPanelBehavior?.({ openPanelOnActionClick: true })
@@ -180,15 +198,23 @@ function getSessionStorageArea() {
 
 async function ensureRuntimeLoaded() {
   if (runtimeLoaded) return runtimeState;
-  runtimeLoaded = true;
-  const sess = getSessionStorageArea();
-  if (sess) {
-    const res = await storageGet(sess, [RUNTIME_KEY]);
-    if (res?.[RUNTIME_KEY] && typeof res[RUNTIME_KEY] === "object") {
-      runtimeState = { ...DEFAULT_RUNTIME, ...res[RUNTIME_KEY] };
-    }
+  if (!runtimeLoadPromise) {
+    runtimeLoadPromise = (async () => {
+      const sess = getSessionStorageArea();
+      if (sess) {
+        const res = await storageGet(sess, [RUNTIME_KEY]);
+        if (res?.[RUNTIME_KEY] && typeof res[RUNTIME_KEY] === "object") {
+          runtimeState = { ...createDefaultRuntime(), ...res[RUNTIME_KEY] };
+        }
+      }
+      runtimeLoaded = true;
+      return runtimeState;
+    })().catch(() => {
+      runtimeLoaded = true;
+      return runtimeState;
+    });
   }
-  return runtimeState;
+  return runtimeLoadPromise;
 }
 
 async function saveRuntimeState() {
@@ -372,7 +398,61 @@ function isReloginLockActive(now = Date.now()) {
 function pruneAttempts(now = Date.now()) {
   const list = Array.isArray(runtimeState.attempts) ? runtimeState.attempts : [];
   runtimeState.attempts = list.filter((ts) => now - Number(ts) < RELOGIN_ATTEMPT_WINDOW_MS);
+  if (Array.isArray(runtimeState.attemptReasons)) {
+    runtimeState.attemptReasons = runtimeState.attemptReasons
+      .filter((item) => item && now - Number(item.at || 0) < RELOGIN_ATTEMPT_WINDOW_MS)
+      .slice(-5);
+  } else {
+    runtimeState.attemptReasons = [];
+  }
   return runtimeState.attempts;
+}
+
+function reset502Counters() {
+  runtimeState.consecutive502Count = 0;
+  runtimeState.last502At = 0;
+  runtimeState.last502Url = "";
+  runtimeState.lastZeroErrAt = 0;
+  runtimeState.recent502Urls = {};
+}
+
+function pruneRecent502Urls(now = Date.now()) {
+  const raw =
+    runtimeState.recent502Urls && typeof runtimeState.recent502Urls === "object"
+      ? runtimeState.recent502Urls
+      : {};
+  const next = {};
+  for (const [k, ts] of Object.entries(raw)) {
+    if (k && now - Number(ts || 0) < DEDUPE_502_WINDOW_MS) {
+      next[k] = Number(ts);
+    }
+  }
+  runtimeState.recent502Urls = next;
+  return next;
+}
+
+function clearBlockState() {
+  runtimeState.blockedReason = "";
+  runtimeState.blockedKind = "";
+  runtimeState.blockedAt = 0;
+}
+
+function isRateLimitBlock(reason = runtimeState.blockedReason, kind = runtimeState.blockedKind) {
+  if (kind === "rate_limit") return true;
+  return !kind && /^Batas auto-relogin tercapai/i.test(String(reason || ""));
+}
+
+async function maybeAutoClearExpiredBlock(now = Date.now()) {
+  if (!runtimeState.blockedReason) return false;
+  if (!isRateLimitBlock()) return false;
+  const recent = pruneAttempts(now);
+  const blockedAt = Number(runtimeState.blockedAt || runtimeState.lastAttemptAt || 0);
+  if (recent.length >= RELOGIN_MAX_ATTEMPTS) return false;
+  if (blockedAt && now - blockedAt < RELOGIN_ATTEMPT_WINDOW_MS) return false;
+  clearBlockState();
+  reset502Counters();
+  await setRuntimeEvent("🔄 Cooldown jeda 5 menit selesai — Auto-Relogin aktif kembali.");
+  return true;
 }
 
 function hasCompleteCreds(creds) {
@@ -460,8 +540,14 @@ async function beginReloginCycle(tabId, reason, opts = {}) {
   if (!hasCompleteCreds(creds)) {
     return { ok: false, skipped: true, reason: "incomplete_creds" };
   }
-  if (runtimeState.blockedReason && !opts.manual) {
-    return { ok: false, blocked: true, reason: runtimeState.blockedReason };
+  if (opts.navigateToLogin && typeof tabId !== "number") {
+    return { ok: false, skipped: true, reason: "no_tab_id" };
+  }
+  if (!opts.manual) {
+    await maybeAutoClearExpiredBlock(now);
+    if (runtimeState.blockedReason) {
+      return { ok: false, blocked: true, reason: runtimeState.blockedReason };
+    }
   }
 
   if (isReloginLockActive(now)) {
@@ -487,6 +573,8 @@ async function beginReloginCycle(tabId, reason, opts = {}) {
     const recent = pruneAttempts(now);
     if (recent.length >= RELOGIN_MAX_ATTEMPTS) {
       runtimeState.blockedReason = `Batas auto-relogin tercapai (${RELOGIN_MAX_ATTEMPTS}x dalam 5 menit). Cek koneksi/akun lalu klik Reset.`;
+      runtimeState.blockedKind = "rate_limit";
+      runtimeState.blockedAt = now;
       await setRuntimeEvent(`⛔ ${runtimeState.blockedReason}`);
       return { ok: false, blocked: true, reason: runtimeState.blockedReason };
     }
@@ -494,7 +582,9 @@ async function beginReloginCycle(tabId, reason, opts = {}) {
       return { ok: false, cooldown: true, reason: "cooldown" };
     }
   } else {
-    runtimeState.blockedReason = "";
+    clearBlockState();
+    runtimeState.attempts = [];
+    runtimeState.attemptReasons = [];
     runtimeState.clickedSsoAt = 0;
     runtimeState.oidcTokenAt = 0;
   }
@@ -507,12 +597,14 @@ async function beginReloginCycle(tabId, reason, opts = {}) {
   runtimeState.waitingTabIds = [];
   runtimeState.lastStepKey = "";
   runtimeState.lastStepAt = 0;
-  runtimeState.consecutive502Count = 0;
-  runtimeState.last502At = 0;
-  runtimeState.last502Url = "";
+  reset502Counters();
   runtimeState.lastAttemptAt = now;
   pruneAttempts(now);
   runtimeState.attempts.push(now);
+  runtimeState.attemptReasons.push({ at: now, reason: runtimeState.reason });
+  if (runtimeState.attemptReasons.length > 5) {
+    runtimeState.attemptReasons = runtimeState.attemptReasons.slice(-5);
+  }
   await setRuntimeEvent(`🔄 Auto-Relogin dimulai (${runtimeState.reason})...`);
 
   if (opts.navigateToLogin && typeof tabId === "number") {
@@ -525,17 +617,20 @@ async function handleApiStatusSignal({ tabId, status, url, message = "", source 
   await ensureRuntimeLoaded();
   const cfg = await loadReloginConfig();
   if (!cfg.enabled) return { ok: false, ignored: true };
-  if (runtimeState.blockedReason) return { ok: false, blocked: true };
-
   const code = Number(status) || 0;
   const now = Date.now();
   const msgStr = String(message || "");
+  await maybeAutoClearExpiredBlock(now);
+  if (runtimeState.blockedReason) return { ok: false, blocked: true };
 
   if (code === 200) {
-    if (runtimeState.consecutive502Count > 0 || runtimeState.last502Url) {
-      runtimeState.consecutive502Count = 0;
-      runtimeState.last502At = 0;
-      runtimeState.last502Url = "";
+    if (
+      runtimeState.consecutive502Count > 0 ||
+      runtimeState.last502Url ||
+      runtimeState.lastZeroErrAt ||
+      (runtimeState.recent502Urls && Object.keys(runtimeState.recent502Urls).length > 0)
+    ) {
+      reset502Counters();
       await saveRuntimeState();
     }
     return { ok: true, reset: true };
@@ -565,17 +660,24 @@ async function handleApiStatusSignal({ tabId, status, url, message = "", source 
     return beginReloginCycle(tabId, `HTTP ${code} (${source})`, { navigateToLogin: true });
   }
 
-  // Consecutive 502 (or CORS-stripped 502 reported as status 0 with network error)
-  const isGateway502 = code === 502 || (code === 0 && /failed\s+to\s+fetch|network\s*error/i.test(msgStr));
+  // Consecutive 502 (or CORS-stripped 502 reported as status 0 with non-abort network error)
+  const isAbortMsg = /\babort(?:ed)?\b|\bcancel(?:ed|led)?\b/i.test(msgStr);
+  const isZeroNetwork = code === 0 && !isAbortMsg && /failed\s+to\s+fetch|network\s*error/i.test(msgStr);
+  const isGateway502 = code === 502 || isZeroNetwork;
   if (isGateway502 && cfg.autoReloginOn502) {
+    if (isZeroNetwork && globalThis.navigator?.onLine === false) {
+      return { ok: false, ignored: true, reason: "offline" };
+    }
     const normUrl = String(url || "").split("?")[0];
-    // Deduplicate the same failed HTTP request reported by both webRequest and api_hook
-    if (
-      normUrl &&
-      runtimeState.last502Url === normUrl &&
-      runtimeState.last502At &&
-      now - runtimeState.last502At < DEDUPE_502_WINDOW_MS
-    ) {
+    const recentUrls = pruneRecent502Urls(now);
+    // Deduplicate the same failed HTTP request reported by both webRequest and api_hook (even interleaved)
+    if (normUrl && recentUrls[normUrl] && now - Number(recentUrls[normUrl]) < DEDUPE_502_WINDOW_MS) {
+      return { ok: true, deduped: true, counted: runtimeState.consecutive502Count };
+    }
+    // Collapse simultaneous status=0 network errors (e.g., Wi-Fi blip / sleep-wake) into a single count
+    if (isZeroNetwork && runtimeState.lastZeroErrAt && now - runtimeState.lastZeroErrAt < NETWORK_ZERO_COOLDOWN_MS) {
+      if (normUrl) recentUrls[normUrl] = now;
+      await saveRuntimeState();
       return { ok: true, deduped: true, counted: runtimeState.consecutive502Count };
     }
     if (runtimeState.last502At && now - runtimeState.last502At > CONSECUTIVE_502_WINDOW_MS) {
@@ -584,6 +686,10 @@ async function handleApiStatusSignal({ tabId, status, url, message = "", source 
     runtimeState.consecutive502Count += 1;
     runtimeState.last502At = now;
     runtimeState.last502Url = normUrl;
+    if (normUrl) recentUrls[normUrl] = now;
+    if (isZeroNetwork) {
+      runtimeState.lastZeroErrAt = now;
+    }
     const threshold = cfg.consecutive502Threshold || DEFAULT_CONSECUTIVE_502_THRESHOLD;
     await saveRuntimeState();
 
@@ -604,12 +710,16 @@ async function handleApiStatusSignal({ tabId, status, url, message = "", source 
 
 async function completeReloginCycle(tabId, currentUrl, hasAuthToken = false) {
   await ensureRuntimeLoaded();
-  // Never prematurely complete on root "/" before Angular redirects to /auth/login or /portal/...
-  if (!isAuthenticatedVerifUrl(currentUrl) && !hasAuthToken) {
+  const now = Date.now();
+  const recentTokenExchange = Boolean(
+    runtimeState.oidcTokenAt && now - Number(runtimeState.oidcTokenAt) < OIDC_TOKEN_VALID_WINDOW_MS
+  );
+  // Require both an authenticated portal route AND either a local auth token or recent 2xx OIDC token exchange
+  if (!isAuthenticatedVerifUrl(currentUrl) || (!hasAuthToken && !recentTokenExchange)) {
     return { ok: true, action: "none" };
   }
   const cfg = await loadReloginConfig();
-  const wasActive = isReloginLockActive() && (runtimeState.ownerTabId === null || runtimeState.ownerTabId === tabId);
+  const wasActive = isReloginLockActive(now) && (runtimeState.ownerTabId === null || runtimeState.ownerTabId === tabId);
   if (!wasActive) {
     return { ok: true, action: "none" };
   }
@@ -623,28 +733,36 @@ async function completeReloginCycle(tabId, currentUrl, hasAuthToken = false) {
   runtimeState.oidcTokenAt = 0;
   runtimeState.waitingTabIds = [];
   // Keep recent attempts so pruneAttempts() still bounds slow login -> 401 -> relogin loops
-  pruneAttempts(Date.now());
-  runtimeState.consecutive502Count = 0;
-  runtimeState.last502At = 0;
-  runtimeState.last502Url = "";
+  pruneAttempts(now);
+  reset502Counters();
   runtimeState.lastStepKey = "";
-  runtimeState.blockedReason = "";
-  runtimeState.lastSuccessAt = Date.now();
+  clearBlockState();
+  runtimeState.lastSuccessAt = now;
   await setRuntimeEvent("✅ Auto-Relogin SSO berhasil! Sesi aktif kembali.");
 
-  // Reload any other SSCASN standby tabs that were waiting for login to finish immediately
-  // (avoiding setTimeout in MV3 service worker which may be suspended before timers fire)
+  // Resume waiting SSCASN standby tabs without reloading /auth/login (which would trigger a cascade of relogins)
+  const listTarget =
+    cfg.autoReturnToList && cfg.lastVerifListUrl && isVerifListUrl(cfg.lastVerifListUrl)
+      ? cfg.lastVerifListUrl
+      : "";
   for (const wtId of waiting) {
     if (typeof wtId === "number" && wtId !== tabId) {
+      if (listTarget) {
+        const wtTab = await getTabSafe(wtId);
+        if (wtTab?.url && isLoginOrSsoUrl(wtTab.url)) {
+          void updateTabUrlSafe(wtId, listTarget);
+          continue;
+        }
+      }
       void reloadTabSafe(wtId);
     }
   }
 
-  if (cfg.autoReturnToList && cfg.lastVerifListUrl && isVerifListUrl(cfg.lastVerifListUrl)) {
+  if (listTarget) {
     const curNorm = String(currentUrl || "").split("#")[0].replace(/\/+$/, "");
-    const targetNorm = cfg.lastVerifListUrl.split("#")[0].replace(/\/+$/, "");
+    const targetNorm = listTarget.split("#")[0].replace(/\/+$/, "");
     if (curNorm !== targetNorm && !isVerifListUrl(currentUrl)) {
-      return { ok: true, action: "return_to_list", targetUrl: cfg.lastVerifListUrl };
+      return { ok: true, action: "return_to_list", targetUrl: listTarget };
     }
   }
   return { ok: true, action: "completed" };
@@ -652,6 +770,7 @@ async function completeReloginCycle(tabId, currentUrl, hasAuthToken = false) {
 
 async function getSanitizedStateForPanel() {
   await ensureRuntimeLoaded();
+  await maybeAutoClearExpiredBlock();
   const cfg = await loadReloginConfig();
   const creds = await loadReloginCreds(cfg.storageMode);
   const totpHelper = globalThis.VerdokTotp;
@@ -667,6 +786,11 @@ async function getSanitizedStateForPanel() {
       };
     }
   }
+  const recentCount = pruneAttempts().length;
+  const attemptReasons = Array.isArray(runtimeState.attemptReasons)
+    ? runtimeState.attemptReasons.slice(-5)
+    : [];
+  const lastAttemptReason = attemptReasons.length > 0 ? attemptReasons[attemptReasons.length - 1].reason : runtimeState.reason;
   return {
     ok: true,
     config: cfg,
@@ -682,12 +806,16 @@ async function getSanitizedStateForPanel() {
       active: isReloginLockActive(),
       ownerTabId: runtimeState.ownerTabId,
       reason: runtimeState.reason,
+      lastAttemptReason: lastAttemptReason || "",
+      attemptReasons,
       lastSuccessAt: runtimeState.lastSuccessAt,
       lastEvent: runtimeState.lastEvent,
       lastEventAt: runtimeState.lastEventAt,
       blockedReason: runtimeState.blockedReason,
+      blockedKind: runtimeState.blockedKind || "",
+      blockedAt: Number(runtimeState.blockedAt || 0),
       consecutive502Count: runtimeState.consecutive502Count,
-      recentAttempts: pruneAttempts().length,
+      recentAttempts: recentCount,
     },
   };
 }
@@ -710,8 +838,13 @@ chrome.webRequest?.onCompleted?.addListener?.(
       }
       return;
     }
-    // Observe Keycloak OIDC token exchange so we know Angular is completing login callback!
-    if (getHostnameSafe(url) === SSO_HOST && /\/protocol\/openid-connect\/token(?:[/?#]|$)/i.test(url)) {
+    // Observe successful Keycloak OIDC token exchange so we know Angular is completing login callback!
+    if (
+      getHostnameSafe(url) === SSO_HOST &&
+      /\/protocol\/openid-connect\/token(?:[/?#]|$)/i.test(url) &&
+      details.statusCode >= 200 &&
+      details.statusCode < 300
+    ) {
       void (async () => {
         await ensureRuntimeLoaded();
         runtimeState.oidcTokenAt = Date.now();
@@ -965,11 +1098,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
 
       // Reset block & attempt counter whenever user saves/updates configuration
-      runtimeState.blockedReason = "";
+      clearBlockState();
       runtimeState.attempts = [];
-      runtimeState.consecutive502Count = 0;
-      runtimeState.last502At = 0;
-      runtimeState.last502Url = "";
+      runtimeState.attemptReasons = [];
+      reset502Counters();
       await setRuntimeEvent(
         nextCfg.enabled
           ? `✅ Pengaturan Auto-Relogin tersimpan (${nextMode === "session" ? "hanya sesi ini" : "lokal permanen"}).`
@@ -991,7 +1123,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await ensureRuntimeLoaded();
       await clearReloginCreds();
       await saveReloginConfig({ enabled: false });
-      runtimeState = { ...DEFAULT_RUNTIME };
+      runtimeState = createDefaultRuntime();
       await setRuntimeEvent("🗑️ Kredensial & secret OTP telah dihapus dari browser.");
       const state = await getSanitizedStateForPanel();
       sendResponse(state);
@@ -1006,8 +1138,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     (async () => {
       await ensureRuntimeLoaded();
-      runtimeState.blockedReason = "";
+      clearBlockState();
       runtimeState.attempts = [];
+      runtimeState.attemptReasons = [];
       runtimeState.active = false;
       runtimeState.ownerTabId = null;
       runtimeState.startedAt = 0;
@@ -1015,9 +1148,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       runtimeState.clickedSsoAt = 0;
       runtimeState.oidcTokenAt = 0;
       runtimeState.lastStepKey = "";
-      runtimeState.consecutive502Count = 0;
-      runtimeState.last502At = 0;
-      runtimeState.last502Url = "";
+      reset502Counters();
       await setRuntimeEvent("🔄 Status Auto-Relogin di-reset. Siap digunakan lagi.");
       const state = await getSanitizedStateForPanel();
       sendResponse(state);
@@ -1132,6 +1263,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, action: "none", reason: "incomplete_creds" });
         return;
       }
+      await maybeAutoClearExpiredBlock();
       if (runtimeState.blockedReason) {
         sendResponse({ ok: true, action: "blocked", reason: runtimeState.blockedReason });
         return;
@@ -1184,6 +1316,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           runtimeState.phase = "idle";
           runtimeState.blockedReason =
             "Login SSO kembali ke /auth/login lebih dari 20 dtk tanpa masuk portal. Coba login manual sekali lalu klik Reset Jeda.";
+          runtimeState.blockedKind = "stuck";
+          runtimeState.blockedAt = now;
           await setRuntimeEvent(`⛔ ${runtimeState.blockedReason}`);
           sendResponse({ ok: true, action: "blocked", reason: runtimeState.blockedReason });
           return;
@@ -1249,6 +1383,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         if (step === "credentials") {
           runtimeState.phase = "credentials_submitted";
+          runtimeState.startedAt = now;
           runtimeState.clickedSsoAt = runtimeState.clickedSsoAt || now;
           await setRuntimeEvent("🔑 Mengisi Username & Password di SSO MyASN...");
           sendResponse({
@@ -1264,14 +1399,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const totpHelper = globalThis.VerdokTotp;
           if (!totpHelper?.generateTotpSafe) {
             runtimeState.blockedReason = "Helper TOTP tidak tersedia di service worker.";
+            runtimeState.blockedKind = "otp";
+            runtimeState.blockedAt = now;
             await setRuntimeEvent(`⛔ ${runtimeState.blockedReason}`);
             sendResponse({ ok: false, action: "blocked", reason: runtimeState.blockedReason });
             return;
           }
+          runtimeState.startedAt = now;
           await setRuntimeEvent("🔐 Menghasilkan kode OTP 6-digit untuk SSO MyASN...");
           const otpRes = await totpHelper.generateTotpSafe(creds.totpSecret, { minRemainingSec: 3 });
           if (!otpRes.ok) {
             runtimeState.blockedReason = `OTP gagal dibuat: ${otpRes.error}`;
+            runtimeState.blockedKind = "otp";
+            runtimeState.blockedAt = Date.now();
             runtimeState.active = false;
             runtimeState.ownerTabId = null;
             runtimeState.phase = "idle";
@@ -1280,7 +1420,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return;
           }
           runtimeState.phase = "otp_submitted";
-          runtimeState.clickedSsoAt = now;
+          runtimeState.startedAt = Date.now();
+          runtimeState.clickedSsoAt = Date.now();
           await setRuntimeEvent(
             `🔐 Mengirim kode OTP ke SSO MyASN (sisa ${otpRes.remainingSec} dtk)...`
           );
@@ -1446,6 +1587,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       const reason = String(msg.reason || "Error login SSO terdeteksi.").trim();
       runtimeState.blockedReason = reason;
+      runtimeState.blockedKind = "auth";
+      runtimeState.blockedAt = Date.now();
       runtimeState.active = false;
       runtimeState.ownerTabId = null;
       runtimeState.startedAt = 0;

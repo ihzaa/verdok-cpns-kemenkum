@@ -175,11 +175,16 @@
     const tdMatch = url.match(TAKE_DETAIL_URL_RE);
     if (tdMatch) {
       const tdId = String(tdMatch[1] || "").trim();
+      let tdAborted = false;
+      this.addEventListener("abort", () => {
+        tdAborted = true;
+      });
       this.addEventListener("loadend", () => {
         if (this.status === 200) {
           reportApiAuthStatus(200, url);
           return;
         }
+        if (this.status === 0 && tdAborted) return;
         if (!tdId) return;
         try {
           const raw =
@@ -206,8 +211,13 @@
         }
       });
     } else if (FILTER_URL_RE.test(url)) {
+      let filterAborted = false;
+      this.addEventListener("abort", () => {
+        filterAborted = true;
+      });
       this.addEventListener("loadend", () => {
         if (this.status !== 200) {
+          if (this.status === 0 && filterAborted) return;
           let errMsg = "";
           try {
             const rawErr =
@@ -290,7 +300,11 @@
             }
           })
           .catch((err) => {
-            reportApiAuthStatus(0, url, String(err?.message || err || "Failed to fetch"));
+            const errMsg = String(err?.message || err || "Failed to fetch");
+            if (err?.name === "AbortError" || /\babort(?:ed)?\b|\bcancel(?:ed|led)?\b/i.test(errMsg)) {
+              return;
+            }
+            reportApiAuthStatus(0, url, errMsg);
           });
       }
       return promise;

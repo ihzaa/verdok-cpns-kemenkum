@@ -5074,6 +5074,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let preBookQueueDirty = false;
   let preBookPersistSeq = 0;
   let preBookLoadEpoch = 0;
+  let preBookBackupInFlight = false;
   const preBookReclaimingIds = new Set();
   let standbyWindowId = null;
   let standbyListUrl = "";
@@ -7528,6 +7529,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if (cleanNik && entry.nik && String(entry.nik).trim() === cleanNik) return true;
       if (cleanReg && entry.noRegister && String(entry.noRegister).trim() === cleanReg) return true;
       if (cleanId && entry.preLockPayload?.id && String(entry.preLockPayload.id).trim() === cleanId) return true;
+      if (cleanId && entry.bookingSnapshot?.id && String(entry.bookingSnapshot.id).trim() === cleanId) return true;
     }
     return false;
   }
@@ -7675,13 +7677,56 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     preBookPersistSeq += 1;
   }
 
-  function serializePreBookQueue() {
+  function isApplicantClosedSkipped(nik = "", noRegister = "") {
+    if (!isSkipClosedEnabled()) return false;
+    const cleanNik = String(nik || "").trim();
+    const cleanReg = String(noRegister || "").trim();
+    if (cleanNik && closedSkippedApplicants.has(cleanNik)) return true;
+    if (cleanReg && closedSkippedApplicants.has(`reg:${cleanReg}`)) return true;
+    return false;
+  }
+
+  function normalizeBookingRecord(src, fallback = {}) {
+    if (!src || typeof src !== "object") return null;
+    const id = String(src.id || "").trim();
+    const responseText = typeof src.responseText === "string" ? src.responseText : "";
+    const winningItem = src.winningItem && typeof src.winningItem === "object" ? src.winningItem : null;
+    if (!id || !responseText || !winningItem) return null;
+    const filterReq =
+      src.filterReq && src.filterReq.url && src.filterReq.bodyText
+        ? {
+            url: String(src.filterReq.url),
+            bodyText: String(src.filterReq.bodyText),
+            contentType: String(src.filterReq.contentType || "application/json"),
+          }
+        : null;
+    const rawBookedAt = Number(src.bookedAt || fallback.bookedAt) || Date.now();
+    return {
+      id,
+      nik: String(src.nik || fallback.nik || "").trim(),
+      noRegister: String(src.noRegister || fallback.noRegister || "").trim(),
+      nama: String(src.nama || fallback.nama || "").trim(),
+      winningItem,
+      responseText,
+      filterResponseTemplate: String(src.filterResponseTemplate || fallback.filterResponseTemplate || "[]"),
+      filterReq,
+      apiBase: String(src.apiBase || fallback.apiBase || ""),
+      bookedAt: rawBookedAt,
+      reclaimAttempts: Number(src.reclaimAttempts) || 0,
+      nextReclaimAt: Number(src.nextReclaimAt) || 0,
+      unlockedPendingReclaim: Boolean(src.unlockedPendingReclaim),
+      source: fallback.source === "open_tab" || src.source === "open_tab" ? "open_tab" : "queue",
+    };
+  }
+
+  function serializeBookingItems(sourceItems, { includeSource = false } = {}) {
     const templates = [];
     const templateIdxMap = new Map();
     const filterReqs = [];
     const filterReqIdxMap = new Map();
     const items = [];
-    for (const item of preBookQueue) {
+    let openTabCount = 0;
+    for (const item of sourceItems || []) {
       if (!item || !item.id || !item.responseText || !item.winningItem) continue;
       const tpl = String(item.filterResponseTemplate || "[]");
       let tplIdx = templateIdxMap.get(tpl);
@@ -7704,7 +7749,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           filterReqIdxMap.set(frKey, frIdx);
         }
       }
-      items.push({
+      const row = {
         id: String(item.id),
         nik: String(item.nik || "").trim(),
         noRegister: String(item.noRegister || "").trim(),
@@ -7718,25 +7763,200 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         reclaimAttempts: Number(item.reclaimAttempts) || 0,
         nextReclaimAt: Number(item.nextReclaimAt) || 0,
         unlockedPendingReclaim: Boolean(item.unlockedPendingReclaim),
-      });
+      };
+      if (includeSource && item.source === "open_tab") {
+        row.source = "open_tab";
+        openTabCount += 1;
+      }
+      items.push(row);
     }
-    return {
+    const snapshot = {
       v: 1,
       savedAt: Date.now(),
       templates,
       filterReqs,
       items,
     };
+    if (includeSource && openTabCount > 0) {
+      snapshot.openTabCount = openTabCount;
+    }
+    return snapshot;
+  }
+
+  function serializePreBookQueue() {
+    return serializeBookingItems(preBookQueue, { includeSource: false });
+  }
+
+  function sendTabMessageWithTimeout(tabId, message, timeoutMs = 1200) {
+    return new Promise((resolve) => {
+      if (!tabId || typeof chrome.tabs?.sendMessage !== "function") {
+        resolve(null);
+        return;
+      }
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(null), timeoutMs);
+      try {
+        const maybePromise = chrome.tabs.sendMessage(tabId, message);
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then((res) => done(res || null), () => done(null));
+        } else {
+          done(null);
+        }
+      } catch {
+        done(null);
+      }
+    });
+  }
+
+  async function collectOpenTabsForBackup({ maxAgeMs = PREBOOK_LOCK_DURATION_MS, nowTs = Date.now() } = {}) {
+    const openTabItems = [];
+    const handledTabIds = new Set();
+    let skippedNoPayload = 0;
+    let skippedExpired = 0;
+
+    let queriedTabs = null;
+    if (typeof chrome.tabs?.query === "function") {
+      try {
+        const targetWindowId = standbyWindowId ?? sidepanelWindowId;
+        const queryOpts =
+          targetWindowId !== null && targetWindowId !== undefined
+            ? { windowId: targetWindowId }
+            : { currentWindow: true };
+        const res = await chrome.tabs.query(queryOpts);
+        if (Array.isArray(res)) queriedTabs = res;
+      } catch {
+        queriedTabs = null;
+      }
+    }
+    const liveTabIds = queriedTabs ? new Set(queriedTabs.map((t) => t?.id).filter((id) => id !== undefined && id !== null)) : null;
+
+    const pushIfFresh = (rec) => {
+      if (!rec) return;
+      if (isApplicantClosedSkipped(rec.nik, rec.noRegister)) return;
+      if (rec.bookedAt <= 0 || nowTs - rec.bookedAt > maxAgeMs) {
+        skippedExpired += 1;
+        return;
+      }
+      openTabItems.push(rec);
+    };
+
+    for (const [tid, entry] of tabPool.entries()) {
+      if (!entry || entry.mode === "s1" || entry.stage === "skipping_non_target") continue;
+      if (pendingDetailCloseByTab.has(tid)) {
+        handledTabIds.add(tid);
+        continue;
+      }
+      if (liveTabIds && !liveTabIds.has(tid)) {
+        continue;
+      }
+      if (entry.role === "prelock" && entry.preLockPayload) {
+        const rec = normalizeBookingRecord(entry.preLockPayload, {
+          nik: entry.nik,
+          noRegister: entry.noRegister,
+          bookedAt: Number(entry.bookedAt || entry.preLockPayload.bookedAt || entry.preLockCreatedAt) || nowTs,
+          source: "open_tab",
+        });
+        if (rec) {
+          pushIfFresh(rec);
+          handledTabIds.add(tid);
+        }
+      } else if (entry.role === "detail" && entry.bookingSnapshot) {
+        const rec = normalizeBookingRecord(entry.bookingSnapshot, {
+          nik: entry.nik,
+          noRegister: entry.noRegister,
+          bookedAt: Number(entry.bookedAt || entry.bookingSnapshot.bookedAt) || nowTs,
+          source: "open_tab",
+        });
+        if (rec) {
+          pushIfFresh(rec);
+          handledTabIds.add(tid);
+        }
+      }
+    }
+
+    const detailCandidates = [];
+    const candidateIds = new Set();
+    const DETAIL_URL_RE = /\/portal\/verification\/verifikator\/[^/?#]+\/detail(?:[/?#]|$)/i;
+    if (queriedTabs) {
+      for (const tab of queriedTabs) {
+        const tid = tab?.id;
+        if (!tid || handledTabIds.has(tid) || candidateIds.has(tid)) continue;
+        if (pendingDetailCloseByTab.has(tid)) continue;
+        const poolEntry = tabPool.get(tid);
+        if (poolEntry && (poolEntry.mode === "s1" || poolEntry.stage === "skipping_non_target")) continue;
+        const tabUrl = String(tab?.url || "");
+        if (!/bkn\.go\.id/i.test(tabUrl) || !DETAIL_URL_RE.test(tabUrl)) continue;
+        candidateIds.add(tid);
+        detailCandidates.push(tid);
+      }
+    } else {
+      for (const [tid, entry] of tabPool.entries()) {
+        if (!tid || handledTabIds.has(tid) || candidateIds.has(tid)) continue;
+        if (!entry || entry.role !== "detail" || entry.mode === "s1" || entry.stage === "skipping_non_target") continue;
+        if (pendingDetailCloseByTab.has(tid)) continue;
+        candidateIds.add(tid);
+        detailCandidates.push(tid);
+      }
+    }
+
+    if (detailCandidates.length > 0) {
+      const results = await Promise.all(
+        detailCandidates.map(async (tid) => {
+          const resp = await sendTabMessageWithTimeout(tid, { type: "GET_DETAIL_LOCK_SNAPSHOT" }, 1200);
+          return { tid, resp };
+        })
+      );
+      for (const { tid, resp } of results) {
+        if (!resp || !resp.ok) {
+          skippedNoPayload += 1;
+          continue;
+        }
+        if (!resp.isDetail) continue;
+        if (resp.isS1Detail && !resp.isSltaDetail) continue;
+        if (resp.snapshot?.mode === "s1") continue;
+        const meta = resp.pageMeta || {};
+        if (isApplicantClosedSkipped(meta.nik || resp.snapshot?.nik, meta.noRegister || resp.snapshot?.noRegister)) {
+          continue;
+        }
+        const rec = normalizeBookingRecord(resp.snapshot, {
+          nik: meta.nik,
+          noRegister: meta.noRegister,
+          nama: meta.nama,
+          source: "open_tab",
+        });
+        if (!rec) {
+          skippedNoPayload += 1;
+          continue;
+        }
+        const poolEntry = tabPool.get(tid);
+        if (poolEntry && poolEntry.role === "detail") {
+          poolEntry.bookingSnapshot = rec;
+          if (!poolEntry.bookedAt) poolEntry.bookedAt = rec.bookedAt;
+          if (!poolEntry.nik && rec.nik) poolEntry.nik = rec.nik;
+          if (!poolEntry.noRegister && rec.noRegister) poolEntry.noRegister = rec.noRegister;
+        }
+        pushIfFresh(rec);
+      }
+    }
+
+    return { items: openTabItems, skippedNoPayload, skippedExpired };
   }
 
   function hydratePreBookQueueSnapshot(raw, { nowTs = Date.now(), allowGrace = false } = {}) {
     if (!raw || raw.v !== 1 || !Array.isArray(raw.items)) {
-      return { total: 0, restored: 0, skippedExpired: 0, skippedDuplicate: 0, skippedInvalid: 0 };
+      return { total: 0, restored: 0, restoredOpenTabs: 0, skippedExpired: 0, skippedDuplicate: 0, skippedInvalid: 0 };
     }
     const templates = Array.isArray(raw.templates) ? raw.templates : [];
     const filterReqs = Array.isArray(raw.filterReqs) ? raw.filterReqs : [];
     const maxAgeMs = allowGrace ? PREBOOK_HARD_TTL_MS : PREBOOK_LOCK_DURATION_MS;
     let restored = 0;
+    let restoredOpenTabs = 0;
     let skippedExpired = 0;
     let skippedDuplicate = 0;
     let skippedInvalid = 0;
@@ -7776,6 +7996,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         unlockedPendingReclaim: Boolean(row.unlockedPendingReclaim),
       });
       restored += 1;
+      if (row.source === "open_tab") restoredOpenTabs += 1;
     }
     if (restored > 0) {
       preBookQueue.sort((a, b) => (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0));
@@ -7785,6 +8006,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return {
       total: raw.items.length,
       restored,
+      restoredOpenTabs,
       skippedExpired,
       skippedDuplicate,
       skippedInvalid,
@@ -7869,21 +8091,36 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
   function summarizePreBookBackup(raw, nowTs = Date.now()) {
     if (!raw || raw.v !== 1 || !Array.isArray(raw.items) || raw.items.length === 0) {
-      return { exists: false, total: 0, fresh: 0, savedAt: 0 };
+      return { exists: false, total: 0, fresh: 0, openTabTotal: 0, openTabFresh: 0, savedAt: 0 };
     }
     const maxAgeMs = autoSltaEnabled && isPreBookSltaActive() ? PREBOOK_HARD_TTL_MS : PREBOOK_LOCK_DURATION_MS;
     let fresh = 0;
+    let openTabTotal = 0;
+    let openTabFresh = 0;
+    let sawSourceTag = false;
     for (const row of raw.items) {
       if (!row || !row.id || !row.responseText || !row.winningItem) continue;
+      const isTab = row.source === "open_tab";
+      if (isTab) {
+        sawSourceTag = true;
+        openTabTotal += 1;
+      }
       const bookedAt = Number(row.bookedAt) || 0;
       if (bookedAt > 0 && nowTs - bookedAt <= maxAgeMs) {
         fresh += 1;
+        if (isTab) openTabFresh += 1;
       }
+    }
+    if (!sawSourceTag && Number(raw.openTabCount) > 0) {
+      openTabTotal = Math.min(raw.items.length, Number(raw.openTabCount) || 0);
+      openTabFresh = Math.min(fresh, openTabTotal);
     }
     return {
       exists: true,
       total: raw.items.length,
       fresh,
+      openTabTotal,
+      openTabFresh,
       savedAt: Number(raw.savedAt) || 0,
     };
   }
@@ -7897,12 +8134,16 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     setClearPreBookBackupVisible(true);
     const clock = formatBackupClock(summary.savedAt);
     const clockSuffix = clock ? ` (${clock})` : "";
+    const hasTabs = (Number(summary.openTabTotal) || 0) > 0;
     if (summary.fresh === 0) {
-      setPreBookBackupInfo(`Backup: 0/${summary.total} aktif — expired${clockSuffix}`, "error");
+      const tabPart = hasTabs ? ` (${summary.openTabTotal} tab)` : "";
+      setPreBookBackupInfo(`Backup: 0/${summary.total} aktif${tabPart} — expired${clockSuffix}`, "error");
     } else if (summary.fresh < summary.total) {
-      setPreBookBackupInfo(`Backup: ${summary.fresh}/${summary.total} aktif${clockSuffix}`, "ok");
+      const tabPart = hasTabs ? ` (${summary.openTabFresh} tab)` : "";
+      setPreBookBackupInfo(`Backup: ${summary.fresh}/${summary.total} aktif${tabPart}${clockSuffix}`, "ok");
     } else {
-      setPreBookBackupInfo(`Backup: ${summary.total} aktif${clockSuffix}`, "ok");
+      const tabPart = hasTabs ? ` (${summary.openTabTotal} tab)` : "";
+      setPreBookBackupInfo(`Backup: ${summary.total} aktif${tabPart}${clockSuffix}`, "ok");
     }
   }
 
@@ -7910,7 +8151,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const area = getPreBookBackupStorageArea();
     if (!area) {
       renderPreBookBackupSummary({ exists: false });
-      return { exists: false, total: 0, fresh: 0, savedAt: 0 };
+      return { exists: false, total: 0, fresh: 0, openTabTotal: 0, openTabFresh: 0, savedAt: 0 };
     }
     try {
       const res = await storageAreaGet(area, [PREBOOK_BACKUP_STORAGE_KEY]);
@@ -7919,36 +8160,106 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       return summary;
     } catch {
       renderPreBookBackupSummary({ exists: false });
-      return { exists: false, total: 0, fresh: 0, savedAt: 0 };
+      return { exists: false, total: 0, fresh: 0, openTabTotal: 0, openTabFresh: 0, savedAt: 0 };
     }
   }
 
   async function backupPreBookQueueToLocal() {
+    if (preBookBackupInFlight) {
+      return { ok: false, count: 0, reason: "in_flight" };
+    }
     const area = getPreBookBackupStorageArea();
     if (!area) {
       setPreBookBackupInfo("Storage lokal tidak tersedia.", "error");
       return { ok: false, count: 0 };
     }
-    prunePreBookQueue();
-    if (preBookQueue.length === 0) {
-      setPreBookBackupInfo("Tidak ada cadangan aktif untuk di-backup.", "error");
-      return { ok: false, count: 0, reason: "empty" };
-    }
-    const snapshot = serializePreBookQueue();
-    if (!snapshot.items.length) {
-      setPreBookBackupInfo("Tidak ada cadangan valid untuk di-backup.", "error");
-      return { ok: false, count: 0, reason: "empty" };
-    }
+    preBookBackupInFlight = true;
     try {
+      prunePreBookQueue();
+      const nowTs = Date.now();
+      const maxAgeMs = autoSltaEnabled && isPreBookSltaActive() ? PREBOOK_HARD_TTL_MS : PREBOOK_LOCK_DURATION_MS;
+      const openTabsResult = await collectOpenTabsForBackup({ maxAgeMs, nowTs });
+
+      const combined = [];
+      const seenIds = new Set();
+      const seenNiks = new Set();
+      const seenRegs = new Set();
+      const registerItem = (rec) => {
+        const cleanId = String(rec.id || "").trim();
+        const cleanNik = String(rec.nik || "").trim();
+        const cleanReg = String(rec.noRegister || "").trim();
+        if (cleanId && seenIds.has(cleanId)) return false;
+        if (cleanNik && seenNiks.has(cleanNik)) return false;
+        if (cleanReg && seenRegs.has(cleanReg)) return false;
+        if (cleanId) seenIds.add(cleanId);
+        if (cleanNik) seenNiks.add(cleanNik);
+        if (cleanReg) seenRegs.add(cleanReg);
+        combined.push(rec);
+        return true;
+      };
+
+      const sortedOpenTabs = openTabsResult.items
+        .slice()
+        .sort((a, b) => (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0));
+      let openTabCount = 0;
+      for (const rec of sortedOpenTabs) {
+        if (registerItem(rec)) openTabCount += 1;
+      }
+
+      let queueCount = 0;
+      for (const item of preBookQueue) {
+        const rec = normalizeBookingRecord(item, { source: "queue" });
+        if (!rec) continue;
+        if (isApplicantClosedSkipped(rec.nik, rec.noRegister)) continue;
+        if (rec.bookedAt <= 0 || nowTs - rec.bookedAt > maxAgeMs) continue;
+        if (registerItem(rec)) queueCount += 1;
+      }
+
+      if (combined.length === 0) {
+        if (openTabsResult.skippedNoPayload > 0) {
+          setPreBookBackupInfo(
+            `${openTabsResult.skippedNoPayload} tab terbuka belum punya data lock (F5/buka ulang).`,
+            "error"
+          );
+          return { ok: false, count: 0, skippedNoPayload: openTabsResult.skippedNoPayload, reason: "no_payload" };
+        }
+        setPreBookBackupInfo("Tidak ada cadangan atau tab terbuka untuk di-backup.", "error");
+        return { ok: false, count: 0, reason: "empty" };
+      }
+
+      combined.sort((a, b) => (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0));
+      const snapshot = serializeBookingItems(combined, { includeSource: true });
+      if (!snapshot.items.length) {
+        setPreBookBackupInfo("Tidak ada cadangan valid untuk di-backup.", "error");
+        return { ok: false, count: 0, reason: "empty" };
+      }
       await storageAreaSet(area, { [PREBOOK_BACKUP_STORAGE_KEY]: snapshot });
       const clock = formatBackupClock(snapshot.savedAt);
+      const clockSuffix = clock ? ` (${clock})` : "";
       setClearPreBookBackupVisible(true);
-      setPreBookBackupInfo(`Backup OK: ${snapshot.items.length} cadangan${clock ? ` (${clock})` : ""}`, "ok");
-      return { ok: true, count: snapshot.items.length, savedAt: snapshot.savedAt };
+      if (openTabCount === 0 && openTabsResult.skippedNoPayload === 0) {
+        setPreBookBackupInfo(`Backup OK: ${queueCount} cadangan${clockSuffix}`, "ok");
+      } else {
+        const parts = [];
+        if (openTabCount > 0) parts.push(`${openTabCount} tab`);
+        if (queueCount > 0) parts.push(`${queueCount} cadangan`);
+        const extra = openTabsResult.skippedNoPayload > 0 ? `, ${openTabsResult.skippedNoPayload} tab tanpa data` : "";
+        setPreBookBackupInfo(`Backup OK: ${snapshot.items.length} (${parts.join(" + ")}${extra})${clockSuffix}`, "ok");
+      }
+      return {
+        ok: true,
+        count: snapshot.items.length,
+        openTabCount,
+        queueCount,
+        skippedNoPayload: openTabsResult.skippedNoPayload,
+        savedAt: snapshot.savedAt,
+      };
     } catch (err) {
       const msg = String(err?.message || err || "gagal menyimpan");
       setPreBookBackupInfo(`Gagal backup: ${msg}`, "error");
       return { ok: false, count: 0, error: msg };
+    } finally {
+      preBookBackupInFlight = false;
     }
   }
 
@@ -7982,13 +8293,22 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       markPreBookQueueDirty();
       await flushPreBookQueueStorage({ force: true });
       const extraParts = [];
+      if (stats.restoredOpenTabs > 0) {
+        const restoredQueue = stats.restored - stats.restoredOpenTabs;
+        extraParts.push(
+          restoredQueue > 0
+            ? `${stats.restoredOpenTabs} tab + ${restoredQueue} cadangan`
+            : `${stats.restoredOpenTabs} tab`
+        );
+      }
       if (stats.skippedExpired > 0) extraParts.push(`${stats.skippedExpired} >30 mnt`);
       if (stats.skippedDuplicate > 0) extraParts.push(`${stats.skippedDuplicate} sudah ada`);
       const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
       setPreBookBackupInfo(`Restore OK: ${stats.restored} dimuat${suffix}`, "ok");
       if (
         autoSltaEnabled &&
-        isPreBookSltaActive() &&
+        autoMode === "slta" &&
+        isMultiTabSltaActive() &&
         standbyListUrl &&
         tabPool.size < autoSltaStandbyTarget
       ) {
@@ -8421,6 +8741,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     const runTargetJabatan = runMode === "s1" ? (win.targetJabatan || autoS1Jabatan || "ALL_S1") : "";
     const handoffId = `handoff_${Date.now()}_${++preLockHandoffSeq}`;
     const applicantKey = nik || noRegister || String(win.id || `tab:${newTab.id}`);
+    const bookedAt = Number(win.bookedAt) || Date.now();
     tabPool.set(newTab.id, {
       tabId: newTab.id,
       role: "prelock",
@@ -8430,6 +8751,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       nik,
       noRegister,
       applicantKey,
+      bookedAt,
       preLockPayload: {
         handoffId,
         id: win.id,
@@ -8441,6 +8763,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         filterResponseTemplate: win.filterResponseTemplate || fallbackCap?.filterResponseTemplate || "[]",
         filterReq: win.filterReq || fallbackCap?.filterReq || null,
         apiBase: win.apiBase || fallbackCap?.apiBase || "",
+        bookedAt,
+        mode: runMode,
+        reclaimAttempts: Number(win.reclaimAttempts) || 0,
+        nextReclaimAt: Number(win.nextReclaimAt) || 0,
+        unlockedPendingReclaim: Boolean(win.unlockedPendingReclaim),
         ttlMs: PRELOCK_TAB_TIMEOUT_MS,
       },
       preLockCreatedAt: Date.now(),
@@ -8870,6 +9197,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             const applicantKey = String(
               st.applicantKey || nik || noRegister || entry.applicantKey || st.url || `tab:${tabId}`
             ).trim();
+            const bookingSnapshot = normalizeBookingRecord(entry.preLockPayload, {
+              nik,
+              noRegister,
+              bookedAt: Number(entry.bookedAt || entry.preLockPayload?.bookedAt || entry.preLockCreatedAt) || Date.now(),
+              source: "open_tab",
+            });
             tabPool.set(tabId, {
               tabId,
               role: "detail",
@@ -8878,6 +9211,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               nik,
               noRegister,
               applicantKey,
+              ...(bookingSnapshot ? { bookedAt: bookingSnapshot.bookedAt, bookingSnapshot } : {}),
             });
             triggerAutoNotifSound("found", applicantKey || st.url || `tab:${tabId}`);
             enqueueSltaOcrTab(tabId, {
@@ -9463,9 +9797,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         await reconcileDetailTabsReturnedToList();
         await reconcilePreLockTabs();
         if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
-        if (isPreBookSltaActive() && preBookQueue.length > 0) {
+        if (autoMode === "slta" && preBookQueue.length > 0) {
           prunePreBookQueue();
-          if (preBookQueue.some((it) => isPreBookItemDueForReclaim(it, Date.now()))) {
+          if (isPreBookSltaActive() && preBookQueue.some((it) => isPreBookItemDueForReclaim(it, Date.now()))) {
             void reclaimDuePreBookItems();
           }
           if (standbyListUrl && tabPool.size < autoSltaStandbyTarget) {

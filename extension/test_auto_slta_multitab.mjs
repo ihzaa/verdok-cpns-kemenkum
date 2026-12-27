@@ -3071,3 +3071,391 @@ test("Untouched empty side panel does NOT wipe verdokPreBookQueueV1 on beforeunl
   await hSlow.flush();
   assert.equal(hSlow.sessionStorageState.verdokPreBookQueueV1, undefined);
 });
+
+test("Manual Backup/Restore includes open standby tabs (prelock, reconciled detail, live detail, untracked detail) alongside preBookQueue", async () => {
+  const detailUrlBase = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
+  const anchorTime = 60 * 60 * 1000 + 300000; // > 1 hour after epoch so negative offsets never happen
+  const initialTabs = [
+    { id: 401, windowId: 1, active: false, url: `${detailUrlBase}/detail` }, // prelock tab with preLockPayload
+    { id: 402, windowId: 1, active: false, url: `${detailUrlBase}/detail` }, // prelock -> detail reconciled tab
+    { id: 403, windowId: 1, active: true, url: `${detailUrlBase}/detail` },  // detail tab without bookingSnapshot (anchor)
+    { id: 404, windowId: 1, active: false, url: `${detailUrlBase}/detail` }, // untracked open SLTA detail tab (e.g. after reload)
+    { id: 405, windowId: 1, active: false, url: `${detailUrlBase}/detail` }, // S-1 tab -> must skip
+    { id: 406, windowId: 1, active: false, url: `${detailUrlBase}/detail` }, // open SLTA tab without lock payload
+    { id: 407, windowId: 1, active: false, url: `${detailUrlBase}/detail` }, // pendingDetailCloseByTab -> must skip
+    { id: 408, windowId: 1, active: false, url: `${detailUrlBase}/detail` }, // closedSkippedApplicants -> must skip
+    { id: 409, windowId: 1, active: false, url: `${detailUrlBase}` },        // list tab -> ignore
+  ];
+
+  const h = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 12,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 300,
+      skipClosedApplicant: true,
+      closedSkippedApplicants: [
+        { nik: "3171010106000008", noRegister: "REG-8", nama: "Closed 8", closedAt: anchorTime },
+      ],
+    },
+    initialTabs,
+    onMessage: (msg, tabId) => {
+      if (msg?.type === "GET_SSCASN_PAGE_STATE" && tabId === 402) {
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            isSltaDetail: true,
+            applicantKey: "3171010106000002",
+            nik: "3171010106000002",
+            noRegister: "REG-2",
+            url: `${detailUrlBase}/detail`,
+            pageData: { nik: "3171010106000002", no_register: "REG-2", nama: "Detail 2", docs: [] },
+          },
+        };
+      }
+      if (msg?.type === "GET_DETAIL_LOCK_SNAPSHOT") {
+        if (tabId === 403) {
+          return {
+            ok: true,
+            isDetail: true,
+            isSltaDetail: true,
+            isS1Detail: false,
+            pageMeta: { nik: "3171010106000003", noRegister: "REG-3", nama: "Anchor 3" },
+            snapshot: {
+              id: "tab-anchor-3",
+              winningItem: { id: "tab-anchor-3", nik: "3171010106000003" },
+              responseText: JSON.stringify({ ok: true, id: "tab-anchor-3" }),
+              filterResponseTemplate: JSON.stringify({ data: [] }),
+              filterReq: { url: "https://api/filter", bodyText: "{\"byJenisFormasiId\":\"1\"}" },
+              apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+              bookedAt: anchorTime - 4 * 60 * 1000,
+              mode: "slta",
+            },
+          };
+        }
+        if (tabId === 404) {
+          return {
+            ok: true,
+            isDetail: true,
+            isSltaDetail: true,
+            isS1Detail: false,
+            pageMeta: { nik: "3171010106000004", noRegister: "REG-4", nama: "Untracked 4" },
+            snapshot: {
+              id: "tab-untracked-4",
+              winningItem: { id: "tab-untracked-4" },
+              responseText: JSON.stringify({ ok: true, id: "tab-untracked-4" }),
+              apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+              bookedAt: anchorTime - 2 * 60 * 1000,
+              mode: "slta",
+            },
+          };
+        }
+        if (tabId === 405) {
+          return {
+            ok: true,
+            isDetail: true,
+            isSltaDetail: false,
+            isS1Detail: true,
+            pageMeta: { nik: "3171010106000005", noRegister: "REG-5", nama: "S1 Tab" },
+            snapshot: {
+              id: "tab-s1-5",
+              winningItem: { id: "tab-s1-5" },
+              responseText: JSON.stringify({ ok: true, id: "tab-s1-5" }),
+              apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+              bookedAt: anchorTime,
+              mode: "s1",
+            },
+          };
+        }
+        if (tabId === 406) {
+          return {
+            ok: true,
+            isDetail: true,
+            isSltaDetail: true,
+            isS1Detail: false,
+            pageMeta: { nik: "3171010106000006", noRegister: "REG-6", nama: "NoPayload 6" },
+            snapshot: null,
+          };
+        }
+        if (tabId === 408) {
+          return {
+            ok: true,
+            isDetail: true,
+            isSltaDetail: true,
+            isS1Detail: false,
+            pageMeta: { nik: "3171010106000008", noRegister: "REG-8", nama: "Closed 8" },
+            snapshot: {
+              id: "tab-closed-8",
+              winningItem: { id: "tab-closed-8" },
+              responseText: JSON.stringify({ ok: true, id: "tab-closed-8" }),
+              bookedAt: anchorTime,
+              mode: "slta",
+            },
+          };
+        }
+      }
+      return { ok: true };
+    },
+  });
+  h.advanceMs(60 * 60 * 1000);
+  await h.flush();
+
+  const baseNow = h.evalInCtx("Date.now()");
+  const tab1BookedAt = baseNow - 15 * 60 * 1000;
+  const tab2BookedAt = baseNow - 10 * 60 * 1000;
+
+  // Enable Auto SLTA briefly to test reconcilePreLockTabs preserving bookingSnapshot + original bookedAt
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+  h.evalInCtx(`
+    tabPool.clear();
+    tabPool.set(401, {
+      tabId: 401,
+      role: "prelock",
+      mode: "slta",
+      stage: "opening_detail",
+      nik: "3171010106000001",
+      noRegister: "REG-1",
+      applicantKey: "3171010106000001",
+      bookedAt: ${tab1BookedAt},
+      preLockPayload: {
+        handoffId: "h-401",
+        id: "tab-prelock-1",
+        nik: "3171010106000001",
+        noRegister: "REG-1",
+        nama: "Prelock 1",
+        winningItem: { id: "tab-prelock-1" },
+        responseText: JSON.stringify({ ok: true, id: "tab-prelock-1" }),
+        filterResponseTemplate: JSON.stringify({ data: [] }),
+        filterReq: { url: "https://api/filter", bodyText: "{\\"byJenisFormasiId\\":\\"1\\"}" },
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        bookedAt: ${tab1BookedAt},
+      },
+      preLockCreatedAt: ${baseNow - 1000},
+    });
+    tabPool.set(402, {
+      tabId: 402,
+      role: "prelock",
+      mode: "slta",
+      stage: "opening_detail",
+      nik: "3171010106000002",
+      noRegister: "REG-2",
+      applicantKey: "3171010106000002",
+      bookedAt: ${tab2BookedAt},
+      preLockPayload: {
+        handoffId: "h-402",
+        id: "tab-detail-2",
+        nik: "3171010106000002",
+        noRegister: "REG-2",
+        nama: "Detail 2",
+        winningItem: { id: "tab-detail-2" },
+        responseText: JSON.stringify({ ok: true, id: "tab-detail-2" }),
+        filterResponseTemplate: JSON.stringify({ data: [] }),
+        filterReq: { url: "https://api/filter", bodyText: "{\\"byJenisFormasiId\\":\\"1\\"}" },
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        bookedAt: ${tab2BookedAt},
+      },
+      preLockCreatedAt: ${baseNow - 1000},
+    });
+    tabPool.set(403, {
+      tabId: 403,
+      role: "detail",
+      mode: "slta",
+      stage: "ready",
+      nik: "3171010106000003",
+      noRegister: "REG-3",
+      applicantKey: "3171010106000003",
+    });
+    tabPool.set(999, {
+      tabId: 999,
+      role: "detail",
+      mode: "slta",
+      stage: "ready",
+      nik: "3171010106000999",
+      noRegister: "REG-999",
+      applicantKey: "3171010106000999",
+      bookingSnapshot: {
+        id: "stale-closed-999",
+        nik: "3171010106000999",
+        noRegister: "REG-999",
+        nama: "Stale 999",
+        winningItem: { id: "stale-closed-999" },
+        responseText: JSON.stringify({ ok: true, id: "stale-closed-999" }),
+        bookedAt: ${baseNow},
+        source: "open_tab",
+      },
+    });
+    pendingDetailCloseByTab.set(407, { nik: "3171010106000007", noRegister: "REG-7", clickedAt: ${baseNow} });
+  `);
+  await h.evalInCtx("reconcilePreLockTabs()");
+  await h.flush();
+  assert.equal(h.evalInCtx("tabPool.get(402).role"), "detail");
+  assert.equal(h.evalInCtx("tabPool.get(402).bookingSnapshot?.id"), "tab-detail-2");
+  assert.equal(h.evalInCtx("tabPool.get(402).bookingSnapshot?.bookedAt"), tab2BookedAt);
+
+  // Stop Auto SLTA (tabPool stays populated) and enqueue 1 unique reserve + 1 duplicate of open tab 401
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+  h.evalInCtx(`
+    preBookQueue.push({
+      id: "tab-prelock-1",
+      nik: "3171010106000001",
+      noRegister: "REG-1",
+      nama: "Prelock 1 Dup",
+      winningItem: { id: "tab-prelock-1" },
+      responseText: JSON.stringify({ ok: true, id: "tab-prelock-1" }),
+      filterResponseTemplate: "[]",
+      filterReq: null,
+      apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+      bookedAt: ${baseNow},
+      reclaimAttempts: 0,
+      nextReclaimAt: 0,
+      unlockedPendingReclaim: false,
+    });
+    enqueuePreBookedWin({
+      id: "q-reserve-1",
+      nik: "3171010106000010",
+      noRegister: "REG-10",
+      nama: "Reserve 10",
+      winningItem: { id: "q-reserve-1" },
+      responseText: JSON.stringify({ ok: true, id: "q-reserve-1" }),
+      apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+    });
+  `);
+
+  const resBackup = await h.evalInCtx("backupPreBookQueueToLocal()");
+  await h.flush();
+  assert.equal(resBackup.ok, true);
+  assert.equal(resBackup.openTabCount, 4, "Includes 401(prelock), 402(reconciled detail), 403(anchor detail), 404(untracked detail)");
+  assert.equal(resBackup.queueCount, 1, "Deduplicates tab-prelock-1 and keeps q-reserve-1");
+  assert.equal(resBackup.skippedNoPayload, 1, "Reports open SLTA tab 406 lacking lock payload");
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /Backup OK: 5 \(4 tab \+ 1 cadangan, 1 tab tanpa data\)/i);
+
+  // Anchor tab 403 now has bookingSnapshot cached
+  assert.equal(h.evalInCtx("tabPool.get(403).bookingSnapshot?.id"), "tab-anchor-3");
+
+  const saved = h.storageState.verdokPreBookBackup;
+  assert.equal(saved.openTabCount, 4);
+  assert.equal(saved.items.length, 5);
+  assert.deepEqual(
+    Array.from(saved.items, (x) => x.id),
+    ["tab-prelock-1", "tab-detail-2", "tab-anchor-3", "tab-untracked-4", "q-reserve-1"],
+    "Sorted oldest bookedAt first"
+  );
+  assert.equal(saved.items.filter((x) => x.source === "open_tab").length, 4);
+  assert.equal(saved.templates.length, 2, "Templates deduplicated across open tabs and queue");
+
+  // Restore while tabs are still open deduplicates via tabPool (401 prelock, 402/403 bookingSnapshot.id) and preBookQueue
+  const resDupRestore = await h.evalInCtx("restorePreBookQueueFromLocal()");
+  await h.flush();
+  assert.equal(resDupRestore.skippedDuplicate, 4, "Skips 401, 402, 403 (via bookingSnapshot.id) and q-reserve-1");
+  assert.equal(resDupRestore.restored, 1, "Only untracked tab 404 (not in tabPool) is not excluded by in-memory pool");
+
+  // Simulate Chrome restart: empty tabPool & preBookQueue, advance 18m so tab-prelock-1 (age 33m) expires
+  const hRestart = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 4,
+      autoSltaPreBook: false, // Even with Booking unchecked, restored open tabs drain when Multi-Tab starts/runs
+      verdokPreBookBackup: saved,
+    },
+    initialSessionStorage: {},
+    initialTabs: [{ id: 501, windowId: 1, active: true, url: detailUrlBase }],
+  });
+  await hRestart.flush();
+  hRestart.advanceMs(baseNow + 18 * 60 * 1000 - hRestart.evalInCtx("Date.now()"));
+  await hRestart.evalInCtx("refreshPreBookBackupSummary()");
+  assert.match(hRestart.getEl("sltaPreBookBackupInfo").textContent, /Backup: 4\/5 aktif \(3 tab\)/i);
+
+  const resRestore = await hRestart.evalInCtx("restorePreBookQueueFromLocal()");
+  await hRestart.flush();
+  assert.equal(resRestore.ok, true);
+  assert.equal(resRestore.restored, 4);
+  assert.equal(resRestore.restoredOpenTabs, 3);
+  assert.equal(resRestore.skippedExpired, 1);
+  assert.match(hRestart.getEl("sltaPreBookBackupInfo").textContent, /Restore OK: 4 dimuat \(3 tab \+ 1 cadangan, 1 >30 mnt\)/i);
+  assert.equal(
+    hRestart.sessionStorageState.verdokPreBookQueueV1.items.some((x) => "source" in x),
+    false,
+    "chrome.storage.session format remains free of backup-only source field"
+  );
+
+  // Starting Auto SLTA (with Booking unchecked!) drains restored tabs immediately into standby tabs
+  hRestart.getEl("btnToggleAutoSlta").trigger("click");
+  await hRestart.flush();
+  await hRestart.flush();
+  assert.equal(hRestart.tabCreateCalls.length, 3, "Opens 3 restored tabs (plus 1 anchor tab = 4 standby target)");
+  assert.equal(hRestart.evalInCtx("preBookQueue").length, 1, "1 remaining item stays queued");
+  assert.equal(
+    hRestart.evalInCtx("tabPool.get(400)?.bookedAt"),
+    tab2BookedAt,
+    "Spawned prelock tab preserves original bookedAt from backup"
+  );
+});
+
+test("Backup works with open tabs when preBookQueue is empty, and refuses to overwrite when open tabs lack payload", async () => {
+  const detailUrl = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail";
+  const h = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 5,
+      autoSltaPreBook: false,
+    },
+    initialTabs: [{ id: 601, windowId: 1, active: true, url: detailUrl }],
+    onMessage: (msg, tabId) => {
+      if (msg?.type === "GET_DETAIL_LOCK_SNAPSHOT" && tabId === 601) {
+        return {
+          ok: true,
+          isDetail: true,
+          isSltaDetail: true,
+          isS1Detail: false,
+          pageMeta: { nik: "3171010107000001", noRegister: "ONLY-1", nama: "Only Tab" },
+          snapshot: {
+            id: "only-tab-1",
+            winningItem: { id: "only-tab-1" },
+            responseText: JSON.stringify({ ok: true, id: "only-tab-1" }),
+            apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+            bookedAt: 300000,
+            mode: "slta",
+          },
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await h.flush();
+  assert.equal(h.evalInCtx("preBookQueue").length, 0);
+
+  const okRes = await h.evalInCtx("backupPreBookQueueToLocal()");
+  await h.flush();
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.openTabCount, 1);
+  assert.equal(okRes.queueCount, 0);
+  assert.equal(h.storageState.verdokPreBookBackup.items.length, 1);
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /Backup OK: 1 \(1 tab\)/i);
+
+  // When an open tab has no payload and queue is empty, existing backup MUST NOT be overwritten
+  const hNoPayload = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 5,
+      verdokPreBookBackup: h.storageState.verdokPreBookBackup,
+    },
+    initialTabs: [{ id: 701, windowId: 1, active: true, url: detailUrl }],
+    onMessage: (msg) => {
+      if (msg?.type === "GET_DETAIL_LOCK_SNAPSHOT") {
+        return { ok: true, isDetail: true, isSltaDetail: true, isS1Detail: false, pageMeta: {}, snapshot: null };
+      }
+      return { ok: true };
+    },
+  });
+  await hNoPayload.flush();
+  const failRes = await hNoPayload.evalInCtx("backupPreBookQueueToLocal()");
+  await hNoPayload.flush();
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.skippedNoPayload, 1);
+  assert.equal(hNoPayload.storageState.verdokPreBookBackup.items[0].id, "only-tab-1");
+  assert.match(hNoPayload.getEl("sltaPreBookBackupInfo").textContent, /1 tab terbuka belum punya data lock/i);
+});

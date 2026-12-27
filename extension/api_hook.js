@@ -71,6 +71,11 @@
   let lastFilterReq = null; // { url, bodyText, contentType, capturedAt }
   let lastFilterResponseTemplate = ""; // compact JSON wrapper template with empty list []
   let itemById = Object.create(null); // id -> { id, nik, noRegister, nama }
+  const rawItemById = new Map(); // id -> full filter item (capped FIFO)
+  const MAX_RAW_ITEM_CACHE = 200;
+  let lastDetailLock = null; // { id, nik, noRegister, nama, winningItem, responseText, filterResponseTemplate, filterReq, apiBase, bookedAt, mode }
+  let detailLockCaptureSeq = 0;
+  let lastDetailLockSeq = 0;
   let seenApplicantIds = Object.create(null); // id -> lastSeenAt (prioritize brand-new arrivals)
   let sharedReprobePool = new Map(); // id -> { item, mode, seenAt } (rolling across gender slices & runs)
   let recentLockedIds = Object.create(null); // id -> { at, until }
@@ -660,6 +665,13 @@
       const nama = getItemNama(item);
       if (id) {
         itemById[id] = { id, nik, noRegister, nama };
+        if (rawItemById.has(id)) rawItemById.delete(id);
+        rawItemById.set(id, item);
+        while (rawItemById.size > MAX_RAW_ITEM_CACHE) {
+          const oldestId = rawItemById.keys().next().value;
+          if (oldestId === undefined) break;
+          rawItemById.delete(oldestId);
+        }
       }
       const lockedBy = getItemLockedBy(item);
       if (lockedBy && (nik || noRegister || id)) {
@@ -1192,6 +1204,47 @@
     return { filterSettled: true, filterResult, won: false, fatal: false };
   }
 
+  function captureDetailLockSnapshot(info = {}) {
+    const id = String(info.id || "").trim();
+    const responseText = typeof info.responseText === "string" ? info.responseText : "";
+    if (!id || !responseText) return null;
+    const known = itemById[id] || {};
+    const rawItem =
+      info.winningItem && typeof info.winningItem === "object"
+        ? info.winningItem
+        : rawItemById.get(id) || null;
+    const apiBase = String(info.apiBase || lastApiBase || "").replace(/\/+$/, "");
+    const filterReqSrc = info.filterReq && isValidUmumFilterReq(info.filterReq)
+      ? info.filterReq
+      : isValidUmumFilterReq(lastFilterReq)
+        ? lastFilterReq
+        : null;
+    const filterReq = filterReqSrc
+      ? {
+          url: String(filterReqSrc.url),
+          bodyText: String(filterReqSrc.bodyText),
+          contentType: String(filterReqSrc.contentType || "application/json"),
+        }
+      : null;
+    const snap = {
+      id,
+      nik: String(info.nik || getItemNik(rawItem) || known.nik || "").trim(),
+      noRegister: String(info.noRegister || getItemNoRegister(rawItem) || known.noRegister || "").trim(),
+      nama: String(info.nama || getItemNama(rawItem) || known.nama || "").trim(),
+      winningItem: rawItem,
+      responseText,
+      filterResponseTemplate: String(info.filterResponseTemplate || lastFilterResponseTemplate || "[]"),
+      filterReq,
+      apiBase,
+      bookedAt: Number(info.bookedAt) > 0 ? Number(info.bookedAt) : Date.now(),
+      mode: info.mode === "s1" ? "s1" : "slta",
+    };
+    lastDetailLock = snap;
+    lastDetailLockSeq = ++detailLockCaptureSeq;
+    emitToContent("VERDOK_API_DETAIL_LOCK_CAPTURED", { snapshot: snap });
+    return snap;
+  }
+
   function hasActiveWonLock() {
     if (!wonLockCache) return false;
     const ttl = Number(wonLockCache.ttlMs) > 0 ? Number(wonLockCache.ttlMs) : WON_LOCK_TTL_MS;
@@ -1248,6 +1301,16 @@
       responseText,
       winningItem,
       filterResponseSample: String(payload.filterResponseTemplate || lastFilterResponseTemplate || "[]"),
+      filterReq: payload.filterReq && isValidUmumFilterReq(payload.filterReq)
+        ? {
+            url: String(payload.filterReq.url),
+            bodyText: String(payload.filterReq.bodyText),
+            contentType: String(payload.filterReq.contentType || "application/json"),
+          }
+        : null,
+      apiBase: String(payload.apiBase || lastApiBase || "").replace(/\/+$/, ""),
+      mode: payload.mode === "s1" ? "s1" : payload.mode === "slta" ? "slta" : config.mode === "s1" ? "s1" : "slta",
+      bookedAt: Number(payload.bookedAt) > 0 ? Number(payload.bookedAt) : Date.now(),
       allowCarrierReplay: true,
       preLocked: true,
       handoffId,
@@ -1968,6 +2031,10 @@
                     responseText: res.text,
                     winningItem: item,
                     filterResponseSample: lastFilterTemplateForReprobe,
+                    filterReq: filterReqSnap,
+                    apiBase: apiBaseSnap,
+                    mode: cfgSnapshot.mode,
+                    bookedAt: Date.now(),
                     allowCarrierReplay: true,
                     preLocked: false,
                     ttlMs: WON_LOCK_TTL_MS,
@@ -2004,6 +2071,10 @@
                     responseText: res.text,
                     winningItem: item,
                     filterResponseSample: lastFilterTemplateForReprobe,
+                    filterReq: filterReqSnap,
+                    apiBase: apiBaseSnap,
+                    mode: cfgSnapshot.mode,
+                    bookedAt: Date.now(),
                     allowCarrierReplay: true,
                     preLocked: false,
                     ttlMs: WON_LOCK_TTL_MS,
@@ -2269,6 +2340,10 @@
                           responseText: res.text,
                           winningItem: item,
                           filterResponseSample: filterTemplateSnapshot,
+                          filterReq: filterReqSnapshot,
+                          apiBase: apiBaseSnapshot,
+                          mode: cfgSnapshot.mode,
+                          bookedAt: Date.now(),
                           allowCarrierReplay: directLoopSnapshot,
                           preLocked: false,
                           ttlMs: WON_LOCK_TTL_MS,
@@ -2482,6 +2557,19 @@
     ) {
       const cached = wonLockCache;
       wonLockCache = null;
+      captureDetailLockSnapshot({
+        id: cached.id,
+        nik: cached.nik,
+        noRegister: cached.noRegister,
+        nama: cached.nama,
+        winningItem: cached.winningItem,
+        responseText: cached.responseText,
+        filterResponseTemplate: cached.filterResponseSample || lastFilterResponseTemplate || "[]",
+        filterReq: cached.filterReq || null,
+        apiBase: cached.apiBase || lastApiBase || "",
+        bookedAt: Number(cached.bookedAt || cached.wonAt) || Date.now(),
+        mode: cached.mode || config.mode,
+      });
       markTakeDetailReplayWon({ id: cached.id, nik: cached.nik, noRegister: cached.noRegister });
       replayCachedXhr(this, cached);
       return;
@@ -2501,6 +2589,28 @@
         endTd(this.status, this.status === 200);
         if (this.status === 200) {
           reportApiAuthStatus(200, url);
+          try {
+            if (tdId && (this.responseType === "" || this.responseType === "text" || this.responseType === "json")) {
+              const rawText =
+                this.responseType === "json"
+                  ? this.response && typeof this.response === "object"
+                    ? JSON.stringify(this.response)
+                    : ""
+                  : String(this.responseText || "");
+              if (rawText) {
+                const baseMatch = url.match(/^(https?:\/\/[^/]+\/verifikasi\/api\/verifikasi)\//i);
+                captureDetailLockSnapshot({
+                  id: tdId,
+                  responseText: rawText,
+                  apiBase: baseMatch ? baseMatch[1] : lastApiBase,
+                  bookedAt: Date.now(),
+                  mode: config.mode,
+                });
+              }
+            }
+          } catch {
+            // ignore capture errors
+          }
           return;
         }
         if (this.status === 0 && tdAborted) return;
@@ -2569,6 +2679,7 @@
         // keep default base
       }
 
+      const filterLockSeqAtStart = detailLockCaptureSeq;
       const endFilterXhr = beginFilterTrack();
       let filterAborted = false;
       this.addEventListener("abort", () => {
@@ -2595,6 +2706,13 @@
           return;
         }
         reportApiAuthStatus(200, url);
+        if (
+          isListUrl() &&
+          !hasActiveWonLock() &&
+          (!lastDetailLock || lastDetailLockSeq <= filterLockSeqAtStart)
+        ) {
+          lastDetailLock = null;
+        }
         let list = null;
         try {
           const raw =
@@ -2668,6 +2786,19 @@
       ) {
         const cached = wonLockCache;
         wonLockCache = null;
+        captureDetailLockSnapshot({
+          id: cached.id,
+          nik: cached.nik,
+          noRegister: cached.noRegister,
+          nama: cached.nama,
+          winningItem: cached.winningItem,
+          responseText: cached.responseText,
+          filterResponseTemplate: cached.filterResponseSample || lastFilterResponseTemplate || "[]",
+          filterReq: cached.filterReq || null,
+          apiBase: cached.apiBase || lastApiBase || "",
+          bookedAt: Number(cached.bookedAt || cached.wonAt) || Date.now(),
+          mode: cached.mode || config.mode,
+        });
         markTakeDetailReplayWon({ id: cached.id, nik: cached.nik, noRegister: cached.noRegister });
         return Promise.resolve(
           new Response(cached.responseText, {
@@ -2718,6 +2849,7 @@
         }
       }
 
+      const filterLockSeqAtStart = isFilter ? detailLockCaptureSeq : 0;
       const endFetchTd = tdMatch ? beginTakeDetailTrack({ id: String(tdMatch[1] || "").trim() }) : null;
       const endFetchFilter = isFilter ? beginFilterTrack() : null;
       const promise = origFetch(input, init);
@@ -2736,6 +2868,13 @@
                 const parsed = parseJsonSafe(txt);
                 const list = extractListArray(parsed);
                 if (list) {
+                  if (
+                    isListUrl() &&
+                    !hasActiveWonLock() &&
+                    (!lastDetailLock || lastDetailLockSeq <= filterLockSeqAtStart)
+                  ) {
+                    lastDetailLock = null;
+                  }
                   lastFilterResponseTemplate = extractFilterResponseTemplate(parsed);
                   rememberFilterItems(list);
                 }
@@ -2758,6 +2897,21 @@
               }).catch(() => {
                 reportApiAuthStatus(resp.status, url, `HTTP ${resp.status}`);
               });
+            } else if (tdMatch && resp.ok) {
+              const tdId = String(tdMatch[1] || "").trim();
+              if (tdId) {
+                cloned.text().then((txt) => {
+                  if (!txt) return;
+                  const baseMatch = url.match(/^(https?:\/\/[^/]+\/verifikasi\/api\/verifikasi)\//i);
+                  captureDetailLockSnapshot({
+                    id: tdId,
+                    responseText: txt,
+                    apiBase: baseMatch ? baseMatch[1] : lastApiBase,
+                    bookedAt: Date.now(),
+                    mode: config.mode,
+                  });
+                }).catch(() => {});
+              }
             } else if (tdMatch && !resp.ok) {
               const tdId = String(tdMatch[1] || "").trim();
               cloned.text().then((txt) => {
@@ -2920,6 +3074,12 @@
       cancelActivePreLock(ev.data.requestId || "");
     } else if (ev.data.type === "VERDOK_API_INSTALL_PRELOCK") {
       installPreLockPayload(ev.data.payload);
+    } else if (ev.data.type === "VERDOK_API_GET_DETAIL_LOCK") {
+      emitToContent("VERDOK_API_DETAIL_LOCK_RESULT", {
+        requestId: String(ev.data.requestId || ""),
+        snapshot: lastDetailLock || null,
+      });
+      return;
     } else if (ev.data.type === "VERDOK_API_CANCEL") {
       cancelActiveBatch();
     }

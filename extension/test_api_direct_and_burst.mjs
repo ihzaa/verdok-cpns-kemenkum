@@ -2018,3 +2018,105 @@ test("api_hook.js evicts 'sudah selesai diverifikasi' (HTTP 409) from sharedRepr
   assert.equal(res?.ok, true);
   assert.equal(res?.id, "live-lock-1");
 });
+
+test("api_hook.js captures lastDetailLock on prelock replay and real take-detail XHR 200, and answers VERDOK_API_GET_DETAIL_LOCK", async () => {
+  const h = createApiHookHarness();
+  const origBookedAt = Date.now() - 12 * 60 * 1000;
+  const filterReq = {
+    url: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/verifikator/filter-v2",
+    bodyText: JSON.stringify({ byJabatanId: "slta-uuid", byJenisFormasiId: "1" }),
+    contentType: "application/json",
+  };
+  const winItem = {
+    id: "dl-prelock-1",
+    noRegister: "REG-DL-1",
+    pendaftarId: { nik: "3171010108000001", nama: "PRELOCK DL" },
+  };
+  const tdBody = JSON.stringify({ ok: true, id: "dl-prelock-1" });
+
+  // 1. Pre-lock payload replay preserves original bookedAt, winningItem, filterReq, apiBase, mode
+  h.sendContentMsg({
+    type: "VERDOK_API_INSTALL_PRELOCK",
+    payload: {
+      handoffId: "h-dl-1",
+      id: "dl-prelock-1",
+      nik: "3171010108000001",
+      noRegister: "REG-DL-1",
+      nama: "PRELOCK DL",
+      winningItem: winItem,
+      responseText: tdBody,
+      filterResponseTemplate: JSON.stringify({ data: [] }),
+      filterReq,
+      apiBase: "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi",
+      bookedAt: origBookedAt,
+      mode: "slta",
+    },
+  });
+  const replayXhr = new h.FakeXHR();
+  replayXhr.open("GET", "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/take-detail/dl-prelock-1");
+  replayXhr.send(null);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const capturedReplay = h.postedMessages.find((m) => m.type === "VERDOK_API_DETAIL_LOCK_CAPTURED");
+  assert.ok(capturedReplay?.snapshot, "Emits VERDOK_API_DETAIL_LOCK_CAPTURED on replay");
+  assert.equal(capturedReplay.snapshot.id, "dl-prelock-1");
+  assert.equal(capturedReplay.snapshot.bookedAt, origBookedAt);
+  assert.equal(capturedReplay.snapshot.responseText, tdBody);
+  assert.equal(capturedReplay.snapshot.winningItem.id, "dl-prelock-1");
+  assert.equal(capturedReplay.snapshot.filterReq.url, filterReq.url);
+
+  // Query via VERDOK_API_GET_DETAIL_LOCK returns the cached snapshot
+  h.sendContentMsg({ type: "VERDOK_API_GET_DETAIL_LOCK", requestId: "req-dl-1" });
+  const queried1 = h.postedMessages.find((m) => m.type === "VERDOK_API_DETAIL_LOCK_RESULT" && m.requestId === "req-dl-1");
+  assert.equal(queried1?.snapshot?.id, "dl-prelock-1");
+
+  // 2. Real /filter 200 on /list clears previous lastDetailLock and caches full item in rawItemById
+  const filterXhr = new h.FakeXHR();
+  filterXhr.open("POST", filterReq.url);
+  filterXhr.setRequestHeader("Content-Type", "application/json");
+  filterXhr.send(filterReq.bodyText);
+  const realItem = {
+    id: "dl-dom-2",
+    noRegister: "REG-DL-2",
+    formasi: "PENGADMINISTRASI PERKANTORAN | Kanwil",
+    pendaftarId: { nik: "3171010108000002", nama: "DOM DL" },
+  };
+  filterXhr.status = 200;
+  filterXhr.responseType = "json";
+  filterXhr.response = { data: [realItem] };
+  filterXhr.dispatchEvent({ type: "loadend" });
+
+  h.sendContentMsg({ type: "VERDOK_API_GET_DETAIL_LOCK", requestId: "req-dl-cleared" });
+  const queriedCleared = h.postedMessages.find(
+    (m) => m.type === "VERDOK_API_DETAIL_LOCK_RESULT" && m.requestId === "req-dl-cleared"
+  );
+  assert.equal(queriedCleared?.snapshot, null, "Clears stale detail lock when a fresh /filter 200 arrives on /list");
+
+  // 3. Real take-detail XHR 200 resolves full winningItem from rawItemById
+  // Also start a stale /filter XHR BEFORE take-detail wins; resolving it afterwards must NOT erase the newer lock.
+  const staleFilterXhr = new h.FakeXHR();
+  staleFilterXhr.open("POST", filterReq.url);
+  staleFilterXhr.setRequestHeader("Content-Type", "application/json");
+  staleFilterXhr.send(filterReq.bodyText);
+  await new Promise((r) => setTimeout(r, 5));
+
+  const tdXhr = new h.FakeXHR();
+  tdXhr.open("GET", "https://api-rekrutmen.bkn.go.id/verifikasi/api/verifikasi/take-detail/dl-dom-2");
+  tdXhr.send(null);
+  tdXhr.status = 200;
+  tdXhr.responseType = "json";
+  tdXhr.response = { ok: true, id: "dl-dom-2", detail: "loaded" };
+  tdXhr.dispatchEvent({ type: "loadend" });
+
+  staleFilterXhr.status = 200;
+  staleFilterXhr.responseType = "json";
+  staleFilterXhr.response = { data: [realItem] };
+  staleFilterXhr.dispatchEvent({ type: "loadend" });
+
+  h.sendContentMsg({ type: "VERDOK_API_GET_DETAIL_LOCK", requestId: "req-dl-2" });
+  const queried2 = h.postedMessages.find((m) => m.type === "VERDOK_API_DETAIL_LOCK_RESULT" && m.requestId === "req-dl-2");
+  assert.equal(queried2?.snapshot?.id, "dl-dom-2");
+  assert.equal(queried2?.snapshot?.nik, "3171010108000002");
+  assert.equal(queried2?.snapshot?.winningItem?.formasi, "PENGADMINISTRASI PERKANTORAN | Kanwil");
+  assert.equal(queried2?.snapshot?.responseText, JSON.stringify({ ok: true, id: "dl-dom-2", detail: "loaded" }));
+});

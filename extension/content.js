@@ -287,6 +287,9 @@
   let preLockReqSeq = 0;
   const pendingReclaimResolvers = new Map();
   let reclaimReqSeq = 0;
+  let lastDetailLockSnapshot = null;
+  const pendingDetailLockResolvers = new Map();
+  let detailLockReqSeq = 0;
   const LOCK_BADGE_CLASS = "verdok-lock-badge";
   const LOCKED_CARD_TTL_MS = 5 * 60 * 1000;
   const lockedCardInfoByKey = new Map(); // nik or noRegister -> { lockedBy, message, at }
@@ -12373,6 +12376,74 @@
       return true;
     }
 
+    if (msg?.type === "GET_DETAIL_LOCK_SNAPSHOT") {
+      (async () => {
+        if (!isDetailPageUrl()) {
+          sendResponse({ ok: true, isDetail: false, snapshot: null });
+          return;
+        }
+        const hookSnap = await new Promise((resolve) => {
+          const requestId = `dl_${Date.now()}_${++detailLockReqSeq}`;
+          const timer = setTimeout(() => {
+            if (!pendingDetailLockResolvers.has(requestId)) return;
+            pendingDetailLockResolvers.delete(requestId);
+            resolve(null);
+          }, 400);
+          pendingDetailLockResolvers.set(requestId, {
+            timer,
+            resolve: (snap) => resolve(snap || null),
+          });
+          try {
+            window.postMessage(
+              { source: "verdok-content", type: "VERDOK_API_GET_DETAIL_LOCK", requestId },
+              "*"
+            );
+          } catch {
+            clearTimeout(timer);
+            pendingDetailLockResolvers.delete(requestId);
+            resolve(null);
+          }
+        });
+        const snapshot = hookSnap || lastDetailLockSnapshot || null;
+        let isSltaDetail = true;
+        let isS1Detail = false;
+        let pageMeta = { nik: "", noRegister: "", nama: "" };
+        try {
+          const d = extractPageData();
+          const isNonSlta = Boolean(d.jabatan && !/pengadministrasi\s+perkantoran/i.test(d.jabatan));
+          const isKhusus = Boolean(d.formasi && d.formasi !== "Umum");
+          const jabIsNonS1 = Boolean(
+            d.jabatan && (NON_S1_JABATAN_RE.test(d.jabatan) || !S1_JABATAN_ANY_RE.test(d.jabatan))
+          );
+          const prodiIsNonS1 = Boolean(d.prodi && NON_S1_JENJANG_RE.test(d.prodi) && !/\bS-?1\b/i.test(d.prodi));
+          isSltaDetail = !isNonSlta && !isKhusus;
+          isS1Detail = !isKhusus && !jabIsNonS1 && !prodiIsNonS1;
+          pageMeta = {
+            nik: String(d.nik || "").trim(),
+            noRegister: String(d.no_register || "").trim(),
+            nama: String(d.nama || "").trim(),
+          };
+        } catch {
+          // ignore DOM scrape errors
+        }
+        sendResponse({
+          ok: true,
+          isDetail: true,
+          isSltaDetail,
+          isS1Detail,
+          pageMeta,
+          snapshot,
+        });
+      })().catch((err) => {
+        try {
+          sendResponse({ ok: false, error: String(err) });
+        } catch {
+          // channel already closed
+        }
+      });
+      return true;
+    }
+
     if (msg?.type === "CLEAR_PENDING_DETAIL_CLOSE") {
       try {
         stopRapidBurstSweep();
@@ -13698,7 +13769,35 @@
       }
       if (ev.data.type === "VERDOK_API_FILTER_CAPTURED") {
         apiHookPongAt = Date.now();
+        if (isListPageUrl() && !apiDirectWonTarget) {
+          lastDetailLockSnapshot = null;
+        }
         reportCapturedSltaFilter(ev.data, true);
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_DETAIL_LOCK_CAPTURED") {
+        apiHookPongAt = Date.now();
+        const snap = ev.data.snapshot;
+        if (snap && snap.id && snap.responseText) {
+          lastDetailLockSnapshot = snap;
+        }
+        return;
+      }
+      if (ev.data.type === "VERDOK_API_DETAIL_LOCK_RESULT") {
+        apiHookPongAt = Date.now();
+        const reqId = String(ev.data.requestId || "");
+        const entry = pendingDetailLockResolvers.get(reqId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingDetailLockResolvers.delete(reqId);
+          const snap = ev.data.snapshot;
+          if (snap && snap.id && snap.responseText) {
+            lastDetailLockSnapshot = snap;
+            entry.resolve(snap);
+          } else {
+            entry.resolve(null);
+          }
+        }
         return;
       }
       if (ev.data.type === "VERDOK_API_TAKE_DETAIL_STATE" || ev.data.type === "VERDOK_API_FILTER_STATE") {

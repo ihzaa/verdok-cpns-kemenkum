@@ -376,6 +376,7 @@
     manualProdiError: "",
     jenjang: "",
     formasi: "Umum",
+    verifInfo: null,
     biodataFindings: [],
     docs: {}, // docKind -> { docKind, docType, findings: [...] }
     tmsTemplates: [],
@@ -644,7 +645,7 @@
     });
   }
 
-  const STYLE_VERSION = "2026-12-23-slta-sbs-v13";
+  const STYLE_VERSION = "2026-12-27-slta-sbs-v14";
 
   function injectStyles() {
     if (typeof document.createElement !== "function" || !document.head) return;
@@ -1252,6 +1253,58 @@
         border: 1px solid #fde68a;
         font-size: 10px;
         font-weight: 700;
+      }
+      #verdok-pdf-inspector .verdok-fi-begalan {
+        grid-column: 1 / -1;
+        margin-top: 4px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px 6px;
+        font-size: 10.5px;
+        font-weight: 700;
+        line-height: 1.3;
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #fcd34d;
+      }
+      #verdok-pdf-inspector .verdok-fi-begalan.is-ms {
+        background: #ecfdf5;
+        color: #065f46;
+        border-color: #6ee7b7;
+      }
+      #verdok-pdf-inspector .verdok-fi-begalan.is-tms {
+        background: #fef2f2;
+        color: #991b1b;
+        border-color: #fca5a5;
+      }
+      #verdok-pdf-inspector .verdok-fi-begalan-text {
+        min-width: 0;
+        word-break: break-word;
+      }
+      #verdok-pdf-inspector .verdok-fi-begalan-status {
+        flex-shrink: 0;
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 9.5px;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        color: #334155;
+      }
+      #verdok-pdf-inspector .verdok-fi-begalan-status.is-ms {
+        background: #d1fae5;
+        border-color: #10b981;
+        color: #065f46;
+      }
+      #verdok-pdf-inspector .verdok-fi-begalan-status.is-tms {
+        background: #fee2e2;
+        border-color: #ef4444;
+        color: #991b1b;
       }
       #verdok-pdf-inspector .verdok-fi-applicant-sep {
         grid-column: 1 / -1;
@@ -2916,6 +2969,9 @@
       disarmFastClaim();
       disarmFastRoam();
       fastClaimClickGuardUntil = 0;
+      if (hasAddedElement && floatingInspectorState.verifInfo?.is_selesai && !floatingInspectorState.verifInfo?.oleh) {
+        scheduleBegalanVerifRefresh();
+      }
       if (sltaSideBySideEnabled && !isSupervisorPageUrl() && (hasAddedElement || hasViewerMutation)) {
         scheduleSltaSbsSync();
         if (hasAddedElement && isSltaSbsOverlayVisible()) {
@@ -2990,6 +3046,168 @@
       return "";
     }
     return s;
+  }
+
+  function normalizeVerifHasil(raw) {
+    const s = String(raw || "").replace(/[\s\u00a0]+/g, " ").trim().toUpperCase();
+    if (!s) return "";
+    if (/TIDAK\s+MEMENUHI|^TMS$/.test(s)) return "TMS";
+    if (/MEMENUHI|^MS$/.test(s)) return "MS";
+    return s;
+  }
+
+  function normalizeVerifInfo(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const isSelesai = Boolean(raw.is_selesai ?? raw.isSelesai);
+    const statusBadge = String(raw.status_badge ?? raw.statusBadge ?? "").replace(/[\s\u00a0]+/g, " ").trim();
+    const oleh = String(raw.oleh || "").replace(/[\s\u00a0]+/g, " ").trim();
+    const waktu = String(raw.waktu || "").replace(/[\s\u00a0]+/g, " ").trim();
+    const hasil = normalizeVerifHasil(raw.hasil);
+    if (!isSelesai && !statusBadge && !oleh && !waktu && !hasil) return null;
+    return {
+      is_selesai: isSelesai,
+      status_badge: statusBadge,
+      oleh,
+      waktu,
+      hasil,
+    };
+  }
+
+  const VERIF_OLEH_DATE_SRC =
+    "(?:\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{4}|\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|\\d{1,2}\\s+(?:jan|feb|mar|apr|mei|may|jun|jul|agu|agt|aug|sep|okt|oct|nov|des|dec)[a-z]*\\s+\\d{4})";
+  const VERIF_OLEH_TIME_SRC = "(?:\\s+\\d{1,2}[:.]\\d{2}(?:[:.]\\d{2})?(?:\\s+(?:WIB|WITA|WIT))?)?";
+  const VERIF_OLEH_HASIL_SRC = "(?:\\s*[:\\-–—•|]?\\s*(MS|TMS|Memenuhi\\s+Syarat|Tidak\\s+Memenuhi(?:\\s+Syarat)?)\\b)?";
+  const VERIF_OLEH_RE = new RegExp(
+    `\\b(?:di)?verifikasi\\s+oleh\\s*[:\\-–—]?\\s*([A-Za-z][A-Za-z.'\`,\\-()\\s]{1,90}?)(?:\\s*[:\\-–—•|]\\s*|\\s+)(${VERIF_OLEH_DATE_SRC}${VERIF_OLEH_TIME_SRC})${VERIF_OLEH_HASIL_SRC}`,
+    "i"
+  );
+  const VERIF_OLEH_BAD_NAME_RE = /\b(?:supervisi|alasan|hasil\s+verifikasi|belum\s+dilakukan|nama|nik|tgl\s+lahir|tanggal\s+lahir|ijazah|ktp)\b/i;
+
+  function cleanVerifText(raw) {
+    return String(raw || "")
+      .replace(/[\u200b-\u200f\ufeff]/g, "")
+      .replace(/[\s\u00a0]+/g, " ")
+      .trim();
+  }
+
+  function collectElementTextSpaced(root) {
+    if (!root) return "";
+    const parts = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const t = cleanVerifText(node.nodeValue || node.textContent || "");
+        if (t) parts.push(t);
+        return;
+      }
+      if (node.nodeType === 1) {
+        const tag = String(node.tagName || "").toUpperCase();
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return;
+        if (node.id === FLOATING_INSPECTOR_ID || node.id === SLTA_SBS_OVERLAY_ID) return;
+      }
+      const kids = node.childNodes && node.childNodes.length ? node.childNodes : node.children;
+      if (kids && kids.length) {
+        for (let i = 0; i < kids.length; i++) walk(kids[i]);
+      } else if (node.textContent) {
+        const t = cleanVerifText(node.textContent);
+        if (t) parts.push(t);
+      }
+    };
+    walk(root);
+    return parts.join(" ").replace(/[\s\u00a0]+/g, " ").trim();
+  }
+
+  function scrapeVerifInfoFromText(rawText, leafCells = [], { hasKoreksiBadge = false } = {}) {
+    const text = String(rawText || "").replace(/[\u200b-\u200f\ufeff]/g, "");
+    if (!text) {
+      return { is_selesai: false, status_badge: "", oleh: "", waktu: "", hasil: "" };
+    }
+    const headerSlice = text.slice(0, 1500);
+    const hasKoreksi =
+      Boolean(hasKoreksiBadge) ||
+      /\b(?:BUTUH\s+)?KOREKSI\b/i.test(headerSlice) ||
+      /Alasan\s+tidak\s+lulus\s+supervisi\s*[:\-]?\s*[^\s\-]/i.test(text) ||
+      /Supervisi\s+oleh\b[^\r\n]*\b(?:Butuh\s+Koreksi|Koreksi|Perbaikan)\b/i.test(text) ||
+      (Array.isArray(leafCells) && leafCells.some((c) => /^(?:BUTUH\s+)?KOREKSI$/i.test(String(c?.text || ""))));
+
+    const selesaiRe = /\b(?:SELESAI|SUDAH(?:\s+DIVERIFIKASI)?|TERVERIFIKASI)\s*(?:[-–—:]\s*|\s+)(MS|TMS)\b/i;
+    const selesaiExactRe = /^(?:SELESAI|SUDAH(?:\s+DIVERIFIKASI)?|TERVERIFIKASI)\s*(?:[-–—:]\s*|\s+)(MS|TMS)$/i;
+    const headerBadgeMatch = headerSlice.match(selesaiRe);
+    const cellBadge = Array.isArray(leafCells)
+      ? leafCells.find((c) => selesaiExactRe.test(String(c?.text || "").trim()))
+      : null;
+    const cellBadgeMatch = cellBadge ? String(cellBadge.text || "").trim().match(selesaiExactRe) : null;
+    const statusBadgeMatch = headerBadgeMatch || cellBadgeMatch;
+    const statusBadge = statusBadgeMatch
+      ? cleanVerifText(statusBadgeMatch[0]).toUpperCase()
+      : "";
+    const statusBadgeHasil = statusBadgeMatch ? normalizeVerifHasil(statusBadgeMatch[1]) : "";
+
+    const verifOlehMatch = text.match(VERIF_OLEH_RE);
+    const rawOleh = verifOlehMatch ? cleanVerifText(verifOlehMatch[1]) : "";
+    const oleh = rawOleh && rawOleh.length <= 80 && !VERIF_OLEH_BAD_NAME_RE.test(rawOleh) ? rawOleh : "";
+    const waktu = oleh && verifOlehMatch ? cleanVerifText(verifOlehMatch[2]) : "";
+    const hasil =
+      normalizeVerifHasil(oleh && verifOlehMatch ? verifOlehMatch[3] : "") ||
+      statusBadgeHasil;
+
+    const isSelesai =
+      !hasKoreksi &&
+      Boolean(statusBadge || (oleh && waktu && hasil));
+
+    return {
+      is_selesai: isSelesai,
+      status_badge: statusBadge,
+      oleh,
+      waktu,
+      hasil,
+    };
+  }
+
+  function scrapeVerifInfoFromDom(leafCells = [], { hasKoreksiBadge = false, bodyText = "" } = {}) {
+    const primaryText = bodyText || (document.body ? document.body.innerText || "" : "");
+    const primary = scrapeVerifInfoFromText(primaryText, leafCells, { hasKoreksiBadge });
+    if (primary.is_selesai && primary.oleh && primary.waktu) {
+      return primary;
+    }
+    if (!document.body) return primary;
+    const spacedText = collectElementTextSpaced(document.body);
+    if (!spacedText) return primary;
+    const secondary = scrapeVerifInfoFromText(spacedText, leafCells, { hasKoreksiBadge });
+    if (!primary.is_selesai && secondary.is_selesai) return secondary;
+    if (primary.is_selesai && secondary.is_selesai) {
+      const mergedOleh = primary.oleh || secondary.oleh;
+      const mergedWaktu = primary.waktu || secondary.waktu;
+      const mergedHasil = primary.hasil || secondary.hasil;
+      const mergedBadge = primary.status_badge || secondary.status_badge;
+      return {
+        is_selesai: true,
+        status_badge: mergedBadge,
+        oleh: mergedOleh,
+        waktu: mergedWaktu,
+        hasil: mergedHasil,
+      };
+    }
+    return primary;
+  }
+
+  let begalanVerifRefreshTimer = null;
+  function scheduleBegalanVerifRefresh() {
+    if (begalanVerifRefreshTimer) return;
+    begalanVerifRefreshTimer = setTimeout(() => {
+      begalanVerifRefreshTimer = null;
+      if (!isDetailPageUrl() || isSupervisorPageUrl()) return;
+      const cur = normalizeVerifInfo(floatingInspectorState.verifInfo);
+      if (!cur?.is_selesai || (cur.oleh && cur.waktu)) return;
+      const live = scrapeVerifInfoFromDom();
+      if (live.is_selesai && ((live.oleh && !cur.oleh) || (live.waktu && !cur.waktu))) {
+        floatingInspectorState.verifInfo = live;
+        if (lastDetailIdentity && (!lastDetailIdentity.url || lastDetailIdentity.url === (window.location?.href || ""))) {
+          lastDetailIdentity.verif_info = live;
+        }
+        renderFloatingInspector();
+      }
+    }, 150);
   }
 
   function extractPageData() {
@@ -3235,6 +3453,7 @@
           (/akreditasi/i.test(alasanSupervisi) || /akreditasi/i.test(alasanVerifSebelumnya))
       ),
     };
+    const verifInfo = scrapeVerifInfoFromDom(leafCells, { hasKoreksiBadge, bodyText });
     const docValidSummary = isDetailPageUrl() ? getAllDocCardValidSummary() : null;
     const docValidStatus = docValidSummary
       ? {
@@ -3254,6 +3473,7 @@
         nama: namaField || "",
         tgl_lahir_ktp: tglKtpMatch ? dmyToIso(tglKtpMatch[1]) : "",
         tgl_lahir_ijazah: tglIjazahMatch ? dmyToIso(tglIjazahMatch[1]) : "",
+        verif_info: verifInfo,
         applicantKey: nikVal || noRegister || "",
         url: window.location?.href || "",
       };
@@ -3281,6 +3501,7 @@
       meterai_info: meteraiInfo,
       video_url: videoUrl,
       koreksi_info: koreksiInfo,
+      verif_info: verifInfo,
       doc_valid_status: docValidStatus,
       raw_snippet: bodyText.slice(0, 3000),
       docs,
@@ -6692,8 +6913,9 @@
     });
     const curKey = String(floatingInspectorState.applicantKey || "").trim();
     const isS1 = isS1FloatingInspector();
+    let verifInfo = normalizeVerifInfo(floatingInspectorState.verifInfo);
 
-    if ((!nama || (!tglKtp && !tglIjazah)) && lastDetailIdentity) {
+    if ((!nama || (!tglKtp && !tglIjazah) || !verifInfo?.is_selesai) && lastDetailIdentity) {
       const lastKey = String(lastDetailIdentity.applicantKey || "").trim();
       const sameUrl = lastDetailIdentity.url && lastDetailIdentity.url === (window.location?.href || "");
       if ((!curKey || !lastKey || lastKey === curKey) && (sameUrl || (curKey && lastKey === curKey))) {
@@ -6702,6 +6924,26 @@
         if (!tglIjazah && lastDetailIdentity.tgl_lahir_ijazah) {
           tglIjazah = String(lastDetailIdentity.tgl_lahir_ijazah).trim();
         }
+        if (!verifInfo?.is_selesai && lastDetailIdentity.verif_info?.is_selesai) {
+          verifInfo = normalizeVerifInfo(lastDetailIdentity.verif_info);
+        }
+      }
+    }
+
+    if (isDetailPageUrl() && (!verifInfo?.is_selesai || !verifInfo?.oleh || !verifInfo?.waktu)) {
+      try {
+        const liveVerif = scrapeVerifInfoFromDom();
+        if (
+          liveVerif.is_selesai &&
+          (!verifInfo?.is_selesai ||
+            (!verifInfo?.oleh && liveVerif.oleh) ||
+            (!verifInfo?.waktu && liveVerif.waktu))
+        ) {
+          verifInfo = liveVerif;
+          floatingInspectorState.verifInfo = liveVerif;
+        }
+      } catch {
+        // ignore DOM text read errors in minimal/test environments
       }
     }
 
@@ -6855,6 +7097,7 @@
       akredSourceTag,
       akredChecked,
       banpt,
+      verifInfo,
     };
   }
 
@@ -7145,6 +7388,7 @@
     floatingInspectorState.manualProdiError = "";
     floatingInspectorState.jenjang = "";
     floatingInspectorState.formasi = "Umum";
+    floatingInspectorState.verifInfo = null;
     floatingInspectorState.biodataFindings = [];
     floatingInspectorState.docs = {};
     floatingInspectorState.activeDocKind = "transkrip";
@@ -7156,6 +7400,10 @@
     if (floatingInspectorState.toastTimer) {
       clearTimeout(floatingInspectorState.toastTimer);
       floatingInspectorState.toastTimer = null;
+    }
+    if (begalanVerifRefreshTimer) {
+      clearTimeout(begalanVerifRefreshTimer);
+      begalanVerifRefreshTimer = null;
     }
     floatingInspectorState.toastText = "";
     clearFloatingInspectorRecheckState();
@@ -7685,7 +7933,8 @@
           applicantInfo.akredPtnMs ||
           applicantInfo.akredChecked)
     );
-    if (applicantInfo.nama || applicantInfo.tglLahirDisplay || hasS1Extra) {
+    const hasVerifInfo = Boolean(applicantInfo.verifInfo?.is_selesai);
+    if (applicantInfo.nama || applicantInfo.tglLahirDisplay || hasS1Extra || hasVerifInfo) {
       const appBar = document.createElement("div");
       appBar.className = "verdok-fi-applicant";
       appBar.setAttribute("data-verdok-fi-applicant", "true");
@@ -7732,6 +7981,34 @@
           el.appendChild(diffBadge);
         }
       });
+
+      if (hasVerifInfo) {
+        const vi = applicantInfo.verifInfo;
+        const statusUp = normalizeVerifHasil(vi.hasil);
+        const toneCls = statusUp === "TMS" ? " is-tms" : statusUp === "MS" ? " is-ms" : "";
+        const begalanBox = document.createElement("div");
+        begalanBox.className = `verdok-fi-begalan${toneCls}`;
+        begalanBox.setAttribute("data-verdok-fi-applicant-field", "begalan_info");
+        const textSpan = document.createElement("span");
+        textSpan.className = "verdok-fi-begalan-text";
+        if (vi.oleh || vi.waktu) {
+          const parts = ["Begalan dari"];
+          if (vi.oleh) parts.push(vi.oleh);
+          if (vi.waktu) parts.push(vi.waktu);
+          textSpan.textContent = parts.join(" ");
+        } else {
+          textSpan.textContent = `Begalan dari (${vi.status_badge || "SELESAI"})`;
+        }
+        begalanBox.appendChild(textSpan);
+        if (statusUp) {
+          const statusChip = document.createElement("span");
+          statusChip.className = `verdok-fi-begalan-status${toneCls}`;
+          statusChip.setAttribute("data-verdok-fi-applicant-field", "begalan_status");
+          statusChip.textContent = statusUp;
+          begalanBox.appendChild(statusChip);
+        }
+        appBar.appendChild(begalanBox);
+      }
 
       if (applicantInfo.isS1) {
         const sep = document.createElement("div");
@@ -8479,6 +8756,7 @@
       floatingInspectorState.manualProdiCheck = null;
       floatingInspectorState.manualProdiBusy = false;
       floatingInspectorState.manualProdiError = "";
+      floatingInspectorState.verifInfo = null;
       floatingInspectorState.biodataFindings = [];
       floatingInspectorState.docs = {};
       floatingInspectorState.collapsedGroups = { TMS: false, WARN: false, OK: true };
@@ -8570,6 +8848,10 @@
     }
     if (msg.jenjang) floatingInspectorState.jenjang = String(msg.jenjang);
     if (msg.formasi) floatingInspectorState.formasi = String(msg.formasi);
+    if (msg.verifInfo && typeof msg.verifInfo === "object") {
+      const normVerif = normalizeVerifInfo(msg.verifInfo);
+      if (normVerif) floatingInspectorState.verifInfo = normVerif;
+    }
     if (Array.isArray(msg.tmsTemplates) && msg.tmsTemplates.length > 0) {
       floatingInspectorState.tmsTemplates = msg.tmsTemplates;
     }

@@ -1027,3 +1027,312 @@ test("Floating inspector Cek Ulang button triggers VERDOK_TRIGGER_QUICK_RECHECK 
   assert.equal(warnToast.textContent, "Cek sedang berjalan, tunggu sebentar...");
   assert.ok(warnToast.classList.contains("is-warn"));
 });
+
+test("floating inspector shows Begalan dari info when detail page is SELESAI - MS / TMS", async () => {
+  // 1. Finished MS case (matches SSCASN screenshot)
+  const hMs = createHarness();
+  hMs.document.body.innerText = [
+    "#3038126325094582 Verifikasi Administrasi",
+    "REGINA RIANDANI",
+    "27-12-2026",
+    "SELESAI - MS",
+    "1502025508020006 - MERANGIN, Tgl Lahir Ijazah :15-08-2002 (24 Tahun 4 Bulan 12 Hari), Tgl Lahir KTP :15-08-2002 (24 Tahun 4 Bulan 12 Hari)",
+    "Wanita",
+    "HASIL VERIFIKASI",
+    "Verifikasi oleh FIONA ANANOVA ALEXANDRA 27-12-2026 15:32 MS",
+    "Belum dilakukan supervisi",
+  ].join("\n");
+
+  const extractResp = await hMs.sendMessage({ type: "EXTRACT_SSCASN_DATA" });
+  assert.equal(extractResp.ok, true);
+  assert.deepEqual({ ...extractResp.data.verif_info }, {
+    is_selesai: true,
+    status_badge: "SELESAI - MS",
+    oleh: "FIONA ANANOVA ALEXANDRA",
+    waktu: "27-12-2026 15:32",
+    hasil: "MS",
+  });
+
+  await hMs.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "1502025508020006",
+    applicantNama: "REGINA RIANDANI",
+    applicantTglLahir: "2002-08-15",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  const cardMs = hMs.document.getElementById("verdok-pdf-inspector");
+  const begalanBoxMs = cardMs.querySelector('[data-verdok-fi-applicant-field="begalan_info"]');
+  assert.ok(begalanBoxMs, "Must render begalan_info banner for SELESAI - MS");
+  assert.ok(begalanBoxMs.classList.contains("is-ms"));
+  assert.equal(
+    begalanBoxMs.querySelector(".verdok-fi-begalan-text").textContent,
+    "Begalan dari FIONA ANANOVA ALEXANDRA 27-12-2026 15:32"
+  );
+  const statusMs = begalanBoxMs.querySelector('[data-verdok-fi-applicant-field="begalan_status"]');
+  assert.ok(statusMs);
+  assert.equal(statusMs.textContent, "MS");
+  assert.ok(statusMs.classList.contains("is-ms"));
+
+  // 2. Finished TMS case (without calling EXTRACT_SSCASN_DATA first — live DOM fallback)
+  const hTms = createHarness();
+  hTms.document.body.innerText = [
+    "#3038126325099999 Verifikasi Administrasi",
+    "BUDI SANTOSO",
+    "27-12-2026",
+    "SELESAI - TMS",
+    "3201011405010099 - BANDUNG, Tgl Lahir Ijazah :14-05-2001",
+    "HASIL VERIFIKASI",
+    "Verifikasi oleh AHMAD FAUZI 27-12-2026 16:10 TMS",
+    "Belum dilakukan supervisi",
+  ].join("\n");
+
+  await hTms.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405010099",
+    applicantNama: "BUDI SANTOSO",
+    applicantTglLahir: "2001-05-14",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "TMS", title: "Tidak valid" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+
+  const begalanBoxTms = hTms.document
+    .getElementById("verdok-pdf-inspector")
+    .querySelector('[data-verdok-fi-applicant-field="begalan_info"]');
+  assert.ok(begalanBoxTms, "Must render begalan_info banner for SELESAI - TMS");
+  assert.ok(begalanBoxTms.classList.contains("is-tms"));
+  assert.equal(
+    begalanBoxTms.querySelector(".verdok-fi-begalan-text").textContent,
+    "Begalan dari AHMAD FAUZI 27-12-2026 16:10"
+  );
+  assert.equal(
+    begalanBoxTms.querySelector('[data-verdok-fi-applicant-field="begalan_status"]').textContent,
+    "TMS"
+  );
+
+  // 3. Fallback when badge exists without parseable Verifikasi oleh line
+  const hFallback = createHarness();
+  hFallback.document.body.innerText = [
+    "#3038126325098888 Verifikasi Administrasi",
+    "SITI AMINAH",
+    "27-12-2026",
+    "SELESAI - MS",
+  ].join("\n");
+  await hFallback.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011405018888",
+    applicantNama: "SITI AMINAH",
+    applicantTglLahir: "2000-01-01",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  const begalanFallback = hFallback.document
+    .getElementById("verdok-pdf-inspector")
+    .querySelector('[data-verdok-fi-applicant-field="begalan_info"]');
+  assert.ok(begalanFallback, "Must still render fallback notice when SELESAI - MS badge exists");
+  assert.equal(
+    begalanFallback.querySelector(".verdok-fi-begalan-text").textContent,
+    "Begalan dari (SELESAI - MS)"
+  );
+  assert.equal(
+    begalanFallback.querySelector('[data-verdok-fi-applicant-field="begalan_status"]').textContent,
+    "MS"
+  );
+});
+
+test("floating inspector hides Begalan dari info on KOREKSI and fresh unverified pages", async () => {
+  // 1. KOREKSI page must NOT show Begalan dari
+  const hKor = createHarness();
+  hKor.document.body.innerText = [
+    "#3038119944482961 Verifikasi Administrasi",
+    "RIZQI BAYU MUTADHO",
+    "29-11-2026",
+    "KOREKSI",
+    "3578113103980004 - SURABAYA, Tgl Lahir Ijazah :31-03-1998",
+    "HASIL VERIFIKASI",
+    "Verifikasi oleh IHZA AHMAD ABROR AMRULLAH 07-12-2026 10:22 TMS",
+    "Supervisi oleh MOHAMMAD AQSHAL FAKHRI 17-12-2026 05:52 Butuh Koreksi",
+    "Alasan tidak lulus supervisi : tolong periksa lagi",
+  ].join("\n");
+  await hKor.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3578113103980004",
+    applicantNama: "RIZQI BAYU MUTADHO",
+    applicantTglLahir: "1998-03-31",
+    jenjang: "S-1",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip", findings: [{ severity: "WARN", title: "Cek" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  assert.equal(
+    hKor.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="begalan_info"]'),
+    null,
+    "Must NOT render begalan_info on KOREKSI pages"
+  );
+
+  // 2. Fresh unverified page must NOT show Begalan dari
+  const hFresh = createHarness();
+  hFresh.document.body.innerText = [
+    "#3038119944481111 Verifikasi Administrasi",
+    "PELAMAR BARU",
+    "27-12-2026",
+    "3578113103990001 - JAKARTA, Tgl Lahir Ijazah :01-01-2000",
+    "HASIL VERIFIKASI",
+    "Belum dilakukan verifikasi",
+  ].join("\n");
+  await hFresh.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3578113103990001",
+    applicantNama: "PELAMAR BARU",
+    applicantTglLahir: "2000-01-01",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: {
+      transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  assert.equal(
+    hFresh.document.getElementById("verdok-pdf-inspector").querySelector('[data-verdok-fi-applicant-field="begalan_info"]'),
+    null,
+    "Must NOT render begalan_info on unverified pages"
+  );
+});
+
+test("floating inspector parses multiline, colon, dot-time, and spaced DOM child nodes for Begalan dari", async () => {
+  // 1. Multiline innerText (Angular flex/block divs split across lines)
+  const hMulti = createHarness();
+  hMulti.document.body.innerText = [
+    "#3038126325094582 Verifikasi Administrasi",
+    "FARHAN MAULANA",
+    "27-12-2026",
+    "SELESAI - MS",
+    "3201013003070001 - JAKARTA, Tgl Lahir Ijazah :30-03-2007",
+    "HASIL VERIFIKASI",
+    "Verifikasi oleh",
+    "FIONA ANANOVA ALEXANDRA",
+    "27-12-2026",
+    "15:32",
+    "MS",
+    "Belum dilakukan supervisi",
+  ].join("\n");
+  await hMulti.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201013003070001",
+    applicantNama: "FARHAN MAULANA",
+    applicantTglLahir: "2007-03-30",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: { transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] } },
+    tmsTemplates: RULES.tms_templates,
+  });
+  const boxMulti = hMulti.document
+    .getElementById("verdok-pdf-inspector")
+    .querySelector('[data-verdok-fi-applicant-field="begalan_info"]');
+  assert.ok(boxMulti);
+  assert.equal(
+    boxMulti.querySelector(".verdok-fi-begalan-text").textContent,
+    "Begalan dari FIONA ANANOVA ALEXANDRA 27-12-2026 15:32"
+  );
+  assert.equal(boxMulti.querySelector('[data-verdok-fi-applicant-field="begalan_status"]').textContent, "MS");
+
+  // 2. innerText omits Verifikasi oleh, while sibling DOM child nodes contain it without spaces
+  const hDom = createHarness();
+  hDom.document.body.innerText = [
+    "#3038126325094582 Verifikasi Administrasi",
+    "FARHAN MAULANA",
+    "SELESAI - MS",
+  ].join("\n");
+  const hasilWrap = hDom.document.createElement("div");
+  const makeTextEl = (tag, text) => {
+    const el = hDom.document.createElement(tag);
+    el.textContent = text;
+    return el;
+  };
+  hasilWrap.appendChild(makeTextEl("span", "Verifikasi oleh"));
+  hasilWrap.appendChild(makeTextEl("strong", "FIONA ANANOVA ALEXANDRA"));
+  hasilWrap.appendChild(makeTextEl("span", "27/12/2026 15.32"));
+  hasilWrap.appendChild(makeTextEl("span", "Memenuhi Syarat"));
+  hDom.document.body.appendChild(hasilWrap);
+
+  await hDom.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201013003070002",
+    applicantNama: "FARHAN MAULANA",
+    applicantTglLahir: "2007-03-30",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: { transkrip: { docType: "transkrip_slta", findings: [{ severity: "MS", title: "OK" }] } },
+    tmsTemplates: RULES.tms_templates,
+  });
+  const boxDom = hDom.document
+    .getElementById("verdok-pdf-inspector")
+    .querySelector('[data-verdok-fi-applicant-field="begalan_info"]');
+  assert.ok(boxDom);
+  assert.equal(
+    boxDom.querySelector(".verdok-fi-begalan-text").textContent,
+    "Begalan dari FIONA ANANOVA ALEXANDRA 27/12/2026 15.32"
+  );
+  assert.equal(boxDom.querySelector('[data-verdok-fi-applicant-field="begalan_status"]').textContent, "MS");
+
+  // 3. SELESAI - TMS multiline + Alasan tidak lulus verifikasi (no KOREKSI)
+  const hTmsMulti = createHarness();
+  hTmsMulti.document.body.innerText = [
+    "#3038126325091111 Verifikasi Administrasi",
+    "ISMAIL",
+    "27-12-2026",
+    "SELESAI - TMS",
+    "3201011503050001 - JAKARTA, Tgl Lahir Ijazah :15-03-2005",
+    "HASIL VERIFIKASI",
+    "Verifikasi oleh :",
+    "AHMAD FAUZI",
+    "27-12-2026 16.45 WIB",
+    "TMS",
+    "Alasan tidak lulus verifikasi :",
+    "Dokumen tidak terbaca",
+    "Belum dilakukan supervisi",
+  ].join("\n");
+  await hTmsMulti.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011503050001",
+    applicantNama: "ISMAIL",
+    applicantTglLahir: "2005-03-15",
+    jenjang: "SLTA",
+    formasi: "Umum",
+    mode: "replace",
+    docs: { transkrip: { docType: "transkrip_slta", findings: [{ severity: "TMS", title: "Cek" }] } },
+    tmsTemplates: RULES.tms_templates,
+  });
+  const boxTmsMulti = hTmsMulti.document
+    .getElementById("verdok-pdf-inspector")
+    .querySelector('[data-verdok-fi-applicant-field="begalan_info"]');
+  assert.ok(boxTmsMulti);
+  assert.ok(boxTmsMulti.classList.contains("is-tms"));
+  assert.equal(
+    boxTmsMulti.querySelector(".verdok-fi-begalan-text").textContent,
+    "Begalan dari AHMAD FAUZI 27-12-2026 16.45 WIB"
+  );
+  assert.equal(boxTmsMulti.querySelector('[data-verdok-fi-applicant-field="begalan_status"]').textContent, "TMS");
+});

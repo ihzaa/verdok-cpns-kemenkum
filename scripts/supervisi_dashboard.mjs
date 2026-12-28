@@ -175,6 +175,62 @@ function saveTokenSafe(token) {
   fs.renameSync(tmp, TOKEN_FILE);
 }
 
+function parseCsvRow(line) {
+  const fields = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      fields.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  fields.push(cur);
+  return fields;
+}
+
+function toExcelSafeCsv(rawCsvText) {
+  const lines = String(rawCsvText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  if (!lines.length) return "\uFEFF";
+  const header = parseCsvRow(lines[0]);
+  const textColIndexes = new Set();
+  header.forEach((col, idx) => {
+    const norm = String(col || "").trim().toLowerCase();
+    if (norm === "nik" || norm === "noregister") textColIndexes.add(idx);
+  });
+
+  const out = [lines[0]];
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const fields = parseCsvRow(line);
+    const formatted = fields.map((val, idx) => {
+      if (textColIndexes.has(idx) && /^\d{8,}$/.test(val)) {
+        return `"=""${val}"""`;
+      }
+      return `"${String(val).replace(/"/g, '""')}"`;
+    });
+    out.push(formatted.join(","));
+  }
+  return "\uFEFF" + out.join("\r\n") + "\r\n";
+}
+
 function listCsvFiles() {
   try {
     return fs
@@ -770,7 +826,8 @@ const DASHBOARD_HTML = `<!doctype html>
       $("csvList").innerHTML = csvs.length
         ? csvs.map((f) => {
             const kb = (f.sizeBytes / 1024).toFixed(1);
-            return '<div class="csv-item"><span><b>' + esc(f.name) + '</b> <span style="color:var(--muted);">(' + kb + ' KB)</span></span><a href="/api/csv/download?file=' + encodeURIComponent(f.name) + '">Download CSV</a></div>';
+            const enc = encodeURIComponent(f.name);
+            return '<div class="csv-item"><span><b>' + esc(f.name) + '</b> <span style="color:var(--muted);">(' + kb + ' KB)</span></span><span style="display:flex;gap:10px;white-space:nowrap;"><a href="/api/csv/download?file=' + enc + '&excel=1">Excel/Calc</a><a href="/api/csv/download?file=' + enc + '" style="color:var(--muted);">CSV Raw</a></span></div>';
           }).join("")
         : '<div class="msg">Belum ada file audit CSV.</div>';
     } catch {
@@ -916,6 +973,19 @@ const server = http.createServer(async (req, res) => {
       const fullPath = path.join(DATA_DIR, safeName);
       if (!fs.existsSync(fullPath)) {
         sendJson(res, 404, { ok: false, error: "File tidak ditemukan." });
+        return;
+      }
+      const isExcel = u.searchParams.get("excel") === "1";
+      if (isExcel) {
+        const raw = fs.readFileSync(fullPath, "utf8");
+        const safeCsv = toExcelSafeCsv(raw);
+        const dlName = safeName.replace(/\.csv$/i, "-excel.csv");
+        res.writeHead(200, {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": `attachment; filename="${dlName}"`,
+          "cache-control": "no-store",
+        });
+        res.end(safeCsv);
         return;
       }
       res.writeHead(200, {

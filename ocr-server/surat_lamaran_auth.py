@@ -1343,25 +1343,43 @@ def _detect_signature_in_roi(
     if int(color_eval_mask.sum()) < 15:
         color_eval_mask = sig_mask
 
+    hue_ink = roi_hsv[:, :, 0][color_eval_mask > 0]
     sat_ink = roi_hsv[:, :, 1][color_eval_mask > 0]
     val_ink = roi_hsv[:, :, 2][color_eval_mask > 0]
     colored_ink_ratio = float(np.mean((sat_ink > 62) & (val_ink > 42))) if sat_ink.size else 0.0
+    # OpenCV HSV H is 0..179; blue ballpoint / gel pen ink sits in 90..135.
+    # Require sat > 75 & val > 45 so gray / muted cool-gray shadows are NOT flagged as blue ink.
+    blue_ink_ratio = (
+        float(np.mean((hue_ink >= 90) & (hue_ink <= 135) & (sat_ink > 75) & (val_ink > 45)))
+        if sat_ink.size
+        else 0.0
+    )
+    is_blue_ink = blue_ink_ratio >= 0.28
 
     sig_bbox = [int(sx0), int(sy0), int(sx1), int(sy1)]
-    if colored_ink_ratio >= 0.28:
+    if is_blue_ink or colored_ink_ratio >= 0.28:
+        ev = (
+            f"blue_pen_ink(ratio={blue_ink_ratio:.2f},colored={colored_ink_ratio:.2f},px={ink_px})"
+            if is_blue_ink
+            else f"colored_pen_ink(ratio={colored_ink_ratio:.2f},px={ink_px})"
+        )
         return {
             "detected": True,
             "kind": "ttd_basah",
             "ink_color": "non_black",
+            "is_blue_ink": is_blue_ink,
+            "blue_ink_ratio": round(blue_ink_ratio, 3),
             "confidence": "low",
             "bbox": sig_bbox,
-            "evidence": [f"colored_pen_ink(ratio={colored_ink_ratio:.2f},px={ink_px})"],
+            "evidence": [ev],
         }
 
     return {
         "detected": True,
         "kind": "ttd_basah",
         "ink_color": "black",
+        "is_blue_ink": False,
+        "blue_ink_ratio": round(blue_ink_ratio, 3),
         "confidence": "high",
         "bbox": sig_bbox,
         "evidence": [f"black_ink_strokes(px={ink_px},w={w_frac:.3f},h={h_frac:.3f},comp={kept_components})"],

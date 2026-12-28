@@ -449,7 +449,7 @@ test("rules_engine parsePdfPageCountFromBytes accurately counts uncompressed PDF
   assert.equal(engine.parsePdfPageCountFromBytes(notPdf), null);
 });
 
-test("sidepanel.html renders S-1 TMS Hunt controls hidden by default with master OFF, Missing Transkrip ON, and legacy sub-checks OFF", () => {
+test("sidepanel.html renders S-1 TMS Hunt controls hidden by default with master OFF, Missing Transkrip ON, and other sub-checks OFF", () => {
   assert.match(sidepanelHtml, /id="wrapS1TmsHunt"[^>]*class="[^"]*\bhidden\b/);
   assert.match(sidepanelHtml, /id="chkS1TmsHunt"\s+type="checkbox"/);
   assert.doesNotMatch(sidepanelHtml, /id="chkS1TmsHunt"\s+type="checkbox"\s+checked/);
@@ -459,6 +459,8 @@ test("sidepanel.html renders S-1 TMS Hunt controls hidden by default with master
   assert.doesNotMatch(sidepanelHtml, /id="chkS1TmsHunt1Page"\s+type="checkbox"\s+checked/);
   assert.match(sidepanelHtml, /id="chkS1TmsHuntBiodata"\s+type="checkbox"/);
   assert.doesNotMatch(sidepanelHtml, /id="chkS1TmsHuntBiodata"\s+type="checkbox"\s+checked/);
+  assert.match(sidepanelHtml, /id="chkS1TmsHuntLamaran"\s+type="checkbox"/);
+  assert.doesNotMatch(sidepanelHtml, /id="chkS1TmsHuntLamaran"\s+type="checkbox"\s+checked/);
   assert.match(sidepanelHtml, /id="s1TmsHuntCounterBadge"/);
 });
 
@@ -540,6 +542,7 @@ function buildSidepanelHuntHarness({ initialStorage = {}, onMessage, onFetch, ru
       if (id === "chkS1TmsHuntMissingTranskrip") el.checked = true;
       if (id === "chkS1TmsHunt1Page") el.checked = false;
       if (id === "chkS1TmsHuntBiodata") el.checked = false;
+      if (id === "chkS1TmsHuntLamaran") el.checked = false;
       if (id === "wrapS1TmsHunt" || id === "wrapS1TmsHuntOptions") el.classList.add("hidden");
       if (id === "chkS1MsHunt") el.checked = false;
       if (id === "chkS1MsHuntStrictProdiIpk") el.checked = true;
@@ -1101,6 +1104,7 @@ test("S-1 TMS Hunt: list exhaustion auto-refreshes SSCASN to keep looping, fail-
   hSafe.toggleCheckbox("chkS1TmsHuntMissingTranskrip", false);
   hSafe.toggleCheckbox("chkS1TmsHunt1Page", false);
   hSafe.toggleCheckbox("chkS1TmsHuntBiodata", false);
+  hSafe.toggleCheckbox("chkS1TmsHuntLamaran", false);
   await hSafe.clickBtn("btnToggleAutoSlta"); // start again
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(hSafe.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0);
@@ -3652,4 +3656,234 @@ test("S-1 TMS Hunt fallback_full: when initial Transkrip probe fails transiently
   assert.equal(exitsB2, 0, "fallback_full finding TMS 2o MUST stop (not unlock)");
   assert.equal(hB.soundEvents[0]?.kind, "tms_found");
   assert.match(hB.getEl("autoSltaStatus").textContent, /TARGET TMS DITEMUKAN.*Hanya Bukti Akreditasi/i);
+});
+
+test("S-1 TMS Hunt Lamaran-only: hits TTD missing (2h), blue/non-black ink (2i), missing meterai (2j), format/point TMS (2e) WITHOUT touching Transkrip, and skips clean Lamaran", async () => {
+  const cases = [
+    {
+      nik: "3273011910993001",
+      name: "clean_skip",
+      expected: "skip",
+      slOcr: makeStrictLamaranResp("3273011910993001"),
+    },
+    {
+      nik: "3273011910993002",
+      name: "missing_ttd_2h",
+      expected: "hit",
+      matchText: /Tanda Tangan Pelamar Tidak Terdeteksi/i,
+      slOcr: makeStrictLamaranResp("3273011910993002", {
+        findings: [{ severity: "WARN", title: "Tanda Tangan Pelamar Tidak Terdeteksi / Kurang Jelas", tms_id: "2h" }],
+      }),
+    },
+    {
+      nik: "3273011910993003",
+      name: "blue_ink_2i",
+      expected: "hit",
+      matchText: /Tinta Biru/i,
+      slOcr: makeStrictLamaranResp("3273011910993003", {
+        surat_lamaran_auth: { signature: { detected: true, kind: "ttd_basah", ink_color: "non_black", is_blue_ink: true, blue_ink_ratio: 0.72, confidence: "low" } },
+        findings: [{ severity: "WARN", title: "Indikasi Tanda Tangan Bukan Tinta Hitam", tms_id: "2i" }],
+      }),
+    },
+    {
+      nik: "3273011910993006",
+      name: "gray_non_blue_2i_skip",
+      expected: "skip",
+      slOcr: makeStrictLamaranResp("3273011910993006", {
+        surat_lamaran_auth: { signature: { detected: true, kind: "ttd_basah", ink_color: "non_black", is_blue_ink: false, blue_ink_ratio: 0.02, confidence: "low" } },
+        findings: [{ severity: "WARN", title: "Indikasi Tanda Tangan Bukan Tinta Hitam", tms_id: "2i" }],
+      }),
+    },
+    {
+      nik: "3273011910993004",
+      name: "missing_meterai_2j",
+      expected: "hit",
+      matchText: /Meterai/i,
+      slOcr: makeStrictLamaranResp("3273011910993004", {
+        findings: [{ severity: "WARN", title: "Meterai / e-Meterai Belum Terkonfirmasi Akurat", tms_id: "2j" }],
+      }),
+    },
+    {
+      nik: "3273011910993005",
+      name: "points_tms_2e",
+      expected: "hit",
+      matchText: /Poin Surat Pernyataan/i,
+      slOcr: makeStrictLamaranResp("3273011910993005", {
+        findings: [{ severity: "TMS", title: "Poin Surat Pernyataan Tidak Lengkap (TMS 2e)", tms_id: "2e" }],
+      }),
+    },
+  ];
+
+  for (const tc of cases) {
+    let curNik = tc.nik;
+    let trAnalyzeCalls = 0;
+    let slAnalyzeCalls = 0;
+    let trOpenCalls = 0;
+    let exits = 0;
+    const h = buildSidepanelHuntHarness({
+      initialStorage: {
+        autoMode: "s1",
+        s1TmsHuntEnabled: true,
+        s1TmsHuntMissingTranskrip: false,
+        s1TmsHunt1Page: false,
+        s1TmsHuntBiodata: false,
+        s1TmsHuntLamaran: true,
+      },
+      onMessage: async (msg) => {
+        if (msg.type === "GET_SSCASN_PAGE_STATE") {
+          if (!curNik) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+          return {
+            ok: true,
+            state: {
+              pageType: "detail",
+              detailReady: true,
+              applicantKey: curNik,
+              isS1Detail: true,
+              pageData: makeS1DetailData({ nik: tc.nik }),
+            },
+          };
+        }
+        if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+          if (/Transkrip/i.test(msg.buttonText)) trOpenCalls += 1;
+          return {
+            ok: true,
+            base64: PDF_2_PAGE_B64,
+            contentType: "application/pdf",
+            sourceUrl: `blob:https://sscasn/${tc.nik}-${msg.buttonText}`,
+          };
+        }
+        if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+        if (msg.type === "EXIT_DETAIL_TO_LIST") {
+          exits += 1;
+          curNik = "";
+          return { ok: true, method: "unlock", nik: tc.nik };
+        }
+        return { ok: true };
+      },
+      onFetch: async (url, init) => {
+        if (url.endsWith("/analyze")) {
+          const dt = init?.body?.get?.("doc_type");
+          if (dt === "transkrip") {
+            trAnalyzeCalls += 1;
+            return { ok: true, json: async () => makeStrictTranskripResp(tc.nik, { page_count: 2 }) };
+          }
+          if (dt === "surat_lamaran") {
+            slAnalyzeCalls += 1;
+            return { ok: true, json: async () => tc.slOcr };
+          }
+          if (dt === "ktp") return { ok: true, json: async () => makeStrictKtpResp(tc.nik) };
+        }
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+    });
+    await h.waitInit();
+    await h.clickBtn("btnToggleAutoSlta");
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(slAnalyzeCalls, 1, `${tc.name}: must analyze Surat Lamaran exactly once (reusing OCR on HIT)`);
+    if (tc.expected === "skip") {
+      assert.equal(trOpenCalls, 0, `${tc.name}: Lamaran-only skip must NOT open Transkrip`);
+      assert.equal(trAnalyzeCalls, 0, `${tc.name}: Lamaran-only skip must NOT OCR Transkrip`);
+      assert.equal(exits, 1, `${tc.name}: clean Lamaran must auto-unlock`);
+      assert.equal(h.soundEvents.length, 0, `${tc.name}: clean Lamaran skip must stay silent`);
+    } else {
+      assert.equal(exits, 0, `${tc.name}: must stop on Lamaran TMS HIT`);
+      assert.equal(h.soundEvents[0]?.kind, "tms_found", `${tc.name}: must chime tms_found`);
+      assert.match(h.getEl("autoSltaStatus").textContent, tc.matchText);
+    }
+  }
+});
+
+test("S-1 TMS Hunt combined Missing Transkrip + Lamaran: hits 2o early without opening Lamaran, hits blue-ink Lamaran after clean 2p Transkrip reusing both OCRs, and skips when both clean", async () => {
+  const runCase = async ({ nik, trOcr, slOcr }) => {
+    let curNik = nik;
+    let trAnalyze = 0;
+    let slAnalyze = 0;
+    let exits = 0;
+    const h = buildSidepanelHuntHarness({
+      initialStorage: {
+        autoMode: "s1",
+        s1TmsHuntEnabled: true,
+        s1TmsHuntMissingTranskrip: true,
+        s1TmsHunt1Page: false,
+        s1TmsHuntBiodata: false,
+        s1TmsHuntLamaran: true,
+      },
+      onMessage: async (msg) => {
+        if (msg.type === "GET_SSCASN_PAGE_STATE") {
+          if (!curNik) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+          return {
+            ok: true,
+            state: {
+              pageType: "detail",
+              detailReady: true,
+              applicantKey: curNik,
+              isS1Detail: true,
+              pageData: makeS1DetailData({ nik }),
+            },
+          };
+        }
+        if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+          return { ok: true, base64: PDF_2_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${nik}-${msg.buttonText}` };
+        }
+        if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+        if (msg.type === "EXIT_DETAIL_TO_LIST") { exits += 1; curNik = ""; return { ok: true, method: "unlock", nik }; }
+        return { ok: true };
+      },
+      onFetch: async (url, init) => {
+        if (url.endsWith("/analyze")) {
+          const dt = init?.body?.get?.("doc_type");
+          if (dt === "transkrip") { trAnalyze += 1; return { ok: true, json: async () => trOcr }; }
+          if (dt === "surat_lamaran") { slAnalyze += 1; return { ok: true, json: async () => slOcr }; }
+          if (dt === "ktp") return { ok: true, json: async () => makeStrictKtpResp(nik) };
+        }
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+    });
+    await h.waitInit();
+    await h.clickBtn("btnToggleAutoSlta");
+    await new Promise((r) => setTimeout(r, 40));
+    return { trAnalyze, slAnalyze, exits, sounds: h.soundEvents.slice(), status: h.getEl("autoSltaStatus").textContent };
+  };
+
+  // 1) Transkrip missing (2o) -> HIT Transkrip directly without double OCR
+  const r2o = await runCase({
+    nik: "3273011910993101",
+    trOcr: {
+      ok: true,
+      doc_type: "transkrip",
+      page_count: 2,
+      checks: { transkrip_missing: true, akred_present: true, transkrip_pages: [], akreditasi_pages: [0, 1] },
+      findings: [{ severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2o" }],
+    },
+    slOcr: makeStrictLamaranResp("3273011910993101"),
+  });
+  assert.equal(r2o.exits, 0);
+  assert.equal(r2o.trAnalyze, 1);
+  assert.equal(r2o.sounds[0]?.kind, "tms_found");
+  assert.match(r2o.status, /Hanya Bukti Akreditasi/i);
+
+  // 2) Clean 2p Transkrip + blue-ink Lamaran -> HIT Lamaran, reusing BOTH OCRs (1 each!)
+  const rBlue = await runCase({
+    nik: "3273011910993102",
+    trOcr: makeStrictTranskripResp("3273011910993102", { page_count: 2 }),
+    slOcr: makeStrictLamaranResp("3273011910993102", {
+      surat_lamaran_auth: { signature: { detected: true, kind: "ttd_basah", ink_color: "non_black", is_blue_ink: true, blue_ink_ratio: 0.65, confidence: "low" } },
+      findings: [{ severity: "WARN", title: "Indikasi Tanda Tangan Bukan Tinta Hitam", tms_id: "2i" }],
+    }),
+  });
+  assert.equal(rBlue.exits, 0);
+  assert.equal(rBlue.trAnalyze, 1);
+  assert.equal(rBlue.slAnalyze, 1);
+  assert.equal(rBlue.sounds[0]?.kind, "tms_found");
+  assert.match(rBlue.status, /Tinta Biru/i);
+
+  // 3) Both clean -> auto-unlock silently
+  const rClean = await runCase({
+    nik: "3273011910993103",
+    trOcr: makeStrictTranskripResp("3273011910993103", { page_count: 2 }),
+    slOcr: makeStrictLamaranResp("3273011910993103"),
+  });
+  assert.equal(rClean.exits, 1);
+  assert.equal(rClean.sounds.length, 0);
 });

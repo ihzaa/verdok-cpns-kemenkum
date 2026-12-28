@@ -214,6 +214,8 @@ def _make_surat_lamaran_scanned_pdf(
         _draw_signature(target_img, sig_x, my + 12, color=(20, 20, 20), thickness=3)
     elif sig_kind == "blue":
         _draw_signature(target_img, sig_x, my + 12, color=(215, 75, 20), thickness=3)
+    elif sig_kind == "gray":
+        _draw_signature(target_img, sig_x, my + 12, color=(115, 118, 122), thickness=3)
     elif sig_kind == "dot":
         _draw_signature(target_img, sig_x, my + 12, color=(20, 20, 20), style="dot")
     elif sig_kind == "hline":
@@ -480,8 +482,18 @@ class TestSuratLamaranAuth(unittest.TestCase):
         res = analyze_bytes(pdf, "sl_blue_pen.pdf", "surat_lamaran", "Umum", 8, self.ref)
         auth = res.get("surat_lamaran_auth") or {}
         self.assertEqual(auth["signature"]["ink_color"], "non_black", f"Blue pen must be flagged non_black: {auth}")
+        self.assertTrue(auth["signature"]["is_blue_ink"], f"Blue pen must set is_blue_ink=True: {auth}")
+        self.assertGreaterEqual(auth["signature"]["blue_ink_ratio"], 0.28)
         self.assertFalse(auth.get("eligible_auto_valid"))
         self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "2i" for f in res["findings"]))
+
+    def test_gray_signature_is_not_flagged_as_blue_ink(self):
+        pdf = _make_surat_lamaran_scanned_pdf(meterai_kind="tempel", sig_kind="gray")
+        res = analyze_bytes(pdf, "sl_gray_pen.pdf", "surat_lamaran", "Umum", 8, self.ref)
+        auth = res.get("surat_lamaran_auth") or {}
+        self.assertFalse(auth["signature"].get("is_blue_ink"), f"Gray pen must NOT be flagged blue: {auth}")
+        self.assertEqual(auth["signature"]["ink_color"], "black", f"Gray pen should stay black/MS: {auth}")
+        self.assertFalse(any(f["tms_id"] == "2i" for f in res["findings"]))
 
     def test_plain_blue_office_stamp_not_accepted_as_meterai(self):
         pdf = _make_surat_lamaran_scanned_pdf(meterai_kind="blue_stamp", sig_kind="black")

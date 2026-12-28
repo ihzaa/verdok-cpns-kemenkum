@@ -142,6 +142,7 @@ function buildSidepanelSoundHarness({ initialStorage = {}, onMessage, onFetch })
       if (id === "chkS1TmsHuntMissingTranskrip") el.checked = true;
       if (id === "chkS1TmsHunt1Page") el.checked = false;
       if (id === "chkS1TmsHuntBiodata") el.checked = false;
+      if (id === "chkS1TmsHuntLamaran") el.checked = false;
       if (id === "wrapS1TmsHunt" || id === "wrapS1TmsHuntOptions") el.classList.add("hidden");
       if (id === "chkS1MsHunt") el.checked = false;
       if (id === "chkS1MsHuntStrictProdiIpk") el.checked = true;

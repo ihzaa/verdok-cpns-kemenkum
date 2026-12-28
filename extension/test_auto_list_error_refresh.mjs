@@ -1190,7 +1190,7 @@ test("content.js MutationObserver fast-claim respects unhandled listError, pendi
 test("content.js GET_SSCASN_PAGE_STATE({ autoClaim: true }) claims top S-1 card in single roundtrip", async () => {
   const s1Nik = "3317106207030555";
   const body = new StubEl("body", {
-    innerText: "Filter Data: Jabatan: Analis Hukum Ahli Pertama Jenis Formasi: UMUM",
+    innerText: "Filter Data: Status: BELUM_VERIFIKASI Jabatan: Analis Hukum Ahli Pertama Jenis Formasi: UMUM",
   });
   const c1 = new StubEl("div", {
     className: "verdok-card-umum",

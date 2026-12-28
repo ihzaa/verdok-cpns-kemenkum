@@ -7984,7 +7984,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           autoSltaAwaitingRefreshUntil = 0;
           autoSltaButtonWaitStartedAt = 0;
           const filterLabel = isS1
-            ? `${getActiveS1TargetLabel()} + Umum`
+            ? `S-1 (Status: BELUM_VERIFIKASI + ${getActiveS1TargetLabel()} + Umum)`
             : "SLTA (Status: BELUM_VERIFIKASI + Pengadministrasi Perkantoran + Umum)";
           if (!autoSltaFilterAppliedOnList) {
             autoSltaFilterAppliedOnList = true;

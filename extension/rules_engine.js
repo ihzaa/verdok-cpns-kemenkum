@@ -1308,6 +1308,8 @@
       pageCount >= 2 && (Boolean(checks.any_page_blurry) || Boolean(checks.has_sparse_extra_page));
     const akredInlineMsOk =
       !checks.akred_present && checks.akred_inline_ms === true && !extraPageBlocked;
+    const akredInlineOverrideMs =
+      checks.akred_present && checks.akred_inline_override_ms === true;
     const akredPtnMsOk =
       !checks.akred_present && !akredInlineMsOk && checks.akred_ptn_ms === true && !extraPageBlocked;
     const akredLookupMsOk =
@@ -1349,7 +1351,9 @@
 
     if (checks.akred_present) {
       const akredOnlineOverrideMs =
-        checks.akred_lookup_ms === true || checks.akred_ptn_ms === true;
+        checks.akred_lookup_ms === true ||
+        checks.akred_ptn_ms === true ||
+        akredInlineOverrideMs;
       if (!akredOnlineOverrideMs) {
         if (!checks.akred_pt_ok && !checks.akred_prodi_ok) {
           return { allow: false, reason: "Bukti Akreditasi Perguruan Tinggi (PT) maupun Program Studi belum terkonfirmasi." };
@@ -1379,7 +1383,7 @@
           };
         }
       }
-      if (checks.akred_pt_matches_ref === false) {
+      if (!akredInlineOverrideMs && checks.akred_pt_matches_ref === false) {
         return {
           allow: false,
           reason: "Nama Perguruan Tinggi pada bukti Akreditasi berbeda dengan riwayat pendidikan SSCASN (cek visual 4a).",
@@ -1391,7 +1395,7 @@
           reason: "Nama Perguruan Tinggi pada bukti Akreditasi belum terkonfirmasi cocok dengan SSCASN (cek visual 4a).",
         };
       }
-      if (checks.akred_prodi_matches_ref === false) {
+      if (!akredInlineOverrideMs && checks.akred_prodi_matches_ref === false) {
         return {
           allow: false,
           reason: "Program Studi pada bukti Akreditasi berbeda dengan Prodi yang dilamar (cek visual 4d).",
@@ -1434,7 +1438,7 @@
       ? "TTE/QR"
       : `toleransi tanpa cap basah (${checks.cap_basah_exempt_pt})`;
     let akredLabel;
-    if (akredInlineMsOk) {
+    if (akredInlineMsOk || akredInlineOverrideMs) {
       akredLabel = "Akreditasi Inline (Transkrip)";
     } else if (akredPtnMsOk || (checks.akred_present && checks.akred_ptn_ms === true)) {
       akredLabel = `Akreditasi PTN (${checks.pt_matched_name || checks.pt_category || "Negeri"})`;
@@ -1976,21 +1980,24 @@
       }
 
       if (checks.akred_present) {
-        if (!String(perguruanTinggiRef || "").trim()) {
+        const akredInlineOverrideMs = checks.akred_inline_override_ms === true;
+        if (!akredInlineOverrideMs && !String(perguruanTinggiRef || "").trim()) {
           return {
             ok: false,
             reason: "Nama Perguruan Tinggi pada SSCASN kosong — wajib ada untuk memverifikasi Akreditasi.",
           };
         }
         const akredOnlineOverrideMs =
-          checks.akred_lookup_ms === true || checks.akred_ptn_ms === true;
-        if (checks.akred_pt_matches_ref === false) {
+          checks.akred_lookup_ms === true ||
+          checks.akred_ptn_ms === true ||
+          akredInlineOverrideMs;
+        if (!akredInlineOverrideMs && checks.akred_pt_matches_ref === false) {
           return {
             ok: false,
             reason: "Nama Perguruan Tinggi pada bukti Akreditasi berbeda dengan riwayat pendidikan SSCASN.",
           };
         }
-        if (checks.akred_prodi_matches_ref === false) {
+        if (!akredInlineOverrideMs && checks.akred_prodi_matches_ref === false) {
           return {
             ok: false,
             reason: "Program Studi pada bukti Akreditasi berbeda dengan Prodi yang dilamar.",

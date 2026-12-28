@@ -1895,3 +1895,52 @@ test("checkProdi understands unambiguous T./Tek./Tekn. abbreviations as Teknik w
     true
   );
 });
+
+test("evaluateS1TranskripAutoValid and evaluateS1StrictMsTranskrip allow inline Terakreditasi override even when attached akred page is incomplete/mismatched", () => {
+  const makeOverrideInputs = (overrideFlag) => {
+    const inp = makeCleanS1Inputs();
+    inp.perguruanTinggiRef = "";
+    inp.prodiOcrCheck = { severity: "MS", title: "Prodi OCR MS", detail: "OK", tms_id: "" };
+    inp.transkripData.page_count = 2;
+    inp.transkripData.checks = {
+      ...inp.transkripData.checks,
+      akred_present: true,
+      akred_pt_ok: false,
+      akred_prodi_ok: false,
+      akred_source_ok: false,
+      akred_grad_exact: false,
+      akred_validity: "expired_or_mismatch",
+      akred_pt_checked: true,
+      akred_pt_matches_ref: false,
+      akred_prodi_checked: true,
+      akred_prodi_matches_ref: false,
+      akred_inline_detected: true,
+      akred_inline_ms: true,
+      akred_inline_override_ms: overrideFlag,
+      akred_inline_text: "TERAKREDITASI BAN-PT NO.453/SK/BAN-PT/AKRED/PT/XII/2018",
+    };
+    inp.transkripData.findings = [
+      { severity: "MS", title: "Scan Berwarna Terdeteksi pada Transkrip", tms_id: "" },
+      { severity: "MS", title: "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", tms_id: "" },
+    ];
+    return inp;
+  };
+
+  const allowed = engine.evaluateS1TranskripAutoValid(makeOverrideInputs(true));
+  assert.equal(allowed.allow, true, allowed.reason);
+  assert.match(allowed.reason, /Akreditasi Inline/i);
+
+  const strictAllowed = engine.evaluateS1StrictMsTranskrip({
+    ...makeOverrideInputs(true),
+    strictProdiIpk: true,
+  });
+  assert.equal(strictAllowed.ok, true, strictAllowed.reason);
+
+  const blocked = engine.evaluateS1TranskripAutoValid(makeOverrideInputs(false));
+  assert.equal(blocked.allow, false);
+  const strictBlocked = engine.evaluateS1StrictMsTranskrip({
+    ...makeOverrideInputs(false),
+    strictProdiIpk: true,
+  });
+  assert.equal(strictBlocked.ok, false);
+});

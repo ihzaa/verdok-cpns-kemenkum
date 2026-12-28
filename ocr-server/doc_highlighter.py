@@ -1032,13 +1032,14 @@ def build_document_highlights(
             tid_2o = f_2o.get("tms_id") or "2o"
             _add(banner_page, [0.05, 0.015, 0.95, 0.06], "TMS", "page_banner", f"NO TRANSKRIP ({tid_2o})", f_2o["title"])
 
+        f_4a_tms = next((f for f in f_list if f.get("tms_id") in ("4a", "4b") and f.get("severity") == "TMS"), None)
+        has_4a_any = any(f.get("tms_id") == "4a" for f in f_list)
+
         if tr_pages:
             f_bw = next((f for f in f_list if f.get("tms_id") == "3d" and "Hitam-Putih" in (f.get("title") or "")), None)
             if f_bw:
                 _add(tr_pages[0], [0.05, 0.015, 0.95, 0.05], "TMS", "page_banner", "TRANSKRIP B&W (3d)", f_bw["title"])
 
-            f_4a_tms = next((f for f in f_list if f.get("tms_id") in ("4a", "4b") and f.get("severity") == "TMS"), None)
-            has_4a_any = any(f.get("tms_id") == "4a" for f in f_list)
             if f_4a_tms:
                 tid_ak = f_4a_tms.get("tms_id") or "4a"
                 _add(tr_pages[0], [0.05, 0.93, 0.95, 0.98], "TMS", "page_banner", f"AKREDITASI TMS ({tid_ak})", f_4a_tms["title"])
@@ -1054,11 +1055,14 @@ def build_document_highlights(
                     "MS BAN-PT/LAM",
                     chk.get("akred_lookup_detail") or "Terverifikasi online di BAN-PT Bianglala / LAM",
                 )
-            elif not ak_pages and formasi != "Cum Laude" and (
-                (chk.get("akred_inline_ms") and not has_4a_any)
-                or (chk.get("akred_inline_detected") and has_4a_any)
+            elif formasi != "Cum Laude" and (
+                (chk.get("akred_inline_override_ms") and not has_4a_any)
+                or (not ak_pages and chk.get("akred_inline_ms") and not has_4a_any)
+                or (not ak_pages and chk.get("akred_inline_detected") and has_4a_any)
             ):
-                is_ms_inline = bool(chk.get("akred_inline_ms") and not has_4a_any)
+                is_ms_inline = bool(
+                    (chk.get("akred_inline_override_ms") or chk.get("akred_inline_ms")) and not has_4a_any
+                )
                 hl_sev = "MS" if is_ms_inline else "WARN"
                 hl_lbl = "MS Akred Inline" if is_ms_inline else "CEK Akred Inline (4a)"
                 prefer_strong = bool(chk.get("akred_inline_ms"))
@@ -1202,10 +1206,20 @@ def build_document_highlights(
 
         # Accreditation pages highlights
         v_status = chk.get("akred_validity") or ""
-        akred_online_ms = bool(formasi != "Cum Laude" and (chk.get("akred_lookup_ms") or chk.get("akred_ptn_ms")))
+        akred_inline_override_hl = bool(
+            formasi != "Cum Laude" and not f_4a_tms and chk.get("akred_inline_override_ms")
+        )
+        akred_online_ms = bool(
+            formasi != "Cum Laude"
+            and (chk.get("akred_lookup_ms") or chk.get("akred_ptn_ms") or akred_inline_override_hl)
+        )
         v_sev = "MS" if (v_status in ("valid", "jeda") or akred_online_ms) else "WARN"
         if akred_online_ms and v_status not in ("valid", "jeda"):
-            v_lbl = "OK PTN" if chk.get("akred_ptn_ms") else "OK Online BAN-PT"
+            v_lbl = (
+                "OK Akred Inline"
+                if akred_inline_override_hl
+                else ("OK PTN" if chk.get("akred_ptn_ms") else "OK Online BAN-PT")
+            )
         else:
             v_lbl = (
                 "OK Masa Berlaku" if v_status == "valid"
@@ -1218,7 +1232,9 @@ def build_document_highlights(
         prodi_ak_checked = bool(chk.get("akred_prodi_checked"))
         prodi_ak_found = chk.get("akred_prodi_found") or ""
 
-        if pt_ak_match is False:
+        if akred_inline_override_hl:
+            pt_sev, pt_lbl = "MS", "OK Akred Inline"
+        elif pt_ak_match is False:
             pt_sev, pt_lbl = "WARN", "BEDA Kampus Akred (4a)"
         elif pt_ak_match is True:
             pt_sev, pt_lbl = "MS", "OK Kampus Akred"
@@ -1227,7 +1243,9 @@ def build_document_highlights(
         else:
             pt_sev, pt_lbl = "MS", "Kampus Akred"
 
-        if prodi_ak_match is False:
+        if akred_inline_override_hl:
+            pr_sev, pr_lbl = "MS", "OK Akred Inline"
+        elif prodi_ak_match is False:
             pr_sev, pr_lbl = "WARN", "BEDA Prodi Akred (4d)"
         elif prodi_ak_match is True:
             pr_sev, pr_lbl = "MS", "OK Prodi Akred"
@@ -1242,7 +1260,14 @@ def build_document_highlights(
             rows = page_rows.get(p_idx) or []
             r_src = _find_first_row(rows, _AKRED_SOURCE_ROW_RE)
             if r_src:
-                _add(p_idx, r_src["bbox_norm"], "MS" if chk.get("akred_source_ok") else "WARN", "akred_source", "OK Sumber Akred", r_src["text"])
+                _add(
+                    p_idx,
+                    r_src["bbox_norm"],
+                    "MS" if (chk.get("akred_source_ok") or akred_inline_override_hl) else "WARN",
+                    "akred_source",
+                    "OK Sumber Akred",
+                    r_src["text"],
+                )
 
             r_pt = _find_akred_pt_row(rows, pt_ak_found)
             r_pr = _find_akred_prodi_row(rows, prodi_ak_found) if chk.get("akred_prodi_ok") else None

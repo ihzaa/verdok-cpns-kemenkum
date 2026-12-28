@@ -3143,6 +3143,132 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertEqual(_sanitize_prodi_candidate("(Program of Study"), "")
         self.assertEqual(_sanitize_prodi_candidate("(Study Program)"), "")
 
+    def test_inline_terakreditasi_overrides_attached_incomplete_akred_page_and_skips_banpt_lookup(self):
+        from inspector import detect_transkrip_title, _SLTA_SKL_RE, _LEGALISIR_RE
+
+        p1 = (
+            "SEKOLAH TINGGI MANAJEMEN INFORMATIKA DAN KOMPUTER\n"
+            "TRIGUNA DHARMA\n"
+            "TERAKREDITASI BAN-PT NO.453/SK/BAN-PT/AKRED/PT/XII/2018\n"
+            "TRANSKRIP NILAI\n"
+            "Nama Mahasiswa : Ronny Hamdani\n"
+            "Tempat/Tgl. Lahir : Medan, 05 Agustus 1995\n"
+            "Program Studi : Sistem Komputer\n"
+            "Status : Terakreditasi dengan Peringkat \"B\" Berdasarkan SK BAN-PT No. 976/SK/BAN-PT/Akred/S/IV/2019\n"
+            "Tanggal Lulus : 10 Oktober 2019\n"
+            "NO MATA KULIAH SKS NILAI\n"
+            "1 Pancasila 3 A\n"
+            "IPK : 3.45\n"
+        )
+        # Attached page 2 classified as akreditasi_pages, with missing dates & mismatched/unreadable source
+        p2 = (
+            "SERTIFIKAT AKREDITASI\n"
+            "Universitas Lain Tidak Jelas\n"
+            "Dokumen tanpa tanggal berlaku dan tanpa sumber resmi\n"
+        )
+        q_ok = {
+            "is_color": True,
+            "color_ratio": 0.08,
+            "is_blurry": False,
+            "blur_score": 200.0,
+            "bottom_stamp": True,
+            "grayscale_bottom_stamp": False,
+        }
+        q_sum = {
+            "any_color": True,
+            "max_color_ratio": 0.08,
+            "all_blurry": False,
+            "min_blur_score": 200.0,
+            "any_bottom_stamp": True,
+            "any_grayscale_bottom_stamp": False,
+        }
+        lookup_calls = []
+
+        def fake_lookup(**kwargs):
+            lookup_calls.append(kwargs)
+            return {"status": "not_found", "source": "BAN-PT", "detail": "Tidak ditemukan", "links": []}
+
+        ref = {
+            "nama": "Ronny Hamdani",
+            "tgl_lahir": "1995-08-05",
+            "ipk": "3.45",
+            "prodi": "S-1 Sistem Komputer",
+            "perguruan_tinggi": "STMIK Triguna Dharma",
+            "tgl_lulus": "2019-10-10",
+            "tahun_lulus": "2019",
+        }
+        findings, checks, _ = evaluate_s1_transkrip_document(
+            full_text=f"{p1}\n{p2}",
+            page_texts=[p1, p2],
+            pages_info=[{"quality": q_ok}, {"quality": q_ok}],
+            page_count=2,
+            quality_summary=q_sum,
+            formasi="Umum",
+            reference=ref,
+            pdf_sig_info={},
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=fake_lookup,
+        )
+        self.assertTrue(checks["akred_present"])
+        self.assertTrue(checks["akred_inline_ms"])
+        self.assertTrue(checks["akred_inline_override_ms"])
+        self.assertFalse(checks["akred_lookup_used"])
+        self.assertEqual(lookup_calls, [], "Inline Terakreditasi must skip BAN-PT/LAM lookup")
+        self.assertTrue(
+            any(f["severity"] == "MS" and "Akreditasi Inline" in f["title"] for f in findings),
+            findings,
+        )
+        self.assertFalse(
+            any(f.get("tms_id") in ("4a", "4b", "4c", "4d") for f in findings),
+            findings,
+        )
+        self.assertFalse(any(f["severity"] in ("TMS", "WARN") for f in findings), findings)
+
+        # Negation safety guard: positive header + "Status: Belum Terakreditasi" must NOT override!
+        p1_neg = p1.replace(
+            'Status : Terakreditasi dengan Peringkat "B" Berdasarkan SK BAN-PT No. 976/SK/BAN-PT/Akred/S/IV/2019',
+            "Status : Belum Terakreditasi",
+        )
+        f_neg, c_neg, _ = evaluate_s1_transkrip_document(
+            full_text=f"{p1_neg}\n{p2}",
+            page_texts=[p1_neg, p2],
+            pages_info=[{"quality": q_ok}, {"quality": q_ok}],
+            page_count=2,
+            quality_summary=q_sum,
+            formasi="Umum",
+            reference=ref,
+            pdf_sig_info={},
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=fake_lookup,
+        )
+        self.assertFalse(c_neg["akred_inline_override_ms"])
+        self.assertTrue(any(f["severity"] == "WARN" for f in f_neg), f_neg)
+
+        # Cum Laude safety guard: must NOT override!
+        f_cl, c_cl, _ = evaluate_s1_transkrip_document(
+            full_text=f"{p1}\n{p2}",
+            page_texts=[p1, p2],
+            pages_info=[{"quality": q_ok}, {"quality": q_ok}],
+            page_count=2,
+            quality_summary=q_sum,
+            formasi="Cum Laude",
+            reference=ref,
+            pdf_sig_info={},
+            detect_title_fn=detect_transkrip_title,
+            detect_qr_fn=None,
+            skl_re=_SLTA_SKL_RE,
+            legalisir_re=_LEGALISIR_RE,
+            akred_lookup_fn=fake_lookup,
+        )
+        self.assertFalse(c_cl["akred_inline_override_ms"])
+        self.assertFalse(any("Akreditasi Inline" in f["title"] for f in f_cl), f_cl)
+
 
 if __name__ == "__main__":
     unittest.main()

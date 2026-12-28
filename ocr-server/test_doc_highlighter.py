@@ -1089,6 +1089,67 @@ class TestDocHighlighterAndAudit(unittest.TestCase):
         self.assertIsNotNone(ttl_hl2)
         self.assertEqual(ttl_hl2["label"], "INFO Tmp Lahir")
 
+    def test_inline_terakreditasi_override_highlights_ms_even_with_attached_akred_page(self):
+        dummy_bgr = np.full((1400, 1000, 3), 255, dtype=np.uint8)
+        pages_info = [
+            {
+                "bgr": dummy_bgr,
+                "ocr_entries": [
+                    ([[350, 140], [650, 140], [650, 175], [350, 175]], "TRANSKRIP NILAI", 0.95),
+                    ([[150, 80], [900, 80], [900, 110], [150, 110]], "TERAKREDITASI BAN-PT NO.453/SK/BAN-PT/AKRED/PT/XII/2018", 0.95),
+                    ([[100, 260], [600, 260], [600, 290], [100, 290]], "Program Studi : Sistem Komputer", 0.95),
+                ],
+            },
+            {
+                "bgr": dummy_bgr,
+                "ocr_entries": [
+                    ([[250, 100], [750, 100], [750, 140], [250, 140]], "SERTIFIKAT AKREDITASI", 0.95),
+                    ([[200, 220], [700, 220], [700, 260], [200, 260]], "Universitas Lain", 0.95),
+                    ([[200, 320], [800, 320], [800, 360], [200, 360]], "Berlaku 2010-01-01 s.d. 2015-01-01", 0.95),
+                ],
+            },
+        ]
+        hls, alert_pages, _ = build_document_highlights(
+            doc_type="transkrip",
+            formasi="Umum",
+            pages_info=pages_info,
+            page_texts=[
+                "TRANSKRIP NILAI\nTERAKREDITASI BAN-PT NO.453/SK/BAN-PT/AKRED/PT/XII/2018",
+                "SERTIFIKAT AKREDITASI\nUniversitas Lain\nBerlaku 2010-01-01 s.d. 2015-01-01",
+            ],
+            findings=[
+                {"severity": "MS", "title": "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)", "tms_id": ""},
+            ],
+            identity={},
+            cross_check={"fields": {}},
+            checks={
+                "transkrip_pages": [0],
+                "akreditasi_pages": [1],
+                "akred_present": True,
+                "akred_inline_detected": True,
+                "akred_inline_ms": True,
+                "akred_inline_override_ms": True,
+                "akred_inline_text": "TERAKREDITASI BAN-PT NO.453/SK/BAN-PT/AKRED/PT/XII/2018",
+                "akred_source_ok": False,
+                "akred_validity": "expired_or_mismatch",
+                "akred_pt_checked": True,
+                "akred_pt_matches_ref": False,
+                "akred_prodi_ok": True,
+                "akred_prodi_checked": True,
+                "akred_prodi_matches_ref": False,
+                "title_ok": True,
+                "title_matched": "TRANSKRIP NILAI",
+            },
+        )
+        inline_hl = next((h for h in hls if h["category"] == "akred_inline"), None)
+        self.assertIsNotNone(inline_hl, hls)
+        self.assertEqual(inline_hl["page"], 0)
+        self.assertEqual(inline_hl["severity"], "MS")
+        self.assertEqual(inline_hl["label"], "MS Akred Inline")
+        self.assertIn("TERAKREDITASI", inline_hl["text"].upper())
+        self.assertFalse(any(h["severity"] in ("WARN", "TMS") for h in hls), hls)
+        self.assertEqual(alert_pages, [])
+
 
 if __name__ == "__main__":
     unittest.main()

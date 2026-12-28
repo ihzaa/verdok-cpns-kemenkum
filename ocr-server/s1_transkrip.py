@@ -3016,6 +3016,7 @@ def evaluate_s1_transkrip_document(
         if not transkrip_missing
         else {"status": "unknown", "matched_name": "", "kode_pt": "", "category": "", "input_pt": ref_pt, "source": ""}
     )
+    akred_inline_override_ms = False
     akred_ptn_ms = False
     akred_lookup_used = False
     akred_lookup_status = ""
@@ -3042,10 +3043,13 @@ def evaluate_s1_transkrip_document(
         ak_warn_4b = "" if transkrip_missing else "4b"
         ak_warn_4c = "" if transkrip_missing else "4c"
         ak_warn_4d = "" if transkrip_missing else "4d"
+        akred_inline_has_negation = bool(not transkrip_missing and has_explicit_inline_akred_negation(tr_text))
+        inline_ms_candidate = bool(akred_inline_ms and not akred_inline_has_negation)
         if not akred_info["has_akred_doc"]:
             extra_page_blocked = bool(page_count >= 2 and (any_page_blurry or has_sparse_extra_page))
-            inline_ms_allowed = bool(akred_inline_ms and not extra_page_blocked)
+            inline_ms_allowed = bool(inline_ms_candidate and not extra_page_blocked)
             if inline_ms_allowed:
+                akred_inline_override_ms = True
                 snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
                 findings.append({
                     "severity": "MS",
@@ -3060,7 +3064,7 @@ def evaluate_s1_transkrip_document(
                 not transkrip_missing
                 and not ptln_info["is_ptln"]
                 and pt_info["status"] == "ptn"
-                and not has_explicit_inline_akred_negation(tr_text)
+                and not akred_inline_has_negation
             ):
                 pt_cat = pt_info.get("category") or "PTN"
                 pt_name_lbl = pt_info.get("matched_name") or pt_info.get("input_pt") or "Perguruan Tinggi Negeri"
@@ -3226,6 +3230,20 @@ def evaluate_s1_transkrip_document(
                         "tms_id": ak_warn_4a,
                         "links": akred_lookup_links,
                     })
+        elif inline_ms_candidate:
+            # Transcript itself already carries an explicit "Terakreditasi..." statement (no negation):
+            # accept directly as MS without re-checking attached accreditation pages or calling BAN-PT/LAM.
+            akred_inline_override_ms = True
+            snippet_note = f' ("{akred_inline_text}")' if akred_inline_text else ""
+            findings.append({
+                "severity": "MS",
+                "title": "Keterangan Akreditasi Inline Terbaca di Transkrip (MS Akreditasi)",
+                "detail": (
+                    f"Terbaca keterangan terakreditasi eksplisit pada halaman Transkrip{snippet_note} "
+                    f"(PDF {page_count} hal) — sudah MS, tidak perlu cek ulang bukti akreditasi."
+                ),
+                "tms_id": "",
+            })
         else:
             # PT & Prodi completeness (Juknis Bab IV No. 4: Toleransi hanya melampirkan salah satu PT / Prodi utk Umum/Disab/OAP)
             akred_pages_lbl = ", ".join(str(i + 1) for i in ak_idxs)
@@ -3408,6 +3426,7 @@ def evaluate_s1_transkrip_document(
         "akred_present": akred_info["has_akred_doc"],
         "akred_inline_detected": akred_inline_detected,
         "akred_inline_ms": akred_inline_ms,
+        "akred_inline_override_ms": akred_inline_override_ms,
         "akred_inline_text": akred_inline_text,
         "pt_status": pt_info.get("status", "unknown"),
         "pt_matched_name": pt_info.get("matched_name", ""),

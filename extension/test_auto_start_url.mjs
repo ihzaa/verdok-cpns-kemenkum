@@ -43,6 +43,7 @@ class StubEl {
   }
   get innerHTML() { return this._innerHTML; }
   set innerHTML(v) { this._innerHTML = String(v ?? ""); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
   appendChild(ch) {
     this.children.push(ch);
     if (ch.tagName === "OPTION") this.options.push(ch);

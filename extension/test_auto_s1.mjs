@@ -157,7 +157,7 @@ function makeListCard({ nik, reg, jabatan, pendidikan, isKhusus = false }) {
 
 test("content.js GET_SSCASN_PAGE_STATE(mode='s1') and CLICK_TOP_S1_VERIFIKASI skip SLTA, D-IV, S-2, and Khusus cards and open top S-1 Umum card", async () => {
   const body = new StubEl("body", {
-    innerText: "Filter Aktif: Jenis Formasi: UMUM",
+    innerText: "Filter Aktif: Status: BELUM_VERIFIKASI Jenis Formasi: UMUM",
   });
   const slta = makeListCard({
     nik: "3201010101020001",
@@ -234,8 +234,23 @@ test("content.js GET_SSCASN_PAGE_STATE(mode='s1') and CLICK_TOP_S1_VERIFIKASI sk
   });
   assert.equal(blockedClick.ok, false);
 
-  // When SSCASN chip shows short SPBE name + UMUM, filterActive becomes true and opens s1Spbe!
+  // When Status: BELUM_VERIFIKASI is missing, filterActive MUST be false & click blocked!
   body.innerText = "Filter Aktif: Jabatan: Penata Kelola Informatika SPBE Ahli Pertama Jenis Formasi: UMUM";
+  const stSpbeNoStatus = await dispatch({
+    type: "GET_SSCASN_PAGE_STATE",
+    mode: "s1",
+    targetJabatan: "Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama",
+  });
+  assert.equal(stSpbeNoStatus.state.filterActive, false);
+  const blockedNoStatus = await dispatch({
+    type: "CLICK_TOP_S1_VERIFIKASI",
+    targetJabatan: "Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama",
+  });
+  assert.equal(blockedNoStatus.ok, false);
+  assert.match(blockedNoStatus.error || "", /BELUM_VERIFIKASI/i);
+
+  // When SSCASN chip shows Status: BELUM_VERIFIKASI + short SPBE name + UMUM, filterActive becomes true and opens s1Spbe!
+  body.innerText = "Filter Aktif: Status: BELUM_VERIFIKASI Jabatan: Penata Kelola Informatika SPBE Ahli Pertama Jenis Formasi: UMUM";
   const stSpbeAfter = await dispatch({
     type: "GET_SSCASN_PAGE_STATE",
     mode: "s1",
@@ -253,9 +268,17 @@ test("content.js GET_SSCASN_PAGE_STATE(mode='s1') and CLICK_TOP_S1_VERIFIKASI sk
   assert.equal(s1Spbe.btn.clicks, 1);
 });
 
-test("content.js APPLY_S1_UMUM_FILTER selects target S-1 jabatan + UMUM (and resets non-S1 jabatan on ALL_S1)", async () => {
+test("content.js APPLY_S1_UMUM_FILTER selects Status BELUM_VERIFIKASI + target S-1 jabatan + UMUM (and resets non-S1 jabatan on ALL_S1)", async () => {
   const body = new StubEl("body", { innerText: "" });
 
+  const statusSelect = new StubEl("select", {
+    name: "status_verifikasi",
+    options: [
+      { value: "", text: "Semua Status" },
+      { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+      { value: "SELESAI", text: "SELESAI" },
+    ],
+  });
   const jabSelect = new StubEl("select", {
     name: "Jabatan",
     options: [
@@ -274,6 +297,7 @@ test("content.js APPLY_S1_UMUM_FILTER selects target S-1 jabatan + UMUM (and res
     ],
   });
   const applyBtn = new StubEl("button", { innerText: "Terapkan" });
+  body.appendChild(statusSelect);
   body.appendChild(jabSelect);
   body.appendChild(jfSelect);
   body.appendChild(applyBtn);
@@ -288,11 +312,15 @@ test("content.js APPLY_S1_UMUM_FILTER selects target S-1 jabatan + UMUM (and res
     targetJabatan: "Penata Kelola Informatika Sistem Pemerintahan Berbasis Elektronik (SPBE) Ahli Pertama",
   });
   assert.equal(r1.ok, true);
+  assert.equal(statusSelect.value, "BELUM_VERIFIKASI");
+  assert.equal(r1.status?.ok, true);
+  assert.match(r1.message, /Status: BELUM_VERIFIKASI ✓/);
   assert.equal(jabSelect.value, "spbe");
   assert.equal(jfSelect.value, "umum");
   assert.equal(applyBtn.clicks, 1);
 
-  // Switch to ALL_S1 when Jabatan was previously locked to SLTA -> resets Jabatan to Semua + UMUM!
+  // Switch to ALL_S1 when Jabatan was previously locked to SLTA -> resets Jabatan to Semua + Status BELUM_VERIFIKASI + UMUM!
+  statusSelect.value = "";
   jabSelect.value = "slta";
   body.innerText = "Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
   const r2 = await dispatch({
@@ -300,8 +328,40 @@ test("content.js APPLY_S1_UMUM_FILTER selects target S-1 jabatan + UMUM (and res
     targetJabatan: "ALL_S1",
   });
   assert.equal(r2.ok, true);
+  assert.equal(statusSelect.value, "BELUM_VERIFIKASI");
   assert.equal(jabSelect.value, "");
   assert.equal(jfSelect.value, "umum");
+
+  // Missing Status dropdown must return ok:false
+  const bodyNoStatus = new StubEl("body", { innerText: "" });
+  const jabOnly = new StubEl("select", {
+    name: "Jabatan",
+    options: [
+      { value: "", text: "Semua Jabatan" },
+      { value: "ah", text: "Analis Hukum Ahli Pertama" },
+    ],
+  });
+  const jfOnly = new StubEl("select", {
+    name: "Jenis Formasi",
+    options: [
+      { value: "", text: "Semua Jenis Formasi" },
+      { value: "umum", text: "UMUM" },
+    ],
+  });
+  bodyNoStatus.appendChild(jabOnly);
+  bodyNoStatus.appendChild(jfOnly);
+  const { dispatch: dispatchNoStatus } = createContentHarness(
+    bodyNoStatus,
+    "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026"
+  );
+  const rFail = await dispatchNoStatus({
+    type: "APPLY_S1_UMUM_FILTER",
+    targetJabatan: "Analis Hukum Ahli Pertama",
+  });
+  assert.equal(rFail.ok, false);
+  assert.equal(rFail.status?.ok, false);
+  assert.equal(rFail.jabatan?.ok, true);
+  assert.equal(rFail.jenisFormasi?.ok, true);
 });
 
 test("sidepanel.html & sidepanel.js expose SLTA/S-1 mode switcher, target S-1 jabatan dropdown, global highlight toggle, and S-1 quick/auto wiring without auto-submit", () => {
@@ -1099,7 +1159,7 @@ test("applyVisualHighlightsAsync dispatches KTP + annotated PDF highlights non-b
 test("content.js GET_SSCASN_PAGE_STATE and CLICK_TOP_S1_VERIFIKASI recognize SSCASN truncated Jabatan filter chips (e.g. Pemeriksa Desain Industri Ahl...)", async () => {
   const body = new StubEl("body", {
     innerText:
-      "Daftar Pelamar\nFilter Data: Jabatan: Pemeriksa Desain Industri Ahl... Jenis Formasi: UMUM",
+      "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: Pemeriksa Desain Industri Ahl... Jenis Formasi: UMUM",
   });
   const desainCard = makeListCard({
     nik: "6472052310040001",
@@ -1141,7 +1201,7 @@ test("content.js GET_SSCASN_PAGE_STATE and CLICK_TOP_S1_VERIFIKASI recognize SSC
 
   // Unicode ellipsis and close icon on same line for Perancang & SPBE long names
   body.innerText =
-    "Filter Data: Jabatan: Perancang Peraturan Perundang… × Jenis Formasi: UMUM";
+    "Filter Data: Status: BELUM_VERIFIKASI Jabatan: Perancang Peraturan Perundang… × Jenis Formasi: UMUM";
   const stPerancang = await dispatch({
     type: "GET_SSCASN_PAGE_STATE",
     mode: "s1",
@@ -1150,7 +1210,7 @@ test("content.js GET_SSCASN_PAGE_STATE and CLICK_TOP_S1_VERIFIKASI recognize SSC
   assert.equal(stPerancang.state.filterActive, true);
 
   body.innerText =
-    "Filter Data: Jabatan: Penata Kelola Informatika Sis... Jenis Formasi: UMUM";
+    "Filter Data: Status: BELUM_VERIFIKASI Jabatan: Penata Kelola Informatika Sis... Jenis Formasi: UMUM";
   const stSpbeLong = await dispatch({
     type: "GET_SSCASN_PAGE_STATE",
     mode: "s1",
@@ -1160,7 +1220,7 @@ test("content.js GET_SSCASN_PAGE_STATE and CLICK_TOP_S1_VERIFIKASI recognize SSC
   assert.equal(stSpbeLong.state.filterActive, true);
 
   body.innerText =
-    "Filter Data: Jabatan: Penata Kelola Informatika SPB... Jenis Formasi: UMUM";
+    "Filter Data: Status: BELUM_VERIFIKASI Jabatan: Penata Kelola Informatika SPB... Jenis Formasi: UMUM";
   const stSpbeShort = await dispatch({
     type: "GET_SSCASN_PAGE_STATE",
     mode: "s1",

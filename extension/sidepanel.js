@@ -5106,6 +5106,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   const pendingDetailCloseByTab = new Map();
   const CAPTURED_SLTA_FILTER_TTL_MS = 12 * 60 * 60 * 1000;
   const SLTA_FILTER_CACHE_VERSION = 2;
+  const S1_FILTER_CACHE_VERSION = 3;
   const PRELOCK_TAB_TIMEOUT_MS = 90000;
   const PRELOCK_TAB_ACTIVE_GRACE_MS = 30000;
   const AUTO_START_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -5488,7 +5489,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   function saveCapturedS1Filter(data) {
     if (!data || !data.filterReq?.url || !data.filterReq?.bodyText) return false;
     capturedS1Filter = {
-      filterVersion: SLTA_FILTER_CACHE_VERSION,
+      filterVersion: S1_FILTER_CACHE_VERSION,
       filterReq: {
         url: String(data.filterReq.url),
         bodyText: String(data.filterReq.bodyText),
@@ -7081,7 +7082,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     }
     if (filterBtn) {
       filterBtn.textContent = isS1
-        ? `⚡ 1-Klik Filter: ${getActiveS1TargetLabel()} + Umum`
+        ? `⚡ 1-Klik Filter: Belum Verifikasi + ${getActiveS1TargetLabel()} + Umum`
         : "⚡ 1-Klik Filter: Belum Verifikasi + Pengadministrasi Perkantoran + Umum";
     }
     if (quickBtn) {
@@ -10164,7 +10165,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           autoSltaAwaitingRefreshUntil = 0;
           autoSltaButtonWaitStartedAt = 0;
           const filterLabel = isS1
-            ? `${getActiveS1TargetLabel()} + Umum`
+            ? `S-1 (Status: BELUM_VERIFIKASI + ${getActiveS1TargetLabel()} + Umum)`
             : "SLTA (Status: BELUM_VERIFIKASI + Pengadministrasi Perkantoran + Umum)";
           if (!autoSltaFilterAppliedOnList) {
             autoSltaFilterAppliedOnList = true;
@@ -11375,7 +11376,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         capturedSltaFilter = res.verdokCapturedSltaFilter;
       }
       if (
-        res?.verdokCapturedS1Filter?.filterVersion === SLTA_FILTER_CACHE_VERSION &&
+        res?.verdokCapturedS1Filter?.filterVersion === S1_FILTER_CACHE_VERSION &&
         res?.verdokCapturedS1Filter?.filterReq?.url &&
         res?.verdokCapturedS1Filter?.filterReq?.bodyText
       ) {
@@ -11994,7 +11995,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       : { type: "APPLY_SLTA_UMUM_FILTER" };
     btn.disabled = true;
     st.textContent = isS1
-      ? `Menerapkan filter ${getActiveS1TargetLabel()} & Formasi: UMUM...`
+      ? `Menerapkan filter Status: BELUM_VERIFIKASI, Jabatan: ${getActiveS1TargetLabel()} & Formasi: UMUM...`
       : "Menerapkan filter Status: BELUM_VERIFIKASI, Jabatan: PENGADMINISTRASI PERKANTORAN & Formasi: UMUM...";
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

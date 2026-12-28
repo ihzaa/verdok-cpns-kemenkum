@@ -194,7 +194,7 @@ test("content.js captures S-1 filter separately from SLTA, pings hook when missi
   const msgListeners = [];
   const winListeners = new Map();
 
-  let statusText = "Jenis Formasi: UMUM | Jabatan: Analis Hukum Ahli Pertama";
+  let statusText = "Status: BELUM_VERIFIKASI | Jenis Formasi: UMUM | Jabatan: Analis Hukum Ahli Pertama";
   const bodyEl = {
     innerText: statusText,
     textContent: statusText,

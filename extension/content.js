@@ -13099,6 +13099,13 @@
   async function applyS1UmumFilter(targetJabatan = "ALL_S1") {
     await ensureFilterPanelOpen();
 
+    // Step 2: Select Status = BELUM_VERIFIKASI
+    const statusRes = await selectFilterDropdown(
+      "Status",
+      /\bStatus(?:\s+Verifikasi)?\b|Status[\s_]?Verifikasi|byStatus|Semua\s+Status|BELUM[\s_]+(?:DI)?VERIFIKASI/i,
+      /\bBELUM[\s_]+(?:DI)?VERIFIKASI\b/i
+    );
+
     const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");
     let jabRes;
     if (isSpecific) {
@@ -13137,12 +13144,15 @@
     scheduleBadgeScan();
 
     const parts = [
+      `Status: ${statusRes.ok ? statusRes.selected + " ✓" : statusRes.reason}`,
       `Jabatan: ${jabRes.ok ? jabRes.selected + " ✓" : jabRes.reason}`,
       `Formasi: ${jfRes.ok ? jfRes.selected + " ✓" : jfRes.reason}`,
     ];
     return {
-      ok: isSpecific ? (jabRes.ok && jfRes.ok) : jfRes.ok,
+      ok: Boolean(statusRes.ok && (isSpecific ? jabRes.ok : true) && jfRes.ok),
+      partial: Boolean(statusRes.ok || jabRes.ok || jfRes.ok),
       message: parts.join(" | "),
+      status: statusRes,
       jabatan: jabRes,
       jenisFormasi: jfRes,
     };
@@ -13184,6 +13194,7 @@
 
   function isS1UmumFilterActive(targetJabatan = "ALL_S1") {
     const txt = getFilterStatusText();
+    if (!/Status\s*:\s*BELUM[\s_]+(?:DI)?VERIFIKASI/i.test(txt)) return false;
     if (!/Jenis\s+Formasi\s*:\s*UMUM\b/i.test(txt)) return false;
 
     const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");
@@ -15175,7 +15186,10 @@
       return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "Mode API Langsung sedang memproses pelamar..." };
     }
     if (!koreksiOnly && !isS1UmumFilterActive(targetJabatan)) {
-      const label = targetJabatan && targetJabatan !== "ALL_S1" ? `${targetJabatan} + Umum` : "S-1 Umum";
+      const label =
+        targetJabatan && targetJabatan !== "ALL_S1"
+          ? `Status: BELUM_VERIFIKASI + ${targetJabatan} + Umum`
+          : "Status: BELUM_VERIFIKASI + S-1 Umum";
       return { ok: false, error: `Filter ${label} belum aktif.` };
     }
     if (!koreksiOnly && (apiDirectConfig.enabled || opts?.apiDirect)) {

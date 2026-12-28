@@ -3794,7 +3794,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
 }
 
-  const S1_HUNT_ANALYZE_TIMEOUT_MS = 20000;
+  const S1_HUNT_ANALYZE_TIMEOUT_MS = 45000;
   const s1ActiveAbortCtrls = new Set();
   let s1RequestEpoch = 0;
 
@@ -4894,10 +4894,19 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         commitHighlights();
       };
 
+      const transkripOk = Boolean(transkripData?.ok && !transkripData?.corrupt);
+      const transkripMissingFinding = transkripOk ? getTranskripMissingTmsFinding(transkripData) : null;
+      const transkripMissing = Boolean(transkripMissingFinding);
+      const transkripPageCount = Number(transkripData?.page_count) || 0;
+
       const summary = {
         ok: true,
         hasTms,
         hasWarn,
+        transkripOk,
+        transkripMissing,
+        transkripPageCount,
+        transkripMissingReason: transkripMissingFinding?.title || "",
         docFetchFailed,
         strictMsEval,
         commitPageActions,
@@ -5019,8 +5028,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   let closedSkippedApplicants = new Map(); // key (nik || reg:noRegister) -> { nik, noRegister, nama, closedAt }
   let pendingClosedApplicant = null;
   let s1TmsHuntEnabled = false;
-  let s1TmsHunt1Page = true;
-  let s1TmsHuntBiodata = true;
+  let s1TmsHuntMissingTranskrip = true;
+  let s1TmsHunt1Page = false;
+  let s1TmsHuntBiodata = false;
   let s1MsHuntEnabled = false;
   let s1MsHuntStrictProdiIpk = true;
   let s1MsHuntStrictLamaran = false;
@@ -5730,9 +5740,37 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   }
 
   function getS1TmsHuntTargets() {
+    const wantMissingTranskrip = $("chkS1TmsHuntMissingTranskrip")
+      ? Boolean($("chkS1TmsHuntMissingTranskrip").checked)
+      : s1TmsHuntMissingTranskrip;
     const want1Page = $("chkS1TmsHunt1Page") ? Boolean($("chkS1TmsHunt1Page").checked) : s1TmsHunt1Page;
     const wantBiodata = $("chkS1TmsHuntBiodata") ? Boolean($("chkS1TmsHuntBiodata").checked) : s1TmsHuntBiodata;
-    return { want1Page, wantBiodata };
+    return { wantMissingTranskrip, want1Page, wantBiodata };
+  }
+
+  function hasAnyS1TmsHuntTarget(targets = getS1TmsHuntTargets()) {
+    return Boolean(targets?.wantMissingTranskrip || targets?.want1Page || targets?.wantBiodata);
+  }
+
+  function getTranskripMissingTmsFinding(ocrData) {
+    const findings = Array.isArray(ocrData?.findings) ? ocrData.findings : [];
+    const matchingFinding = findings.find(
+      (f) =>
+        String(f?.severity || "").toUpperCase() === "TMS" &&
+        (String(f?.tms_id || "").trim().toLowerCase() === "2o" ||
+          /transkrip\s+nilai\s+tidak\s+terlampir|hanya\s+bukti\s+akreditasi/i.test(
+            String(f?.title || "")
+          ))
+    );
+    if (matchingFinding) return matchingFinding;
+    if (ocrData?.checks?.transkrip_missing) {
+      return {
+        severity: "TMS",
+        tms_id: "2o",
+        title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)",
+      };
+    }
+    return null;
   }
 
   function getS1MsHuntTargets() {
@@ -5751,6 +5789,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (/stempel|cap|tte/i.test(s)) return "Cap/TTE Transkrip";
     if (/tanggal\s+(?:kelulusan|lulus|ijazah)|tahun\s+kelulusan/i.test(s)) return "Tgl Lulus";
     if (/perguruan\s+tinggi|nama\s+kampus/i.test(s)) return "Nama PT/Kampus";
+    if (/transkrip\s+\d+\s+hal\s+terlampir|bukan\s+hanya\s+akreditasi/i.test(s)) return "Transkrip Ada";
     if (/multi-baris|masa\s+berlaku|sumber\s+resmi|akreditasi|4a|4b|4c|4d/i.test(s)) return "Akreditasi/SS";
     if (/program\s+studi.*(?:transkrip|ocr)|beda\s+prodi/i.test(s)) return "Prodi OCR";
     if (/kualifikasi\s+program\s+studi|kompulir/i.test(s)) return "Prodi SSCASN";
@@ -6027,11 +6066,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       };
     }
 
-    const { want1Page, wantBiodata } = getS1TmsHuntTargets();
-    if (tmsOn && !want1Page && !wantBiodata) {
+    const { wantMissingTranskrip, want1Page, wantBiodata } = getS1TmsHuntTargets();
+    if (tmsOn && !hasAnyS1TmsHuntTarget({ wantMissingTranskrip, want1Page, wantBiodata })) {
       return {
         action: "pause",
-        error: "Centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan).",
+        error: "Centang minimal 1 target TMS S-1 (Tanpa Transkrip Nilai, Transkrip 1 halaman, atau TMS Biodata instan).",
       };
     }
 
@@ -6096,7 +6135,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
       }
       if (msBioReason) {
-        if (!tmsOn || !want1Page) {
+        if (!tmsOn || (!want1Page && !wantMissingTranskrip)) {
           return {
             action: "skip",
             pageCount: null,
@@ -6110,7 +6149,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
     }
 
-    const needTranskripProbe = (tmsOn && want1Page) || (msOn && canStillBeMs);
+    const needTranskripProbe = (tmsOn && (want1Page || wantMissingTranskrip)) || (msOn && canStillBeMs);
     if (!needTranskripProbe) {
       return {
         action: "skip",
@@ -6189,50 +6228,59 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       return { action: "pause", error: trBlobResp?.error || "Gagal mengambil PDF Transkrip dari SSCASN." };
     }
 
-    const countRes = await countTranskripPagesFast(trBlobResp, s1TranskripRef);
-    if (!autoSltaEnabled || !isAnyS1HuntActive()) {
-      return { action: "aborted" };
-    }
-    if (!countRes.ok) {
-      if (msOn && countRes.isNetworkOrServerError) {
+    const wantMissingActive = tmsOn && wantMissingTranskrip;
+    let countRes = null;
+    let ocrData = null;
+
+    if (!wantMissingActive || (tmsOn && want1Page) || (msOn && canStillBeMs)) {
+      countRes = await countTranskripPagesFast(trBlobResp, s1TranskripRef);
+      if (!autoSltaEnabled || !isAnyS1HuntActive()) {
+        return { action: "aborted" };
+      }
+      if (!countRes.ok) {
+        if (msOn && countRes.isNetworkOrServerError) {
+          return {
+            action: "pause",
+            error: countRes.error || "Local OCR Server offline/error saat cek halaman Transkrip.",
+          };
+        }
+        if (tmsOn) {
+          return { action: "fallback_full", reason: countRes.error || "Jumlah halaman Transkrip tidak terbaca." };
+        }
         return {
-          action: "pause",
-          error: countRes.error || "Local OCR Server offline/error saat cek halaman Transkrip.",
+          action: "skip",
+          pageCount: null,
+          skipReason: countRes.error || "PDF Transkrip rusak/tidak terbaca.",
+          nik,
+          noRegister,
+          nama,
         };
       }
-      if (tmsOn) {
-        return { action: "fallback_full", reason: countRes.error || "Jumlah halaman Transkrip tidak terbaca." };
+
+      // If MS is ruled out and we are NOT hunting missing-transcript (which can be 1 or 2+ pages),
+      // skip 2+ page PDFs at <5ms without running OCR.
+      if ((!msOn || !canStillBeMs) && !wantMissingActive && countRes.pageCount > 1) {
+        return {
+          action: "skip",
+          pageCount: countRes.pageCount,
+          nik,
+          noRegister,
+          nama,
+        };
       }
-      return {
-        action: "skip",
-        pageCount: null,
-        skipReason: countRes.error || "PDF Transkrip rusak/tidak terbaca.",
-        nik,
-        noRegister,
-        nama,
-      };
+      ocrData = countRes.prefetchedOcrData || null;
     }
 
-    // If MS is ruled out (TMS-only or Biodata failed MS precheck in combined mode), skip 2+ page at <5ms!
-    if ((!msOn || !canStillBeMs) && countRes.pageCount > 1) {
-      return {
-        action: "skip",
-        pageCount: countRes.pageCount,
-        nik,
-        noRegister,
-        nama,
-      };
-    }
-
-    // Stage 3: Transkrip-only OCR (1-page TMS check and/or Strict MS Transkrip+Akreditasi check)
-    let ocrData = countRes.prefetchedOcrData || null;
+    // Stage 3: Transkrip-only OCR (missing-transcript, 1-page TMS, and/or Strict MS check)
     if (!ocrData) {
       setAutoSltaStatus(
         msOn && canStillBeMs
-          ? countRes.pageCount <= 1
+          ? countRes && countRes.pageCount <= 1
             ? "🔍 Transkrip 1 hal: mengecek akreditasi inline / TMS 4a..."
-            : `🔍 Transkrip ${countRes.pageCount} hal: cek Prodi, IPK, cap & Akreditasi sebelum buka KTP/Lamaran...`
-          : "🎯 Transkrip 1 hal: mengecek apakah ada keterangan Terakreditasi/Akreditasi inline..."
+            : `🔍 Transkrip ${countRes ? `${countRes.pageCount} hal` : "PDF"}: cek Prodi, IPK, cap & Akreditasi sebelum buka KTP/Lamaran...`
+          : wantMissingActive
+            ? "🎯 Fokus Transkrip: mengecek apakah Transkrip Nilai terlampir atau hanya Akreditasi..."
+            : "🎯 Transkrip 1 hal: mengecek apakah ada keterangan Terakreditasi/Akreditasi inline..."
       );
       const ocrRes = await analyzeTranskripForHunt(trBlobResp, s1TranskripRef);
       if (!autoSltaEnabled || !isAnyS1HuntActive()) {
@@ -6254,7 +6302,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         }
         return {
           action: "skip",
-          pageCount: Number(ocrRes.ocrData?.page_count) || countRes.pageCount,
+          pageCount: Number(ocrRes.ocrData?.page_count) || countRes?.pageCount || null,
           skipReason: ocrRes.error || "PDF Transkrip rusak/corrupt.",
           nik,
           noRegister,
@@ -6263,6 +6311,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
       ocrData = ocrRes.ocrData;
     }
+    const resolvedPageCount = Number(ocrData?.page_count) || countRes?.pageCount || 1;
 
     const { prodiOcrCheck } = reconcileS1TranskripOcr({
       transkripData: ocrData,
@@ -6272,25 +6321,40 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     });
 
     if (tmsOn) {
-      const tmsFinding = Array.isArray(ocrData.findings)
-        ? ocrData.findings.find((f) => String(f?.severity || "").toUpperCase() === "TMS")
-        : null;
-      if (tmsFinding) {
-        return {
-          action: "hit",
-          hitType: "tms",
-          hitReason: tmsFinding.title || "Transkrip terindikasi TMS",
-          prefetchedTranskripBlob: trBlobResp,
-          prefetchedTranskripOcr: ocrData,
-        };
+      if (wantMissingTranskrip) {
+        const missingFinding = getTranskripMissingTmsFinding(ocrData);
+        if (missingFinding) {
+          return {
+            action: "hit",
+            hitType: "tms",
+            hitReason:
+              missingFinding.title || "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)",
+            prefetchedTranskripBlob: trBlobResp,
+            prefetchedTranskripOcr: ocrData,
+          };
+        }
+      }
+      if (want1Page && (resolvedPageCount <= 1 || (msOn && canStillBeMs))) {
+        const tmsFinding = Array.isArray(ocrData.findings)
+          ? ocrData.findings.find((f) => String(f?.severity || "").toUpperCase() === "TMS")
+          : null;
+        if (tmsFinding) {
+          return {
+            action: "hit",
+            hitType: "tms",
+            hitReason: tmsFinding.title || "Transkrip terindikasi TMS",
+            prefetchedTranskripBlob: trBlobResp,
+            prefetchedTranskripOcr: ocrData,
+          };
+        }
       }
     }
 
     if (!msOn || !canStillBeMs) {
-      return {
-        action: "skip",
-        pageCount: Number(ocrData.page_count) || countRes.pageCount,
-        skipReason: ocrData.checks?.akred_inline_ms
+      const skipReason =
+        tmsOn && wantMissingTranskrip && !want1Page
+          ? `Transkrip ${resolvedPageCount} hal terlampir (bukan hanya Akreditasi)`
+          : ocrData.checks?.akred_inline_ms
           ? "Transkrip 1 hal ada ket. Terakreditasi inline (MS)"
           : ocrData.checks?.akred_ptn_ms
           ? `PTN resmi (${ocrData.checks?.pt_matched_name || "Negeri"}) — MS Akreditasi`
@@ -6302,7 +6366,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           ? "Transkrip 1 hal ada ket. akreditasi inline"
           : ocrData.checks?.akred_present
           ? "Transkrip 1 hal ada SS Akreditasi"
-          : "Transkrip 1 hal bukan mutlak TMS",
+          : "Transkrip 1 hal bukan mutlak TMS";
+      return {
+        action: "skip",
+        pageCount: resolvedPageCount,
+        skipReason,
         nik,
         noRegister,
         nama,
@@ -6342,7 +6410,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (!trMsEval.ok) {
       return {
         action: "skip",
-        pageCount: Number(ocrData.page_count) || countRes.pageCount,
+        pageCount: resolvedPageCount,
         skipReason: trMsEval.reason || "Transkrip/Akreditasi belum Pasti MS",
         nik,
         noRegister,
@@ -6352,7 +6420,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
     return {
       action: "verify_ms_full",
-      pageCount: Number(ocrData.page_count) || countRes.pageCount,
+      pageCount: resolvedPageCount,
       prefetchedTranskripBlob: trBlobResp,
       prefetchedTranskripOcr: ocrData,
       nik,
@@ -9612,10 +9680,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   function startAutoSlta() {
     unlockNotifAudio();
     if (autoMode === "s1" && isS1TmsHuntActive()) {
-      const { want1Page, wantBiodata } = getS1TmsHuntTargets();
-      if (!want1Page && !wantBiodata) {
+      if (!hasAnyS1TmsHuntTarget()) {
         stopAutoSlta(
-          "Auto S-1 dijeda: centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan)."
+          "Auto S-1 dijeda: centang minimal 1 target TMS S-1 (Tanpa Transkrip Nilai, Transkrip 1 halaman, atau TMS Biodata instan)."
         );
         return;
       }
@@ -9890,10 +9957,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       }
 
       if (isS1 && isS1TmsHuntActive()) {
-        const { want1Page, wantBiodata } = getS1TmsHuntTargets();
-        if (!want1Page && !wantBiodata) {
+        if (!hasAnyS1TmsHuntTarget()) {
           stopAutoSlta(
-            `${modeLabel} dijeda: centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan).`
+            `${modeLabel} dijeda: centang minimal 1 target TMS S-1 (Tanpa Transkrip Nilai, Transkrip 1 halaman, atau TMS Biodata instan).`
           );
           return;
         }
@@ -10294,10 +10360,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
 
         autoSltaListEmptyTicks = 0;
         if (isS1 && isS1TmsHuntActive()) {
-          const { want1Page, wantBiodata } = getS1TmsHuntTargets();
-          if (!want1Page && !wantBiodata) {
+          if (!hasAnyS1TmsHuntTarget()) {
             stopAutoSlta(
-              `${modeLabel} dijeda: centang minimal 1 target TMS S-1 (Transkrip 1 halaman atau TMS Biodata instan).`
+              `${modeLabel} dijeda: centang minimal 1 target TMS S-1 (Tanpa Transkrip Nilai, Transkrip 1 halaman, atau TMS Biodata instan).`
             );
             return;
           }
@@ -10572,14 +10637,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             }
 
             if (isS1TmsHuntActive() && summary.hasTms) {
-              triggerAutoNotifSound("tms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
-              await summary.commitPageActions?.();
-              if (!autoSltaEnabled) return;
-              autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
-              setAutoSltaStatus(
-                `🎯 TARGET TMS DITEMUKAN${speedTag}: ditemukan indikasi TMS pada verifikasi lengkap. Cek detail lalu Submit manual (atau Close untuk lanjut).`
-              );
-              return;
+              const { wantMissingTranskrip, want1Page, wantBiodata } = getS1TmsHuntTargets();
+              const allowFullFlowTmsHit = want1Page || wantBiodata || !wantMissingTranskrip;
+              if (allowFullFlowTmsHit) {
+                triggerAutoNotifSound("tms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
+                await summary.commitPageActions?.();
+                if (!autoSltaEnabled) return;
+                autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
+                setAutoSltaStatus(
+                  `🎯 TARGET TMS DITEMUKAN${speedTag}: ditemukan indikasi TMS pada verifikasi lengkap. Cek detail lalu Submit manual (atau Close untuk lanjut).`
+                );
+                return;
+              }
             }
 
             await exitS1HuntSkippedDetail(targetTabId, st, modeLabel, {
@@ -10593,16 +10662,19 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           if (probe?.action === "hit") {
             triggerAutoNotifSound("tms_found", st.applicantKey || st.url || "detail");
           }
+          const isTmsOnlyFallback =
+            probe?.action !== "hit" && isS1TmsHuntActive() && !isS1MsHuntActive();
           setAutoSltaStatus(
             probe?.action === "hit"
               ? `🎯 KETEMU TARGET TMS (${probe.hitReason})! Melengkapi scan KTP + Transkrip + Lamaran...`
-              : `⚠️ Cek halaman Transkrip gagal (${probe?.reason || "fallback"}) — menjalankan scan lengkap...`
+              : `⚠️ Cek awal Transkrip gagal (${probe?.reason || "fallback"}) — menjalankan scan lengkap...`
           );
           const tQuickS1Hunt0 = Date.now();
           const summary = await runQuickS1Check(st.pageData || null, {
             prefetchedTranskripBlob: probe?.prefetchedTranskripBlob || null,
             prefetchedTranskripOcr: probe?.prefetchedTranskripOcr || null,
             huntHitReason: probe?.action === "hit" ? probe.hitReason : "",
+            deferPageMutations: isTmsOnlyFallback,
           });
           emitAuditEvent("quick_check_done", {
             durationMs: Math.max(0, Date.now() - tQuickS1Hunt0),
@@ -10610,6 +10682,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               ok: Boolean(summary?.ok),
               has_tms: Boolean(summary?.hasTms),
               has_warn: Boolean(summary?.hasWarn),
+              transkrip_ok: Boolean(summary?.transkripOk),
+              transkrip_missing: Boolean(summary?.transkripMissing),
               action: probe?.action || "fallback_full",
             },
           });
@@ -10618,13 +10692,45 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             stopAutoSlta(`${modeLabel} dijeda: ${summary?.error || "gagal menjalankan Mode Cepat S-1."}`);
             return;
           }
-          autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
           const speedTag = summary.elapsedSec ? ` (${summary.elapsedSec} dtk)` : "";
           if (probe?.action === "hit") {
+            autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
             setAutoSltaStatus(
               `🎯 TARGET TMS DITEMUKAN${speedTag}: ${probe.hitReason}. Cek visual lalu Submit manual (atau Close untuk lanjut).`
             );
-          } else if (summary.hasTms) {
+            return;
+          }
+          if (isTmsOnlyFallback && summary.transkripOk) {
+            const { wantMissingTranskrip, want1Page } = getS1TmsHuntTargets();
+            const isMissingHit = Boolean(wantMissingTranskrip && summary.transkripMissing);
+            const isLegacyTmsHit = Boolean(want1Page && summary.hasTms);
+            if (isMissingHit || isLegacyTmsHit) {
+              triggerAutoNotifSound("tms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
+              await summary.commitPageActions?.();
+              if (!autoSltaEnabled) return;
+              autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
+              const hitLabel = isMissingHit
+                ? summary.transkripMissingReason || "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)"
+                : "Ada potensi TMS pada verifikasi lengkap";
+              setAutoSltaStatus(
+                `🎯 TARGET TMS DITEMUKAN${speedTag}: ${hitLabel}. Cek detail lalu Submit manual (atau Close untuk lanjut).`
+              );
+              return;
+            }
+            const pgTag = summary.transkripPageCount
+              ? `Transkrip ${summary.transkripPageCount} hal terlampir (bukan hanya Akreditasi)`
+              : "Bukan target TMS (hasil fallback lengkap)";
+            await exitS1HuntSkippedDetail(targetTabId, st, modeLabel, {
+              nik: summary.applicantKey || st.pageData?.nik || "",
+              noRegister: st.pageData?.no_register || "",
+              reasonLabel: pgTag,
+            });
+            return;
+          }
+          await summary.commitPageActions?.();
+          if (!autoSltaEnabled) return;
+          autoSltaHandledDetailKey = st.applicantKey || summary.applicantKey || "handled";
+          if (summary.hasTms) {
             triggerAutoNotifSound("tms_found", st.applicantKey || summary.applicantKey || st.url || "detail");
             setAutoSltaStatus(`⛔ Ada potensi TMS${speedTag} — cek detail lalu Submit manual, atau Close/F5 untuk skip.`);
           } else if (isS1MsHuntActive() && summary.strictMsEval?.ok) {
@@ -11155,6 +11261,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "autoMode",
       "autoS1Jabatan",
       "s1TmsHuntEnabled",
+      "s1TmsHuntMissingTranskrip",
       "s1TmsHunt1Page",
       "s1TmsHuntBiodata",
       "s1MsHuntEnabled",
@@ -11232,8 +11339,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         if ($("inAutoS1Jabatan")) $("inAutoS1Jabatan").value = autoS1Jabatan;
       }
       s1TmsHuntEnabled = Boolean(res?.s1TmsHuntEnabled);
-      s1TmsHunt1Page = typeof res?.s1TmsHunt1Page === "boolean" ? res.s1TmsHunt1Page : true;
-      s1TmsHuntBiodata = typeof res?.s1TmsHuntBiodata === "boolean" ? res.s1TmsHuntBiodata : true;
+      s1TmsHuntMissingTranskrip =
+        typeof res?.s1TmsHuntMissingTranskrip === "boolean" ? res.s1TmsHuntMissingTranskrip : true;
+      s1TmsHunt1Page = typeof res?.s1TmsHunt1Page === "boolean" ? res.s1TmsHunt1Page : false;
+      s1TmsHuntBiodata = typeof res?.s1TmsHuntBiodata === "boolean" ? res.s1TmsHuntBiodata : false;
       s1MsHuntEnabled = Boolean(res?.s1MsHuntEnabled);
       s1MsHuntStrictProdiIpk =
         typeof res?.s1MsHuntStrictProdiIpk === "boolean" ? res.s1MsHuntStrictProdiIpk : true;
@@ -11267,6 +11376,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         capturedS1Filter = res.verdokCapturedS1Filter;
       }
       if ($("chkS1TmsHunt")) $("chkS1TmsHunt").checked = s1TmsHuntEnabled;
+      if ($("chkS1TmsHuntMissingTranskrip")) {
+        $("chkS1TmsHuntMissingTranskrip").checked = s1TmsHuntMissingTranskrip;
+      }
       if ($("chkS1TmsHunt1Page")) $("chkS1TmsHunt1Page").checked = s1TmsHunt1Page;
       if ($("chkS1TmsHuntBiodata")) $("chkS1TmsHuntBiodata").checked = s1TmsHuntBiodata;
       if ($("chkS1MsHunt")) $("chkS1MsHunt").checked = s1MsHuntEnabled;
@@ -11810,6 +11922,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         clearS1HuntSkipped();
       }
       renderS1TmsHuntUi();
+    });
+  }
+  if ($("chkS1TmsHuntMissingTranskrip")) {
+    $("chkS1TmsHuntMissingTranskrip").addEventListener("change", () => {
+      s1TmsHuntMissingTranskrip = Boolean($("chkS1TmsHuntMissingTranskrip").checked);
+      chrome.storage?.local?.set?.({ s1TmsHuntMissingTranskrip });
     });
   }
   if ($("chkS1TmsHunt1Page")) {

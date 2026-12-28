@@ -449,13 +449,16 @@ test("rules_engine parsePdfPageCountFromBytes accurately counts uncompressed PDF
   assert.equal(engine.parsePdfPageCountFromBytes(notPdf), null);
 });
 
-test("sidepanel.html renders S-1 TMS Hunt controls hidden by default with master OFF and sub-checks ON", () => {
+test("sidepanel.html renders S-1 TMS Hunt controls hidden by default with master OFF, Missing Transkrip ON, and legacy sub-checks OFF", () => {
   assert.match(sidepanelHtml, /id="wrapS1TmsHunt"[^>]*class="[^"]*\bhidden\b/);
   assert.match(sidepanelHtml, /id="chkS1TmsHunt"\s+type="checkbox"/);
   assert.doesNotMatch(sidepanelHtml, /id="chkS1TmsHunt"\s+type="checkbox"\s+checked/);
   assert.match(sidepanelHtml, /id="wrapS1TmsHuntOptions"[^>]*class="[^"]*\bhidden\b/);
-  assert.match(sidepanelHtml, /id="chkS1TmsHunt1Page"\s+type="checkbox"\s+checked/);
-  assert.match(sidepanelHtml, /id="chkS1TmsHuntBiodata"\s+type="checkbox"\s+checked/);
+  assert.match(sidepanelHtml, /id="chkS1TmsHuntMissingTranskrip"\s+type="checkbox"\s+checked/);
+  assert.match(sidepanelHtml, /id="chkS1TmsHunt1Page"\s+type="checkbox"/);
+  assert.doesNotMatch(sidepanelHtml, /id="chkS1TmsHunt1Page"\s+type="checkbox"\s+checked/);
+  assert.match(sidepanelHtml, /id="chkS1TmsHuntBiodata"\s+type="checkbox"/);
+  assert.doesNotMatch(sidepanelHtml, /id="chkS1TmsHuntBiodata"\s+type="checkbox"\s+checked/);
   assert.match(sidepanelHtml, /id="s1TmsHuntCounterBadge"/);
 });
 
@@ -534,8 +537,9 @@ function buildSidepanelHuntHarness({ initialStorage = {}, onMessage, onFetch, ru
       if (id === "chkAutoHighlightDocs") el.checked = false;
       if (id === "chkAutoNotifSound") el.checked = true;
       if (id === "chkS1TmsHunt") el.checked = false;
-      if (id === "chkS1TmsHunt1Page") el.checked = true;
-      if (id === "chkS1TmsHuntBiodata") el.checked = true;
+      if (id === "chkS1TmsHuntMissingTranskrip") el.checked = true;
+      if (id === "chkS1TmsHunt1Page") el.checked = false;
+      if (id === "chkS1TmsHuntBiodata") el.checked = false;
       if (id === "wrapS1TmsHunt" || id === "wrapS1TmsHuntOptions") el.classList.add("hidden");
       if (id === "chkS1MsHunt") el.checked = false;
       if (id === "chkS1MsHuntStrictProdiIpk") el.checked = true;
@@ -675,6 +679,7 @@ test("S-1 TMS Hunt: 2-page Transkrip skips & auto-exits WITHOUT KTP/Lamaran/OCR,
     initialStorage: {
       autoMode: "s1",
       s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
       s1TmsHunt1Page: true,
       s1TmsHuntBiodata: true,
       skipClosedApplicant: false, // Even with chkSkipClosedApplicant OFF, hunter MUST still exclude skipped applicant!
@@ -896,7 +901,13 @@ test("S-1 TMS Hunt: Biodata instant TMS (IPK < 2.75) stops immediately at 0ms wi
 test("S-1 TMS Hunt: stopping Auto S-1 mid-probe aborts EXIT_DETAIL_TO_LIST", async () => {
   let resolveFetch;
   const h = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return {
@@ -936,7 +947,13 @@ test("S-1 TMS Hunt: unrestarted server 404 falls back to JS PDF parser (uncompre
   let analyzeTranskripCalls = 0;
 
   const h = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return {
@@ -999,6 +1016,7 @@ test("S-1 TMS Hunt: list exhaustion auto-refreshes SSCASN to keep looping, fail-
     initialStorage: {
       autoMode: "s1",
       s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
       s1TmsHunt1Page: true,
       s1TmsHuntBiodata: true,
       closedSkippedApplicants: [{ nik: "3273011910990031", noRegister: "3038000000000031", closedAt: 200000 }],
@@ -1034,7 +1052,13 @@ test("S-1 TMS Hunt: list exhaustion auto-refreshes SSCASN to keep looping, fail-
   // Part 2: Fail-safe on Transkrip fetch failure -> never exits; Manual Quick S-1 click -> never exits; Both sub-checks OFF -> pauses
   let detailFailFetch = true;
   const hSafe = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "EXTRACT_SSCASN_DATA") return { ok: true, data: makeS1DetailData({ nik: "3273011910990041" }) };
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
@@ -1072,14 +1096,15 @@ test("S-1 TMS Hunt: list exhaustion auto-refreshes SSCASN to keep looping, fail-
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(hSafe.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0, "fetch failure must NEVER blindly skip/exit");
 
-  // Both sub-checkboxes OFF -> pauses cleanly with warning, never exits!
+  // All sub-checkboxes OFF -> pauses cleanly with warning, never exits!
   await hSafe.clickBtn("btnToggleAutoSlta"); // stop
+  hSafe.toggleCheckbox("chkS1TmsHuntMissingTranskrip", false);
   hSafe.toggleCheckbox("chkS1TmsHunt1Page", false);
   hSafe.toggleCheckbox("chkS1TmsHuntBiodata", false);
   await hSafe.clickBtn("btnToggleAutoSlta"); // start again
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(hSafe.sentMessages.filter((m) => m.type === "EXIT_DETAIL_TO_LIST").length, 0);
-  assert.equal(hSafe.getEl("btnToggleAutoSlta").className.includes("btn-auto-off"), true, "must pause when both sub-targets unchecked");
+  assert.equal(hSafe.getEl("btnToggleAutoSlta").className.includes("btn-auto-off"), true, "must pause when all sub-targets unchecked");
 
   // Switching to SLTA hides #wrapS1TmsHunt
   await hSafe.clickBtn("btnModeSlta");
@@ -1191,7 +1216,13 @@ test("Audit C3: EXIT_DETAIL_TO_LIST waits for delayed Buka Kunci Verifikasi with
 
   // Part B: sidepanel pauses cleanly when EXIT_DETAIL_TO_LIST fails
   const hFail = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return { ok: true, state: { pageType: "detail", detailReady: true, applicantKey: "3273011910990202", isS1Detail: true, pageData: makeS1DetailData({ nik: "3273011910990202" }) } };
@@ -1212,7 +1243,13 @@ test("Audit C3: EXIT_DETAIL_TO_LIST waits for delayed Buka Kunci Verifikasi with
 
   // Part C: sidepanel pauses cleanly if reload/exit stays stuck on the exact same /detail applicantKey > 4s
   const hStuck = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return { ok: true, state: { pageType: "detail", detailReady: true, applicantKey: "3273011910990203", isS1Detail: true, pageData: makeS1DetailData({ nik: "3273011910990203" }) } };
@@ -1263,7 +1300,13 @@ test("Audit I4: parsePdfPageCountFromBytes rejects indirect /Count, handles 2-le
 
   // 404 + ObjStm 2-page PDF -> falls back to /analyze and skips via EXIT_DETAIL_TO_LIST
   const h = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return { ok: true, state: { pageType: "detail", detailReady: true, applicantKey: "3273011910990204", isS1Detail: true, pageData: makeS1DetailData({ nik: "3273011910990204" }) } };
@@ -1459,7 +1502,13 @@ test("Audit I7 & I9: unchecking Hunt restores hunt-skipped cards for normal S-1 
   // Part I9: Starting Auto S-1 on list with Hunt ON and BOTH sub-checks OFF must pause immediately WITHOUT clicking VERIFIKASI!
   let verifClicks = 0;
   const hI9 = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: false, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: false,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "CLICK_TOP_S1_VERIFIKASI") { verifClicks += 1; return { ok: true, nik: card.nik }; }
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
@@ -1745,7 +1794,13 @@ test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT AUTO-SKIPS
   };
   let analyzeCallsA = [];
   const hA = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         if (!activeDetail) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
@@ -1833,7 +1888,13 @@ test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT AUTO-SKIPS
   };
   let analyzeCallsA2 = [];
   const hA2 = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         if (!activeDetailA2) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
@@ -1898,7 +1959,13 @@ test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT AUTO-SKIPS
   let analyzeCallsB = [];
   let exitCallsB = 0;
   const hB = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return {
@@ -1977,7 +2044,13 @@ test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT AUTO-SKIPS
   let exitCallsC = 0;
   let analyzeCallsC = 0;
   const hC = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return {
@@ -2020,7 +2093,13 @@ test("S-1 TMS Hunt: 1-page Transkrip with inline Terakreditasi/BAN-PT AUTO-SKIPS
   let exitCallsD = 0;
   let ktpExpandCallsD = 0;
   const hD = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return {
@@ -2081,7 +2160,13 @@ test("S-1 TMS Hunt: stopping Auto S-1 aborts hung 1-page /analyze fetch immediat
   let capturedSignals = [];
   let analyzeCount = 0;
   const hAbort = buildSidepanelHuntHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: false,
+    },
     onMessage: async (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") {
         return {
@@ -2810,7 +2895,14 @@ test("Combined TMS + MS mode handles all 7 sub-cases accurately", async () => {
     let analyzeCalls = 0;
     let pageCountCalls = 0;
     const h = buildSidepanelHuntHarness({
-      initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true, s1TmsHunt1Page: true, s1TmsHuntBiodata: true, s1MsHuntEnabled: true },
+      initialStorage: {
+        autoMode: "s1",
+        s1TmsHuntEnabled: true,
+        s1TmsHuntMissingTranskrip: false,
+        s1TmsHunt1Page: true,
+        s1TmsHuntBiodata: true,
+        s1MsHuntEnabled: true,
+      },
       rulesOverride: rulesWithS1Dibahas,
       onMessage: async (msg) => {
         if (msg.type === "GET_SSCASN_PAGE_STATE") {
@@ -3181,4 +3273,383 @@ test("MS Hunt extra doc button guard (0ms skip) & toggling MS Hunt ON or uncheck
   hToggle.advanceMs(200);
   await hToggle.tick(); // Now strictProdiIpk=false -> Stage 3 + Stage 4 PASS -> HIT MS!
   assert.equal(hToggle.soundEvents.at(-1)?.kind, "ms_found");
+});
+
+test("S-1 TMS Hunt default (Tanpa Transkrip Nilai ON, 1-page & Biodata OFF): hits 2p & 1p akreditasi-only (TMS 2o), skips normal 2p transkrip & non-2o 1p TMS, and skips /pdf-page-count round-trip", async () => {
+  const cases = [
+    {
+      nik: "3273011910992001",
+      pages: 2,
+      ipk: "3.50",
+      b64: PDF_2_PAGE_B64,
+      expected: "skip",
+      ocr: {
+        ok: true,
+        doc_type: "transkrip",
+        page_count: 2,
+        checks: { transkrip_missing: false, transkrip_color: true, akred_present: true, akred_validity: "valid" },
+        findings: [],
+      },
+    },
+    {
+      nik: "3273011910992002",
+      pages: 1,
+      ipk: "3.50",
+      b64: PDF_1_PAGE_B64,
+      expected: "skip",
+      ocr: {
+        ok: true,
+        doc_type: "transkrip",
+        page_count: 1,
+        checks: { transkrip_missing: false, transkrip_color: false, akred_present: false },
+        findings: [{ severity: "TMS", title: "Transkrip Terdeteksi Scan Hitam-Putih / Fotokopi", tms_id: "3d" }],
+      },
+    },
+    {
+      nik: "3273011910992003",
+      pages: 2,
+      ipk: "2.20", // Biodata TMS must NOT stop when chkS1TmsHuntBiodata is OFF (default)
+      b64: PDF_2_PAGE_B64,
+      expected: "hit_2o",
+      ocr: {
+        ok: true,
+        doc_type: "transkrip",
+        page_count: 2,
+        checks: { transkrip_missing: true, akred_present: true, transkrip_pages: [], akreditasi_pages: [0, 1] },
+        findings: [{ severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2o" }],
+      },
+    },
+    {
+      nik: "3273011910992004",
+      pages: 1,
+      ipk: "3.50",
+      b64: PDF_1_PAGE_B64,
+      expected: "hit_2o",
+      ocr: {
+        ok: true,
+        doc_type: "transkrip",
+        page_count: 1,
+        checks: { transkrip_missing: true, akred_present: true, transkrip_pages: [], akreditasi_pages: [0] },
+        findings: [{ severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2o" }],
+      },
+    },
+  ];
+
+  for (const tc of cases) {
+    let curNik = tc.nik;
+    let pageCountCalls = 0;
+    let analyzeTranskripCalls = 0;
+    let exitCount = 0;
+    const h = buildSidepanelHuntHarness({
+      initialStorage: { autoMode: "s1", s1TmsHuntEnabled: true }, // relies strictly on new defaults!
+      onMessage: async (msg) => {
+        if (msg.type === "GET_SSCASN_PAGE_STATE") {
+          if (!curNik) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+          return {
+            ok: true,
+            state: {
+              pageType: "detail",
+              detailReady: true,
+              applicantKey: curNik,
+              isS1Detail: true,
+              pageData: makeS1DetailData({ nik: tc.nik, ipk: tc.ipk }),
+            },
+          };
+        }
+        if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+          return { ok: true, base64: tc.b64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${tc.nik}-${msg.buttonText}` };
+        }
+        if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+        if (msg.type === "EXIT_DETAIL_TO_LIST") {
+          exitCount += 1;
+          curNik = "";
+          return { ok: true, method: "close", nik: tc.nik };
+        }
+        return { ok: true };
+      },
+      onFetch: async (url, init) => {
+        if (url.endsWith("/pdf-page-count")) {
+          pageCountCalls += 1;
+          return { ok: true, status: 200, json: async () => ({ ok: true, page_count: tc.pages, is_pdf: true }) };
+        }
+        if (url.endsWith("/analyze")) {
+          const dt = init?.body?.get?.("doc_type");
+          if (dt === "transkrip") {
+            analyzeTranskripCalls += 1;
+            return { ok: true, json: async () => tc.ocr };
+          }
+          if (dt === "ktp") return { ok: true, json: async () => makeStrictKtpResp(tc.nik) };
+          if (dt === "surat_lamaran") return { ok: true, json: async () => makeStrictLamaranResp(tc.nik) };
+        }
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+    });
+
+    await h.waitInit();
+    assert.equal(h.getEl("chkS1TmsHuntMissingTranskrip").checked, true);
+    assert.equal(h.getEl("chkS1TmsHunt1Page").checked, false);
+    assert.equal(h.getEl("chkS1TmsHuntBiodata").checked, false);
+
+    await h.clickBtn("btnToggleAutoSlta");
+    await new Promise((r) => setTimeout(r, 35));
+
+    assert.equal(pageCountCalls, 0, `${tc.nik}: missing-transkrip-only mode should skip /pdf-page-count round-trip`);
+    assert.equal(analyzeTranskripCalls, 1, `${tc.nik}: must analyze Transkrip once (reusing OCR on HIT)`);
+
+    if (tc.expected === "skip") {
+      assert.equal(exitCount, 1, `${tc.nik}: must auto-exit non-target applicant`);
+      assert.equal(h.soundEvents.length, 0, `${tc.nik}: must NOT chime on skip`);
+    } else {
+      assert.equal(exitCount, 0, `${tc.nik}: must stop on missing-transkrip (akreditasi-only) HIT`);
+      assert.equal(h.soundEvents[0]?.kind, "tms_found", `${tc.nik}: must chime tms_found on HIT`);
+      assert.match(h.getEl("autoSltaStatus").textContent, /Transkrip Nilai Tidak Terlampir|Hanya Bukti Akreditasi/i);
+    }
+  }
+});
+
+test("S-1 TMS Hunt + MS Hunt combined with default Tanpa Transkrip Nilai ON checks 2p missing-transkrip even when biodata fails MS precheck and ignores non-transkrip KTP/Lamaran TMS", async () => {
+  // Case A: Biodata fails MS precheck (Kompulir WARN) + 2-page PDF is akreditasi-only -> MUST HIT TMS 2o!
+  let curNik = "3273011910992101";
+  let exits = 0;
+  const hHit = buildSidepanelHuntHarness({
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1MsHuntEnabled: true,
+    },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        if (!curNik) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: curNik,
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: curNik, ipk: "3.50", prodi: "S-1 Kebijakan Tidak Dikenal" }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_2_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${curNik}-${msg.buttonText}` };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { exits += 1; curNik = ""; return { ok: true, method: "close" }; }
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/pdf-page-count")) return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 2, is_pdf: true }) };
+      if (url.endsWith("/analyze")) {
+        const dt = init?.body?.get?.("doc_type");
+        if (dt === "transkrip") {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              doc_type: "transkrip",
+              page_count: 2,
+              checks: { transkrip_missing: true, akred_present: true, transkrip_pages: [], akreditasi_pages: [0, 1] },
+              findings: [{ severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2o" }],
+            }),
+          };
+        }
+        if (dt === "ktp") return { ok: true, json: async () => makeStrictKtpResp(curNik) };
+        if (dt === "surat_lamaran") return { ok: true, json: async () => makeStrictLamaranResp(curNik) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hHit.waitInit();
+  await hHit.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(exits, 0, "must NOT skip 2p akreditasi-only applicant even when biodata failed MS precheck");
+  assert.equal(hHit.soundEvents[0]?.kind, "tms_found");
+
+  // Case B: Transkrip passes strict MS, but Surat Lamaran has TMS -> with ONLY wantMissingTranskrip ON, must skip silently!
+  let curNikB = "3273011910992102";
+  let exitsB = 0;
+  const hSkip = buildSidepanelHuntHarness({
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1MsHuntEnabled: true,
+    },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        if (!curNikB) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: curNikB,
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: curNikB, ipk: "3.50" }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_2_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${curNikB}-${msg.buttonText}` };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { exitsB += 1; curNikB = ""; return { ok: true, method: "close" }; }
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/pdf-page-count")) return { ok: true, status: 200, json: async () => ({ ok: true, page_count: 2, is_pdf: true }) };
+      if (url.endsWith("/analyze")) {
+        const dt = init?.body?.get?.("doc_type");
+        if (dt === "transkrip") return { ok: true, json: async () => makeStrictTranskripResp(curNikB, { page_count: 2 }) };
+        if (dt === "ktp") return { ok: true, json: async () => makeStrictKtpResp(curNikB) };
+        if (dt === "surat_lamaran") {
+          return {
+            ok: true,
+            json: async () =>
+              makeStrictLamaranResp(curNikB, {
+                findings: [{ severity: "TMS", title: "Surat Lamaran Tidak Sesuai Format", tms_id: "5a" }],
+              }),
+          };
+        }
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hSkip.waitInit();
+  await hSkip.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(exitsB, 1, "must skip non-transkrip Lamaran TMS when only Tanpa Transkrip Nilai is enabled");
+  assert.equal(hSkip.soundEvents.length, 0);
+});
+
+test("S-1 TMS Hunt fallback_full: when initial Transkrip probe fails transiently, successful full scan auto-unlocks non-target 3p Transkrip (no freeze) and still stops on TMS 2o", async () => {
+  // Case A: probe /analyze fails once (e.g. abort/timeout), fallback_full succeeds with 3p real Transkrip -> MUST auto-unlock (EXIT_DETAIL_TO_LIST) with zero mutations!
+  let curNikA = "3273011910992201";
+  let trCallsA = 0;
+  let exitsA = 0;
+  const hA = buildSidepanelHuntHarness({
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: true,
+      s1TmsHunt1Page: false,
+      s1TmsHuntBiodata: true,
+    },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        if (!curNikA) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: curNikA,
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: curNikA, ipk: "2.75" }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_2_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${curNikA}-${msg.buttonText}` };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { exitsA += 1; curNikA = ""; return { ok: true, method: "unlock", nik: "3273011910992201" }; }
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/analyze")) {
+        const dt = init?.body?.get?.("doc_type");
+        if (dt === "transkrip") {
+          trCallsA += 1;
+          if (trCallsA === 1) {
+            throw new Error("This operation was aborted");
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              doc_type: "transkrip",
+              page_count: 3,
+              checks: { transkrip_missing: false, transkrip_color: true, akred_present: true, akred_validity: "valid" },
+              findings: [{ severity: "WARN", title: "IPK Tidak Terbaca Otomatis pada Transkrip" }],
+            }),
+          };
+        }
+        if (dt === "ktp") return { ok: true, json: async () => makeStrictKtpResp(curNikA) };
+        if (dt === "surat_lamaran") return { ok: true, json: async () => makeStrictLamaranResp(curNikA) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hA.waitInit();
+  await hA.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(exitsA, 1, "fallback_full confirming 3p Transkrip is present MUST auto-unlock via Buka Kunci Verifikasi");
+  assert.equal(hA.soundEvents.length, 0, "must stay silent when skipping non-target after fallback_full");
+  assert.equal(hA.sentMessages.some((m) => m.type === "SET_DOC_VALID_STATUS"), false, "must NOT mutate SSCASN page when skipping");
+
+  // Case B: probe /analyze fails once, fallback_full succeeds with akreditasi-only (TMS 2o) -> MUST HIT & chime tms_found!
+  let curNikB = "3273011910992202";
+  let trCallsB = 0;
+  let exitsB2 = 0;
+  const hB = buildSidepanelHuntHarness({
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: true,
+      s1TmsHuntMissingTranskrip: true,
+      s1TmsHunt1Page: false,
+      s1TmsHuntBiodata: true,
+    },
+    onMessage: async (msg) => {
+      if (msg.type === "GET_SSCASN_PAGE_STATE") {
+        if (!curNikB) return { ok: true, state: { pageType: "list", filterActive: true, s1CardCount: 0, totalS1CardCount: 0 } };
+        return {
+          ok: true,
+          state: {
+            pageType: "detail",
+            detailReady: true,
+            applicantKey: curNikB,
+            isS1Detail: true,
+            pageData: makeS1DetailData({ nik: curNikB, ipk: "3.50" }),
+          },
+        };
+      }
+      if (msg.type === "OPEN_AND_FETCH_DOC_BUTTON") {
+        return { ok: true, base64: PDF_2_PAGE_B64, contentType: "application/pdf", sourceUrl: `blob:https://sscasn/${curNikB}-${msg.buttonText}` };
+      }
+      if (msg.type === "FETCH_DOC_BLOB") return { ok: true, base64: "iVBORw0KGgo=", contentType: "image/png", sourceUrl: msg.url };
+      if (msg.type === "EXIT_DETAIL_TO_LIST") { exitsB2 += 1; curNikB = ""; return { ok: true, method: "unlock", nik: curNikB }; }
+      return { ok: true };
+    },
+    onFetch: async (url, init) => {
+      if (url.endsWith("/analyze")) {
+        const dt = init?.body?.get?.("doc_type");
+        if (dt === "transkrip") {
+          trCallsB += 1;
+          if (trCallsB === 1) {
+            throw new Error("This operation was aborted");
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              doc_type: "transkrip",
+              page_count: 2,
+              checks: { transkrip_missing: true, akred_present: true, transkrip_pages: [], akreditasi_pages: [0, 1] },
+              findings: [{ severity: "TMS", title: "Transkrip Nilai Tidak Terlampir (Hanya Bukti Akreditasi)", tms_id: "2o" }],
+            }),
+          };
+        }
+        if (dt === "ktp") return { ok: true, json: async () => makeStrictKtpResp(curNikB) };
+        if (dt === "surat_lamaran") return { ok: true, json: async () => makeStrictLamaranResp(curNikB) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await hB.waitInit();
+  await hB.clickBtn("btnToggleAutoSlta");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(exitsB2, 0, "fallback_full finding TMS 2o MUST stop (not unlock)");
+  assert.equal(hB.soundEvents[0]?.kind, "tms_found");
+  assert.match(hB.getEl("autoSltaStatus").textContent, /TARGET TMS DITEMUKAN.*Hanya Bukti Akreditasi/i);
 });

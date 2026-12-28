@@ -139,8 +139,9 @@ function buildSidepanelSoundHarness({ initialStorage = {}, onMessage, onFetch })
       if (id === "chkAutoHighlightDocs") el.checked = false;
       if (id === "chkAutoNotifSound") el.checked = true;
       if (id === "chkS1TmsHunt") el.checked = false;
-      if (id === "chkS1TmsHunt1Page") el.checked = true;
-      if (id === "chkS1TmsHuntBiodata") el.checked = true;
+      if (id === "chkS1TmsHuntMissingTranskrip") el.checked = true;
+      if (id === "chkS1TmsHunt1Page") el.checked = false;
+      if (id === "chkS1TmsHuntBiodata") el.checked = false;
       if (id === "wrapS1TmsHunt" || id === "wrapS1TmsHuntOptions") el.classList.add("hidden");
       if (id === "chkS1MsHunt") el.checked = false;
       if (id === "chkS1MsHuntStrictProdiIpk") el.checked = true;
@@ -433,7 +434,13 @@ test("Auto S-1 Umum (WITHOUT Cari TMS) plays 'tling' when detail opens, while WI
   });
 
   const h = buildSidepanelSoundHarness({
-    initialStorage: { autoMode: "s1", s1TmsHuntEnabled: false },
+    initialStorage: {
+      autoMode: "s1",
+      s1TmsHuntEnabled: false,
+      s1TmsHuntMissingTranskrip: false,
+      s1TmsHunt1Page: true,
+      s1TmsHuntBiodata: true,
+    },
     onMessage: (msg) => {
       if (msg.type === "GET_SSCASN_PAGE_STATE") return { ok: true, state: pageState };
       if (msg.type === "EXTRACT_PAGE_DATA") return { ok: true, data: currentDetail?.pageData || {} };
@@ -458,6 +465,7 @@ test("Auto S-1 Umum (WITHOUT Cari TMS) plays 'tling' when detail opens, while WI
           ok: true,
           json: async () => ({
             ...makeCleanAnalyzeResp("transkrip"),
+            page_count: Number(pdfPageCountResp?.page_count) || 1,
             findings: analyzeFindings,
           }),
         };

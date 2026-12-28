@@ -223,7 +223,8 @@ _NAMA_LABEL_RE = re.compile(
     r"^(?:nama\s+peserta\s+didik|nama\s+mahasiswa|nama\s+lengkap|"
     r"nama(?!\s+(?:perguruan|universitas|institusi|sekolah|madrasah|fakultas|program\s+studi|prodi|jurusan|"
     r"orang\s+tua|ayah|ibu|wali|pejabat|dekan|rektor|kepala|mata\s+kuliah|mata\s+pelajaran|"
-    r"instansi|satuan|unit|kampus|lembaga)\b))\b",
+    r"instansi|satuan|unit|kampus|lembaga)\b))\b"
+    r"(?:\s*\(\s*(?:(?:student(?:'s)?|full)\s+)?name\s*\)|\s*/\s*(?:(?:student(?:'s)?|full)\s+)?name\b)?",
     re.IGNORECASE,
 )
 _TTL_LABEL_RE = re.compile(

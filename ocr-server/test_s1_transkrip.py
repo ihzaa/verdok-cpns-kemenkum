@@ -3053,6 +3053,96 @@ class TestS1TranskripEndToEnd(unittest.TestCase):
         self.assertTrue(any(f["severity"] == "WARN" and f["tms_id"] == "4b" for f in f_ptn_neg), f_ptn_neg)
         self.assertFalse(any(f["severity"] == "MS" and "PTN" in f["title"] for f in f_ptn_neg), f_ptn_neg)
 
+    def test_prodi_matches_teknik_abbreviations(self):
+        # Unambiguous engineering abbreviations expand to TEKNIK
+        self.assertTrue(prodi_matches("T. Informatika", "S-1 TEKNIK INFORMATIKA"))
+        self.assertTrue(prodi_matches("T.Informatika", "S-1 TEKNIK INFORMATIKA"))
+        self.assertTrue(prodi_matches("T Informatika", "S-1 TEKNIK INFORMATIKA"))
+        self.assertTrue(prodi_matches("Tek. Informatika", "S-1 TEKNIK INFORMATIKA"))
+        self.assertTrue(prodi_matches("Tekn. Elektro", "S-1 TEKNIK ELEKTRO"))
+        self.assertTrue(prodi_matches("T. Sipil", "S-1 Teknik Sipil"))
+        # Safety guards: distinct fields, ambiguous 'Teknologi', degree suffixes, short initials
+        self.assertFalse(prodi_matches("T. Mesin", "S-1 TEKNIK INFORMATIKA"))
+        self.assertFalse(prodi_matches("T. Pangan", "S-1 Teknik Pangan"))
+        self.assertFalse(prodi_matches("T. Informasi", "S-1 Teknik Informasi"))
+        self.assertFalse(prodi_matches("T. Pertanian", "S-1 Teknik Pertanian"))
+        self.assertFalse(prodi_matches("T. Informatika Multimedia Digital", "D-IV Teknologi Informatika Multimedia Digital"))
+        self.assertFalse(prodi_matches("S.T. Informatika", "S-1 TEKNIK INFORMATIKA"))
+        self.assertFalse(prodi_matches("T.I.", "S-1 TEKNIK INFORMATIKA"))
+
+    def test_extract_prodi_bilingual_parenthetical_labels(self):
+        from s1_transkrip import _sanitize_prodi_candidate, locate_prodi_in_ocr_entries
+
+        # Plain text bilingual parenthetical label (exact I-Tech layout)
+        t_itech = """
+        TRANSKRIP AKADEMIK
+        Nama (Name) : Ivandika Khrisna
+        Program Studi (Program of Study) : Sistem Informasi / Information System
+        Tanggal Yudisium (Graduate Date) : 25 Februari 2021
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t_itech), "Sistem Informasi")
+
+        # Stacked bilingual parenthetical label on next line
+        t_stacked = """
+        TRANSKRIP AKADEMIK
+        Program Studi
+        (Program of Study)
+        : Sistem Informasi / Information System
+        """
+        self.assertEqual(extract_prodi_from_transkrip(t_stacked), "Sistem Informasi")
+
+        # Jurusan (Major)
+        t_jur = "TRANSKRIP NILAI\nJurusan (Major) : Teknik Informatika / Informatics"
+        self.assertEqual(extract_prodi_from_transkrip(t_jur), "Teknik Informatika")
+
+        # Helper to build OCR entry tuples (box, text, score) (page width = 1000)
+        def _entry(x0, y0, x1, y1, text, score=0.99):
+            return ([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], text, score)
+
+        # Case 1: Single label box "Program Studi (Program of Study)" with ~14% gap to value box
+        entries_1 = [
+            _entry(50, 260, 290, 285, "Program Studi (Program of Study)"),
+            _entry(430, 260, 760, 285, ": Sistem Informasi / Information System"),
+            _entry(950, 260, 990, 285, " "),
+        ]
+        loc_1 = locate_prodi_in_ocr_entries(entries_1)
+        self.assertIsNotNone(loc_1)
+        self.assertEqual(loc_1["value"], "Sistem Informasi")
+
+        # Case 2: Split label boxes "Program Studi" + "(Program of Study)" + value
+        entries_2 = [
+            _entry(50, 260, 170, 285, "Program Studi"),
+            _entry(178, 260, 295, 285, "(Program of Study)"),
+            _entry(430, 260, 760, 285, ": Sistem Informasi / Information System"),
+            _entry(950, 260, 990, 285, " "),
+        ]
+        loc_2 = locate_prodi_in_ocr_entries(entries_2)
+        self.assertIsNotNone(loc_2)
+        self.assertEqual(loc_2["value"], "Sistem Informasi")
+
+        # Case 3: 3-way split "Program" + "Studi" + "(Program of Study)" + value
+        entries_3 = [
+            _entry(50, 260, 115, 285, "Program"),
+            _entry(122, 260, 170, 285, "Studi"),
+            _entry(178, 260, 295, 285, "(Program of Study)"),
+            _entry(430, 260, 760, 285, ": Sistem Informasi / Information System"),
+            _entry(950, 260, 990, 285, " "),
+        ]
+        loc_3 = locate_prodi_in_ocr_entries(entries_3)
+        self.assertIsNotNone(loc_3)
+        self.assertEqual(loc_3["value"], "Sistem Informasi")
+
+        # Case 4: Placeholder label with NO value must NEVER be returned as a prodi
+        entries_empty = [
+            _entry(50, 260, 290, 285, "Program Studi (Program of Study)"),
+            _entry(50, 320, 290, 345, "Tanggal Yudisium : 25 Februari 2021"),
+            _entry(950, 260, 990, 285, " "),
+        ]
+        self.assertIsNone(locate_prodi_in_ocr_entries(entries_empty))
+        self.assertEqual(_sanitize_prodi_candidate("(Program of Study)"), "")
+        self.assertEqual(_sanitize_prodi_candidate("(Program of Study"), "")
+        self.assertEqual(_sanitize_prodi_candidate("(Study Program)"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

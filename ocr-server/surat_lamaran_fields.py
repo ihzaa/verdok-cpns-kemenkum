@@ -380,8 +380,25 @@ _PRODI_SHARED_PREFIXES = (
 )
 
 
+_TEKNIK_ABBR_FIELDS = (
+    r"informatika(?!\s+multimedia\s+digital\b)|sipil|mesin|elektro|industri|kimia|komputer|"
+    r"lingkungan|arsitektur|fisika|geologi|geofisika|geodesi|geomatika|pertambangan|"
+    r"perminyakan|metalurgi|material|nuklir|kelautan|perkapalan|penerbangan|dirgantara|"
+    r"aeronautika|pesawat|telekomunikasi|mekatronika|biomedis|biomedik|biosistem|bioproses|"
+    r"konstruksi|tekstil|tenaga|energi|pembangkit|perancangan|pengairan|otomasi|automasi|"
+    r"robotika|instrumentasi|planologi|multimedia|sistem|manufaktur|logistik|keselamatan|"
+    r"grafika|perkeretaapian|sumber\s*daya|kosmetik|bioenergi|transportasi|infrastruktur|"
+    r"kehutanan"
+)
+_TEKNIK_ABBR_RE = re.compile(
+    rf"(?<![A-Z.])(?:T|TEK|TEKN)(?:\s*\.\s*|\s+)(?=(?:{_TEKNIK_ABBR_FIELDS})\b)",
+    re.IGNORECASE,
+)
+
+
 def _split_jenjang_prodi(val: str) -> tuple[str, str]:
-    s = re.sub(r"[^A-Z0-9\s/\-]", " ", (val or "").upper())
+    raw_up = _TEKNIK_ABBR_RE.sub("TEKNIK ", (val or "").upper())
+    s = re.sub(r"[^A-Z0-9\s/\-]", " ", raw_up)
     s = re.sub(r"\s+", " ", s).strip()
     if not s:
         return "", ""

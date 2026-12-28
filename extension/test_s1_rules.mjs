@@ -1858,3 +1858,40 @@ test("18 Dec 2026 KOMPULIR KUALDIK sync: newly decided MS, TMS, typo variants, S
     assert.equal(r.kompulir_status, "tms");
   }
 });
+
+test("checkProdi understands unambiguous T./Tek./Tekn. abbreviations as Teknik without false positives", () => {
+  for (const abbr of [
+    "T. Informatika",
+    "T.Informatika",
+    "T Informatika",
+    "Tek. Informatika",
+    "Tekn. Informatika",
+    "S-1 T. Informatika",
+  ]) {
+    const r = engine.checkProdi("Pranata Komputer Ahli Pertama", abbr, "S-1", RULES);
+    assert.equal(r.severity, "MS", `Expected MS for ${abbr}, got ${r.severity}: ${r.title}`);
+  }
+  const rDiv = engine.checkProdi("Pranata Komputer Ahli Pertama", "D-IV T. Informatika", "D-IV", RULES);
+  assert.equal(rDiv.severity, "MS");
+
+  // Must still reject unrelated, ambiguous (Teknologi), initials, wrong jabatan, and paren qualifiers
+  for (const [jab, prodi] of [
+    ["Pranata Komputer Ahli Pertama", "T. Mesin"],
+    ["Pranata Komputer Ahli Pertama", "T. Pangan"],
+    ["Pranata Komputer Ahli Pertama", "T. Informasi"],
+    ["Pranata Komputer Ahli Pertama", "T. Pertanian"],
+    ["Pranata Komputer Ahli Pertama", "T.I."],
+    ["Pranata Komputer Ahli Pertama", "S.T. Informatika"],
+    ["Pranata Komputer Ahli Pertama", "T. Informatika (Syariah)"],
+    ["Analis Hukum Ahli Pertama", "T. Informatika"],
+  ]) {
+    const r = engine.checkProdi(jab, prodi, "S-1", RULES);
+    assert.equal(r.severity, "TMS", `Expected TMS for ${jab} / ${prodi}, got ${r.severity}: ${r.title}`);
+  }
+
+  // Official MS equivalence also works through abbreviation expansion
+  assert.equal(
+    engine.isOfficialMsEquivalentPair("Pranata Komputer Ahli Pertama", "T. Informatika", "S-1 Ilmu Komputer", RULES),
+    true
+  );
+});

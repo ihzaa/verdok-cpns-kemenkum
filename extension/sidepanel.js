@@ -2364,13 +2364,19 @@ function reconcileS1TranskripOcr({ transkripData, jabatan, prodi, prodiCheck, je
     return Boolean(window.VerdokRulesEngine?.isHukumSynonymPair?.(candProdi, refCandidate));
   };
   const isSameBareProdi = (a, b) => {
+    const expand =
+      typeof window.VerdokRulesEngine?.expandProdiAbbreviations === "function"
+        ? window.VerdokRulesEngine.expandProdiAbbreviations
+        : (x) => x;
     const norm = (s) =>
-      String(s || "")
-        .toLowerCase()
-        .replace(
-          /^(?:s-?1|s-?2|d-?iv|d-?4|d-?iii|d-?3|sarjana(?:\s+terapan)?|diploma\s*(?:iv|iii|4|3)|magister)\s+/i,
-          ""
-        )
+      expand(
+        String(s || "")
+          .toLowerCase()
+          .replace(
+            /^(?:s-?1|s-?2|d-?iv|d-?4|d-?iii|d-?3|sarjana(?:\s+terapan)?|diploma\s*(?:iv|iii|4|3)|magister)\s+/i,
+            ""
+          )
+      )
         .replace(/[^a-z0-9]+/g, " ")
         .trim();
     const na = norm(a);

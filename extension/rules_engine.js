@@ -96,30 +96,39 @@
     return results;
   }
 
+  const TEKNIK_ABBR_RE =
+    /(?<![a-z.])(?:t|tek|tekn)(?:\s*\.\s*|\s+)(?=(?:informatika(?!\s+multimedia\s+digital\b)|sipil|mesin|elektro|industri|kimia|komputer|lingkungan|arsitektur|fisika|geologi|geofisika|geodesi|geomatika|pertambangan|perminyakan|metalurgi|material|nuklir|kelautan|perkapalan|penerbangan|dirgantara|aeronautika|pesawat|telekomunikasi|mekatronika|biomedis|biomedik|biosistem|bioproses|konstruksi|tekstil|tenaga|energi|pembangkit|perancangan|pengairan|otomasi|automasi|robotika|instrumentasi|planologi|multimedia|sistem|manufaktur|logistik|keselamatan|grafika|perkeretaapian|sumber\s*daya|kosmetik|bioenergi|transportasi|infrastruktur|kehutanan)\b)/gi;
+
+  function expandProdiAbbreviations(str) {
+    return String(str || "").replace(TEKNIK_ABBR_RE, "teknik ");
+  }
+
   function normalizeProdi(str) {
-    return (str || "")
-      .toLowerCase()
-      .replace(/['’`]/g, "")
-      .replace(/\bsyarah\b/g, "syariah")
-      .replace(/\bprogram\s+studi\b/g, " ")
-      .replace(/\bprodi\b/g, " ")
-      .replace(/\bprogram\s+(?=(?:sarjana|magister|diploma|strata|s-?[12]|d-?(?:iii|iv|3|4))\b)/g, " ")
-      .replace(/\bsarjana\s+terapan\b/g, "d-iv")
-      .replace(/\bsarjana\b/g, "s-1")
-      .replace(/\bmagister\b/g, "s-2")
-      .replace(/\bs1\b/g, "s-1")
-      .replace(/\bs2\b/g, "s-2")
-      .replace(/\bd3\b/g, "d-iii")
-      .replace(/\bd-3\b/g, "d-iii")
-      .replace(/\bd4\b/g, "d-iv")
-      .replace(/\bd-4\b/g, "d-iv")
-      .replace(/\bstrata\s*(?:1|satu)\b/g, "s-1")
-      .replace(/\bstrata\s*(?:2|dua)\b/g, "s-2")
-      .replace(/\bdiploma\s*(?:iii|3|tiga)\b/g, "d-iii")
-      .replace(/\bdiploma\s*(?:iv|4|empat)\b/g, "d-iv")
-      .replace(/&/g, " dan ")
-      .replace(/\bsumber\s+daya\b/g, "sumberdaya")
-      .replace(/\bagro\s+teknologi\b/g, "agroteknologi")
+    return expandProdiAbbreviations(
+      (str || "")
+        .toLowerCase()
+        .replace(/['’`]/g, "")
+        .replace(/\bsyarah\b/g, "syariah")
+        .replace(/\bprogram\s+studi\b/g, " ")
+        .replace(/\bprodi\b/g, " ")
+        .replace(/\bprogram\s+(?=(?:sarjana|magister|diploma|strata|s-?[12]|d-?(?:iii|iv|3|4))\b)/g, " ")
+        .replace(/\bsarjana\s+terapan\b/g, "d-iv")
+        .replace(/\bsarjana\b/g, "s-1")
+        .replace(/\bmagister\b/g, "s-2")
+        .replace(/\bs1\b/g, "s-1")
+        .replace(/\bs2\b/g, "s-2")
+        .replace(/\bd3\b/g, "d-iii")
+        .replace(/\bd-3\b/g, "d-iii")
+        .replace(/\bd4\b/g, "d-iv")
+        .replace(/\bd-4\b/g, "d-iv")
+        .replace(/\bstrata\s*(?:1|satu)\b/g, "s-1")
+        .replace(/\bstrata\s*(?:2|dua)\b/g, "s-2")
+        .replace(/\bdiploma\s*(?:iii|3|tiga)\b/g, "d-iii")
+        .replace(/\bdiploma\s*(?:iv|4|empat)\b/g, "d-iv")
+        .replace(/&/g, " dan ")
+        .replace(/\bsumber\s+daya\b/g, "sumberdaya")
+        .replace(/\bagro\s+teknologi\b/g, "agroteknologi")
+    )
       .replace(/[().,/"-]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
@@ -2535,6 +2544,7 @@
     isS1UmumApplicant,
     isHukumSynonymPair,
     isOfficialMsEquivalentPair,
+    expandProdiAbbreviations,
     expandProdiMatchVariants,
     evaluateTranskripAutoValid,
     evaluateS1TranskripAutoValid,

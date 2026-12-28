@@ -96,27 +96,40 @@ _IPK_COMPETING_LABEL_RE = re.compile(
 )
 _IPK_COURSE_ROW_RE = re.compile(r"^\s*\d{1,3}\s*[.)]\s+[A-Za-z0-9]", re.IGNORECASE)
 
-_PRODI_PRIMARY_CORE = (
-    r"(?:"
-    r"pr[o0][gc]r[a4][mnl1ir]{1,2}\s*(?:stud[i1l!]|stu[o0][i1l!])(?:\s*/\s*(?:study\s+program|prodi|jurusan))?"
-    r"|prog\.?\s*stud[i1l!](?:\s*/\s*(?:study\s+program|prodi|jurusan))?"
-    r"|[ji1]uru[s5][a4]n\s*/\s*pr[o0][gc]r[a4][mnl1ir]{1,2}\s*stud[i1l!]"
-    r"|prodi(?:\s*/\s*(?:study\s+program|jurusan))?"
-    r"|study\s+program"
-    r")"
+_PRODI_BILINGUAL_ALT = (
+    r"(?:program\s+of\s+study|study\s+program|field\s+of\s+study|"
+    r"program\s+studi|major|department|prodi|jurusan)"
 )
-_PRODI_SECONDARY_CORE = r"(?:[ji1]uru[s5][a4]n|bidang\s+studi)"
-_PRODI_PRIMARY_LABEL_RE = re.compile(rf"^{_PRODI_PRIMARY_CORE}\b", re.IGNORECASE)
-_PRODI_SECONDARY_LABEL_RE = re.compile(rf"^{_PRODI_SECONDARY_CORE}\b", re.IGNORECASE)
+_PRODI_BILINGUAL_SUFFIX = rf"(?:\s*/\s*{_PRODI_BILINGUAL_ALT}\b|\s*\(\s*{_PRODI_BILINGUAL_ALT}\s*\))"
+_PRODI_BILINGUAL_PAREN_RE = re.compile(rf"^\(\s*{_PRODI_BILINGUAL_ALT}\s*\)$", re.IGNORECASE)
+_PRODI_LABEL_PLACEHOLDER_RE = re.compile(
+    r"^\(?\s*(?:program\s+of\s+study|study\s+program|field\s+of\s+study|"
+    r"program\s+studi|major|department|prodi|jurusan|degree\s+program|"
+    r"specialization|graduate\s+date|date\s+of\s+birth|place\s+and\s+date\s+of\s+birth|"
+    r"student\s+(?:number|id)|certificate\s+number|name|full\s+name)\s*\)?$",
+    re.IGNORECASE,
+)
+_PRODI_PRIMARY_CORE = (
+    rf"(?:"
+    rf"pr[o0][gc]r[a4][mnl1ir]{{1,2}}\s*(?:stud[i1l!]|stu[o0][i1l!]){_PRODI_BILINGUAL_SUFFIX}?"
+    rf"|prog\.?\s*stud[i1l!]{_PRODI_BILINGUAL_SUFFIX}?"
+    rf"|[ji1]uru[s5][a4]n\s*/\s*pr[o0][gc]r[a4][mnl1ir]{{1,2}}\s*stud[i1l!]{_PRODI_BILINGUAL_SUFFIX}?"
+    rf"|prodi{_PRODI_BILINGUAL_SUFFIX}?"
+    rf"|study\s+program{_PRODI_BILINGUAL_SUFFIX}?"
+    rf")"
+)
+_PRODI_SECONDARY_CORE = rf"(?:[ji1]uru[s5][a4]n|bidang\s+studi){_PRODI_BILINGUAL_SUFFIX}?"
+_PRODI_PRIMARY_LABEL_RE = re.compile(rf"^{_PRODI_PRIMARY_CORE}(?:\b|(?<=\)))", re.IGNORECASE)
+_PRODI_SECONDARY_LABEL_RE = re.compile(rf"^{_PRODI_SECONDARY_CORE}(?:\b|(?<=\)))", re.IGNORECASE)
 _PRODI_PRIMARY_MIDLINE_RE = re.compile(rf"\b{_PRODI_PRIMARY_CORE}\s*[:=]\s*", re.IGNORECASE)
 _PRODI_SECONDARY_MIDLINE_RE = re.compile(rf"\b{_PRODI_SECONDARY_CORE}\s*[:=]\s*", re.IGNORECASE)
-_PRODI_LABEL_RE = re.compile(rf"^(?:{_PRODI_PRIMARY_CORE}|{_PRODI_SECONDARY_CORE})\b", re.IGNORECASE)
+_PRODI_LABEL_RE = re.compile(rf"^(?:{_PRODI_PRIMARY_CORE}|{_PRODI_SECONDARY_CORE})(?:\b|(?<=\)))", re.IGNORECASE)
 _PRODI_MIDLINE_LABEL_RE = re.compile(
     rf"\b(?:{_PRODI_PRIMARY_CORE}|{_PRODI_SECONDARY_CORE})\s*[:=]\s*",
     re.IGNORECASE,
 )
 _PRODI_MIDLINE_NOCOLON_RE = re.compile(
-    r"\b(?:pr[o0][gc]r[a4][mnl1ir]{1,2}\s*(?:stud[i1l!]|stu[o0][i1l!])|prog\.?\s*stud[i1l!])(?:\s*/\s*study\s+program)?\s+",
+    rf"\b(?:pr[o0][gc]r[a4][mnl1ir]{{1,2}}\s*(?:stud[i1l!]|stu[o0][i1l!])|prog\.?\s*stud[i1l!]){_PRODI_BILINGUAL_SUFFIX}?\s+",
     re.IGNORECASE,
 )
 _PRODI_MIDLINE_FORBIDDEN_PREFIX_RE = re.compile(
@@ -726,7 +739,7 @@ def _sanitize_prodi_candidate(raw: str) -> str:
         return ""
     if _PRODI_STOP_LINE_RE.match(s) or _PRODI_NOCOLON_BAD_CONT_RE.match(s):
         return ""
-    if _PRODI_VALUE_BOILERPLATE_RE.match(s):
+    if _PRODI_VALUE_BOILERPLATE_RE.match(s) or _PRODI_LABEL_PLACEHOLDER_RE.match(s):
         return ""
     # Reject pure dates or strings dominated by digits (years, NIM, serial numbers)
     if _DATE_TOKEN_RE.fullmatch(s):
@@ -765,6 +778,8 @@ def _extract_prodi_from_lines_for_pats(
                 break
             nxt = _clean_field(lines[idx + look])
             if not nxt:
+                continue
+            if _PRODI_BILINGUAL_PAREN_RE.match(nxt):
                 continue
             if _PRODI_STOP_LINE_RE.match(nxt) or _is_metadata_kv_text(nxt):
                 break
@@ -880,6 +895,8 @@ def _match_prodi_label_in_row_items(
                     r"^(?:studi|stud[i1l!]|program)\b", nxt_txt, re.IGNORECASE
                 ):
                     candidates.insert(0, (i + 1, f"{it_txt} {nxt_txt}"))
+                elif label_re.match(it_txt) and _PRODI_BILINGUAL_PAREN_RE.match(nxt_txt):
+                    candidates.insert(0, (i + 1, f"{it_txt} {nxt_txt}"))
 
         for end_i, probe_txt in candidates:
             m = label_re.match(probe_txt)
@@ -974,6 +991,11 @@ def locate_prodi_in_ocr_entries(entries: list[Any] | None) -> dict[str, Any] | N
                     if _is_pure_punct_token(it_txt):
                         if val_parts:
                             break
+                        used_items.append(it)
+                        prev_u1 = float(it["u1"])
+                        continue
+                    # Skip split bilingual English label box (e.g. "(Program of Study)") before value
+                    if not val_parts and _PRODI_BILINGUAL_PAREN_RE.match(it_txt):
                         used_items.append(it)
                         prev_u1 = float(it["u1"])
                         continue
@@ -1110,10 +1132,36 @@ def extract_prodi_from_ocr_entries(entries: list[Any] | None) -> str:
     return res["value"] if res else ""
 
 
+_TEKNIK_ABBR_FIELDS = (
+    r"informatika(?!\s+multimedia\s+digital\b)|sipil|mesin|elektro|industri|kimia|komputer|"
+    r"lingkungan|arsitektur|fisika|geologi|geofisika|geodesi|geomatika|pertambangan|"
+    r"perminyakan|metalurgi|material|nuklir|kelautan|perkapalan|penerbangan|dirgantara|"
+    r"aeronautika|pesawat|telekomunikasi|mekatronika|biomedis|biomedik|biosistem|bioproses|"
+    r"konstruksi|tekstil|tenaga|energi|pembangkit|perancangan|pengairan|otomasi|automasi|"
+    r"robotika|instrumentasi|planologi|multimedia|sistem|manufaktur|logistik|keselamatan|"
+    r"grafika|perkeretaapian|sumber\s*daya|kosmetik|bioenergi|transportasi|infrastruktur|"
+    r"kehutanan"
+)
+_TEKNIK_ABBR_RE = re.compile(
+    rf"(?<![A-Z.])(?:T|TEK|TEKN)(?:\s*\.\s*|\s+)(?=(?:{_TEKNIK_ABBR_FIELDS})\b)",
+    re.IGNORECASE,
+)
+
+
+def _expand_prodi_abbreviations(s: str) -> str:
+    """Expand unambiguous Indonesian engineering abbreviations (e.g. 'T. Informatika' -> 'TEKNIK INFORMATIKA').
+
+    Avoids ambiguous terms that could mean 'Teknologi' (e.g. 'T. Pangan', 'T. Informasi', 'T. Pertanian'),
+    degree suffixes ('S.T.'), and short initials ('T.I.').
+    """
+    return _TEKNIK_ABBR_RE.sub("TEKNIK ", s or "")
+
+
 def _norm_prodi_core(s: str) -> str:
     s = (s or "").upper()
     s = re.sub(r"\b(?:S-?1|S-?2|D-?IV|D-?III|D4|D3|SARJANA|STRATA\s*[12]|PROGRAM\s+STUDI|PRODI)\b", " ", s)
     s = s.replace("&", " DAN ")
+    s = _expand_prodi_abbreviations(s)
     s = re.sub(r"[^A-Z0-9\s]", " ", s)
     return re.sub(r"\s+", " ", s).strip()
 
@@ -1141,6 +1189,10 @@ def prodi_matches(doc_prodi: str, ref_prodi: str) -> bool:
     # (prevents 'Ilmu Administrasi Publik' matching 'Administrasi Publik' via high char ratio!)
     toks_a, toks_b = na.split(), nb.split()
     if len(toks_a) != len(toks_b):
+        return False
+    # Reject unexpanded single-letter abbreviations fuzzy-matching full words on long suffixes
+    # (e.g. 'T. Informatika Multimedia Digital' vs 'Teknologi Informatika Multimedia Digital')
+    if any((len(ta) == 1 and len(tb) >= 4) or (len(tb) == 1 and len(ta) >= 4) for ta, tb in zip(toks_a, toks_b)):
         return False
     if SequenceMatcher(None, na, nb).ratio() >= 0.88:
         return True

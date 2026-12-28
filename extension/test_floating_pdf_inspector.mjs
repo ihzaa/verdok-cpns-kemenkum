@@ -1336,3 +1336,64 @@ test("floating inspector parses multiline, colon, dot-time, and spaced DOM child
   );
   assert.equal(boxTmsMulti.querySelector('[data-verdok-fi-applicant-field="begalan_status"]').textContent, "TMS");
 });
+
+test("floating inspector treats T. Informatika OCR as matching S-1 TEKNIK INFORMATIKA", async () => {
+  const hMatch = createHarness();
+  await hMatch.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011503050099",
+    applicantNama: "RENDI HARDIANSYAH",
+    applicantTglLahir: "1993-07-30",
+    jenjang: "S-1",
+    formasi: "Umum",
+    jabatan: "Pranata Komputer Ahli Pertama",
+    prodi: "S-1 TEKNIK INFORMATIKA",
+    prodiOcrFound: "T. Informatika",
+    mode: "replace",
+    docs: {
+      transkrip: {
+        docType: "transkrip",
+        checks: {
+          prodi_found: "T. Informatika",
+          prodi_matches_ref: true,
+        },
+        findings: [{ severity: "MS", title: 'Prodi di Transkrip Cocok (T. Informatika)' }],
+      },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  const diffMatch = hMatch.document
+    .getElementById("verdok-pdf-inspector")
+    .querySelector('[data-verdok-fi-applicant-field="prodi_ocr"]');
+  assert.equal(diffMatch, null, "Must NOT show OCR diff warning badge when T. Informatika matches S-1 TEKNIK INFORMATIKA");
+
+  const hDiff = createHarness();
+  await hDiff.sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201011503050098",
+    applicantNama: "RENDI HARDIANSYAH",
+    applicantTglLahir: "1993-07-30",
+    jenjang: "S-1",
+    formasi: "Umum",
+    jabatan: "Pranata Komputer Ahli Pertama",
+    prodi: "S-1 TEKNIK INFORMATIKA",
+    prodiOcrFound: "T. Mesin",
+    mode: "replace",
+    docs: {
+      transkrip: {
+        docType: "transkrip",
+        checks: {
+          prodi_found: "T. Mesin",
+          prodi_matches_ref: false,
+        },
+        findings: [{ severity: "WARN", title: 'Beda Prodi: Transkrip "T. Mesin" vs SSCASN "S-1 TEKNIK INFORMATIKA"' }],
+      },
+    },
+    tmsTemplates: RULES.tms_templates,
+  });
+  const diffBadge = hDiff.document
+    .getElementById("verdok-pdf-inspector")
+    .querySelector('[data-verdok-fi-applicant-field="prodi_ocr"]');
+  assert.ok(diffBadge, "Must still show OCR diff badge for genuinely different T. Mesin");
+  assert.equal(diffBadge.textContent, "OCR: T. Mesin");
+});

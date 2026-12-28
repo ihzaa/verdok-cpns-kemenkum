@@ -6845,11 +6845,15 @@
     };
   }
 
+  const INSPECTOR_TEKNIK_ABBR_RE =
+    /(?<![a-z.])(?:t|tek|tekn)(?:\s*\.\s*|\s+)(?=(?:informatika(?!\s+multimedia\s+digital\b)|sipil|mesin|elektro|industri|kimia|komputer|lingkungan|arsitektur|fisika|geologi|geofisika|geodesi|geomatika|pertambangan|perminyakan|metalurgi|material|nuklir|kelautan|perkapalan|penerbangan|dirgantara|aeronautika|pesawat|telekomunikasi|mekatronika|biomedis|biomedik|biosistem|bioproses|konstruksi|tekstil|tenaga|energi|pembangkit|perancangan|pengairan|otomasi|automasi|robotika|instrumentasi|planologi|multimedia|sistem|manufaktur|logistik|keselamatan|grafika|perkeretaapian|sumber\s*daya|kosmetik|bioenergi|transportasi|infrastruktur|kehutanan)\b)/gi;
+
   function normalizeInspectorProdiCompare(raw = "") {
     return String(raw || "")
       .toLowerCase()
       .replace(/^(?:program\s+studi|prodi)\s*[:\-]?\s*/i, "")
       .replace(/^(?:s\s*[-]?\s*[12]|d\s*[-]?\s*(?:iv|iii|4|3)|sarjana(?:\s+terapan)?|diploma\s+(?:iii|iv|3|4))\s+/i, "")
+      .replace(INSPECTOR_TEKNIK_ABBR_RE, "teknik ")
       .replace(/[^a-z0-9]+/g, " ")
       .trim();
   }

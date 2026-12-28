@@ -1885,6 +1885,18 @@ class TestGrayscaleBottomStamp(unittest.TestCase):
         # Only page 0 (transkrip header/identity) needs Tier-2; clean page 1 & akreditasi page 2 are skipped!
         self.assertEqual(selected, [0])
 
+    def test_extract_nama_bilingual_parenthetical_labels(self):
+        from inspector import extract_identity
+
+        for text, expected in [
+            ("TRANSKRIP AKADEMIK\nNama (Name) : Ivandika Khrisna\n", "Ivandika Khrisna"),
+            ("TRANSKRIP AKADEMIK\nNama Lengkap (Full Name) : Budi Santoso\n", "Budi Santoso"),
+            ("TRANSKRIP AKADEMIK\nNama / Name : Siti Aminah\n", "Siti Aminah"),
+            ("TRANSKRIP AKADEMIK\nNama Mahasiswa (Student Name) : Andi Wijaya\n", "Andi Wijaya"),
+        ]:
+            ident = extract_identity("transkrip", text)
+            self.assertEqual(ident["nama"], expected, f"Failed for {text!r}: got {ident!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,7 +39,7 @@ Script di atas otomatis memasang `uv` (jika belum ada), menyiapkan environment P
 > Untuk panduan lengkap (update kode, tuning RAM, troubleshooting, dan unit test), lihat [SETUP.md](SETUP.md).
 
 ### 4. Cara Update Versi Terbaru (1-Klik)
-- **Lewat Extension (saat OCR Server online):** Side Panel otomatis mengecek update setiap 30 menit. Anda juga bisa klik tombol **`↻ Update`** di pojok kanan atas → klik **`⬇ Update Sekarang`**. Jika file extension berubah, klik **`🔄 Reload Extension`** lalu tekan **`F5`** di tab SSCASN yang terbuka.
+- **Lewat Extension (manual, saat OCR Server online):** klik tombol **`↻ Update`** di pojok kanan atas Side Panel → klik **`⬇ Update Sekarang`**. Jika file extension berubah, klik **`🔄 Reload Extension`** lalu tekan **`F5`** di tab SSCASN yang terbuka. *(Pengecekan update otomatis dinonaktifkan agar tidak terkena batas rate-limit GitHub API HTTP 403.)*
 - **Lewat File Launcher (paling aman di Windows jika dependency berubah / server sedang jalan):**
   - **Windows:** klik 2x **`update.bat`** (otomatis menghentikan server sementara, menarik update, sinkronisasi `uv sync`, dan menyalakan ulang server jika tadi aktif)
   - **macOS:** klik 2x **`Update-Verdok-macOS.command`** di Finder (atau jalankan `./update.sh`)

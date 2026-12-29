@@ -162,7 +162,7 @@ Daftar file yang harus ada:
 ## 4. Alur Update Kode (1-Klik & Manual)
 
 ### Cara Paling Mudah (Rekomendasi)
-- **Dari Side Panel Extension:** saat OCR Server online, Side Panel otomatis mengecek update secara berkala (tiap 30 menit). Anda juga bisa klik **`↻ Update`** di pojok kanan atas → **`⬇ Update Sekarang`**. Jika kode extension berubah, klik **`🔄 Reload Extension`** lalu tekan **`F5`** pada tab SSCASN yang terbuka.
+- **Dari Side Panel Extension (manual):** saat OCR Server online, klik **`↻ Update`** di pojok kanan atas → **`⬇ Update Sekarang`**. Jika kode extension berubah, klik **`🔄 Reload Extension`** lalu tekan **`F5`** pada tab SSCASN yang terbuka. *(Pengecekan update otomatis dinonaktifkan agar tidak terkena rate-limit GitHub API HTTP 403.)*
 - **Dari Launcher (direkomendasikan di Windows jika library Python berubah):**
   - **Windows:** klik 2x `update.bat`
   - **macOS:** klik 2x `Update-Verdok-macOS.command` di Finder (atau `./update.sh`)

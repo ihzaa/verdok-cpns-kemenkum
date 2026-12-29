@@ -412,10 +412,10 @@ test("never collapses already-expanded FORMASI DILAMAR / PENDIDIKAN and handles 
   assert.equal(formasi.header.clicks, 0);
 });
 
-test("does not auto-expand outside /detail or on /supervisor/detail", () => {
+test("does not auto-expand outside /detail", () => {
   for (const url of [
     "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/abc",
-    "https://verifikasi-sscasn.bkn.go.id/portal/verification/supervisor/abc/detail",
+    "https://verifikasi-sscasn.bkn.go.id/portal/verification/supervisor/abc",
   ]) {
     const body = new StubElement("body");
     const accordion = new StubElement("mat-accordion");

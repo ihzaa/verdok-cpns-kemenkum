@@ -27,8 +27,9 @@
     // ignore storage errors
   }
 
-  const FILTER_URL_RE = /\/api\/verifikasi\/verifikator\/filter(?:-v\d+)?(?:[/?#]|$)/i;
-  const TAKE_DETAIL_URL_RE = /\/api\/verifikasi\/take-detail\/([^/?#]+)(?:[/?#]|$)/i;
+  const FILTER_URL_RE = /\/api\/verifikasi\/(?:verifikator|supervisor)\/filter(?:-v\d+)?(?:[/?#]|$)/i;
+  const TAKE_DETAIL_URL_RE =
+    /\/api\/verifikasi\/(?:supervisi-take-detail|take-detail-supervisi|take-detail)\/([^/?#]+)(?:[/?#]|$)/i;
 
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
@@ -50,6 +51,8 @@
     const raw = String(msg || "").replace(/\s+/g, " ").trim();
     if (!raw) return "";
     const m =
+      raw.match(/sedang\s+(?:di)?supervisi\s+oleh\s+supervisor\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
+      raw.match(/supervisor\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
       raw.match(/sedang\s+diverifikasi\s+oleh\s+verifikator\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
       raw.match(/verifikator\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
       raw.match(/dikunci\s+oleh\s*[:\-]?\s*([^\n\r.;]+)/i);
@@ -96,6 +99,12 @@
   function getItemLockedBy(item) {
     if (!item || typeof item !== "object") return "";
     const candidates = [
+      item.supervisorNama,
+      item.namaSupervisor,
+      item.sedangDisupervisiOleh,
+      item.supervisor?.nama,
+      item.supervisorId?.nama,
+      typeof item.supervisor === "string" ? item.supervisor : "",
       item.verifikatorNama,
       item.namaVerifikator,
       item.lockedBy,

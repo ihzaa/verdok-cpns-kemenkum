@@ -45,8 +45,9 @@
 
   <nav class="tabs">
     <button class="tab active" data-tab="verif">1. Verifikasi</button>
-    <button class="tab hidden" data-tab="ocr">2. Scan PDF/OCR</button>
-    <button class="tab" data-tab="tms">2. Template TMS</button>
+    <button class="tab" data-tab="supervisi">2. Supervisi</button>
+    <button class="tab hidden" data-tab="ocr">Scan PDF/OCR</button>
+    <button class="tab" data-tab="tms">3. Template TMS</button>
   </nav>
 
   <!-- TAB 1: VERIFIKASI -->
@@ -414,6 +415,164 @@
 
     <section class="section-header">Checklist Dokumen Wajib Formasi</section>
     <ul id="formasiChecklist" class="checklist"></ul>
+  </main>
+
+  <!-- TAB 2: SUPERVISI -->
+  <main id="tab-supervisi" class="tab-content">
+    <section id="supAutoCard" class="card auto-slta-card sup-auto-card">
+      <div class="auto-slta-head">
+        <span id="supAutoTitle" class="auto-slta-title">🛡️ Auto Supervisi SLTA <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small></span>
+      </div>
+      <div class="mode-switcher" role="group" aria-label="Pilih Mode Supervisi Auto">
+        <button id="supBtnModeSlta" type="button" class="mode-pill active" data-sup-mode="slta">SLTA Umum</button>
+        <button id="supBtnModeS1" type="button" class="mode-pill" data-sup-mode="s1">S-1 Umum</button>
+      </div>
+      <div style="margin-bottom:6px;">
+        <label style="margin-bottom:0;">
+          <span>Filter Status Verifikasi (Tabel Supervisi)</span>
+          <select id="supSelStatusFilter">
+            <option value="ALL">Semua (SELESAI - MS &amp; TMS)</option>
+            <option value="FINISH_MS">SELESAI - MS Saja</option>
+            <option value="FINISH_TMS">SELESAI - TMS Saja</option>
+          </select>
+        </label>
+      </div>
+      <div id="supWrapS1Jabatan" class="hidden" style="margin-bottom:6px;">
+        <label style="margin-bottom:0;">
+          <span>Target Jabatan S-1 (Supervisi Umum)</span>
+          <select id="supInAutoS1Jabatan">
+            <option value="ALL_S1">Semua Jabatan S-1 (Filter Umum saja)</option>
+          </select>
+        </label>
+      </div>
+      <form id="supStartUrlForm" class="auto-start-url-form" autocomplete="off">
+        <div class="auto-start-url-head">
+          <label for="supInStartUrl" class="auto-start-url-label">🔗 URL Start Auto (Halaman Supervisor)</label>
+          <div class="auto-start-url-actions">
+            <button id="supBtnGrabStartUrl" type="button" class="btn-link-test" title="Ambil URL tabel Supervisor dari tab aktif">Ambil Tab</button>
+            <button id="supBtnOpenStartUrl" type="button" class="btn-link-test" title="Buka URL start Supervisor di tab aktif">Buka</button>
+          </div>
+        </div>
+        <div class="inline-row">
+          <input
+            id="supInStartUrl"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/..."
+          />
+          <button id="supBtnSaveStartUrl" type="submit" class="btn btn-secondary auto-start-url-save">Simpan</button>
+        </div>
+      </form>
+      <div class="action-bar" style="margin-bottom:4px;">
+        <button id="supBtnToggleAuto" type="button" class="btn btn-auto-off" style="flex:1.4;">
+          ▶ Mulai Auto SLTA
+        </button>
+        <button id="supBtnScanNow" type="button" class="btn btn-secondary" style="flex:0.8;">
+          ⚡ Scan Ini
+        </button>
+      </div>
+      <div id="supAutoStatus" class="hint-text" style="margin:0;">
+        Nonaktif. Di tabel otomatis klik <b>CEK ULANG</b> (bukan DETAIL) &amp; pindah halaman jika habis. Keputusan SETUJU / KOREKSI 100% manual.
+      </div>
+      <div class="sup-ocr-checks">
+        <div class="sup-ocr-checks-title">🔎 Dokumen yang di-OCR Otomatis:</div>
+        <div class="sup-ocr-checks-row">
+          <label><input id="supChkOcrKtp" type="checkbox" checked /><span>e-KTP</span></label>
+          <label><input id="supChkOcrTranskrip" type="checkbox" checked /><span>Transkrip / Nilai</span></label>
+          <label><input id="supChkOcrLamaran" type="checkbox" checked /><span>Surat Lamaran</span></label>
+        </div>
+      </div>
+      <label style="display:flex; align-items:center; gap:6px; margin:5px 0 0 0; cursor:pointer;">
+        <input id="supChkAutoHighlight" type="checkbox" checked style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#0f3d7a;"><b>Arsir stabilo otomatis</b> dokumen SSCASN (PDF &amp; e-KTP)</span>
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; margin:4px 0 0 0; cursor:pointer;">
+        <input id="supChkAutoMagnifier" type="checkbox" checked style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#0f3d7a;">🔍 <b>Kaca Pembesar (Magnifier) otomatis</b></span>
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; margin:4px 0 0 0; cursor:pointer;">
+        <input id="supChkSideBySide" type="checkbox" style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#0f3d7a;">📑 <b>Mode 2 PDF Kiri-Kanan</b> (Transkrip kiri &amp; Lamaran kanan)</span>
+      </label>
+      <div class="skip-closed-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="supChkSkipClosed" type="checkbox" checked style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#5b21b6;">Jangan buka lagi pelamar yang di-<b>Close</b></span>
+        </label>
+        <button id="supBtnResetSkipped" type="button" class="btn-link-reset" title="Reset daftar pelamar yang dilewati">Reset</button>
+      </div>
+      <div class="notif-sound-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="supChkNotifSound" type="checkbox" checked style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#0f766e;">🔔 <b>Notif suara</b> saat halaman supervisi terbuka</span>
+        </label>
+      </div>
+      <div class="slta-multitab-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="supChkMultiTab" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#145c32;">⚡ <b>Standby Multi-Tab</b> <span id="supMultiTabBadge" class="hidden slta-multitab-badge"></span></span>
+        </label>
+        <select id="supInStandbyCount" class="slta-multitab-select" title="Jumlah tab SSCASN Supervisor standby paralel (2-10 tab)">
+          <option value="2">2 tab</option>
+          <option value="3">3 tab</option>
+          <option value="4" selected>4 tab</option>
+          <option value="5">5 tab</option>
+          <option value="6">6 tab</option>
+          <option value="7">7 tab</option>
+          <option value="8">8 tab</option>
+          <option value="9">9 tab</option>
+          <option value="10">10 tab</option>
+        </select>
+      </div>
+    </section>
+
+    <section id="supCompareCard" class="card sup-compare-card">
+      <div class="sup-compare-head">
+        <div style="min-width:0;">
+          <div class="sup-compare-label">Keputusan Verifikator</div>
+          <div id="supVerifStatusVal" class="sup-compare-status">Menunggu detail pelamar...</div>
+          <div id="supVerifActorVal" class="hint-text" style="margin:2px 0 0 0;"></div>
+        </div>
+        <button id="supBtnFillNote" type="button" class="btn btn-secondary" style="font-size:11px; padding:5px 8px; white-space:nowrap;" title="Isi kotak Catatan Koreksi SSCASN atau salin (Shortcut: 1)">
+          📋 Catatan Koreksi
+        </button>
+      </div>
+      <div id="supVerifAlasanVal" class="sup-compare-reason hidden"></div>
+      <div id="supVerdictBox" class="sup-verdict-box hidden" role="status" aria-live="polite">
+        <div class="sup-verdict-head">
+          <span id="supVerdictBadge" class="sup-verdict-badge"></span>
+          <span id="supVerdictHeadline" class="sup-verdict-headline"></span>
+        </div>
+        <div id="supVerdictSummary" class="sup-verdict-summary"></div>
+        <ul id="supVerdictList" class="sup-verdict-list hidden"></ul>
+      </div>
+    </section>
+
+    <details id="supShortcutCard" class="card shortcut-settings-card">
+      <summary class="shortcut-settings-summary">
+        <span class="shortcut-settings-title">⌨️ Shortcut Tombol Supervisi</span>
+        <span id="supShortcutBadge" class="shortcut-badge">9 aktif</span>
+      </summary>
+      <div class="shortcut-settings-body">
+        <div class="hint-text" style="margin:0 0 6px 0;">
+          Klik tombol shortcut lalu tekan tombol keyboard (tanpa Ctrl/Alt/Meta). Klik <b>×</b> untuk menonaktifkan. 100% manual keypress.
+        </div>
+        <div id="supShortcutList" class="shortcut-list"></div>
+        <div id="supShortcutHint" class="shortcut-hint hidden" role="status"></div>
+        <div class="shortcut-footer-actions">
+          <button id="supBtnResetShortcuts" type="button" class="btn btn-secondary" style="font-size:11px; padding:5px 9px;">
+            ↺ Reset Default
+          </button>
+        </div>
+      </div>
+    </details>
+
+    <div id="supLoader" class="ocr-loader hidden">
+      <div class="spinner"></div>
+      <span id="supLoaderText">Sedang memproses OCR Supervisi...</span>
+    </div>
+    <div id="supResults" class="results-list" style="margin-bottom:10px;"></div>
   </main>
 
   <!-- TAB 2: SCAN PDF / OCR LOKAL (disembunyikan dari tampilan UI) -->

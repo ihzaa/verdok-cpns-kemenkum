@@ -315,7 +315,7 @@ function isVerifListUrl(urlStr) {
   const s = String(urlStr || "");
   return (
     getHostnameSafe(s) === VERIF_HOST &&
-    /\/portal\/verification\/verifikator\/[^/?#]+\/?(?:[?#].*)?$/i.test(s) &&
+    /\/portal\/verification\/(?:verifikator|supervisor)\/[^/?#]+\/?(?:[?#].*)?$/i.test(s) &&
     !/\/detail(?:[/?#]|$)/i.test(s)
   );
 }

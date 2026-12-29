@@ -576,20 +576,18 @@ test("Floating inspector stays hidden on Supervisor (/Supervisor/.../detail) pag
     },
     tmsTemplates: RULES.tms_templates,
   });
-  assert.equal(updResp.ok, false);
-  assert.equal(updResp.reason, "HIDDEN_ON_SUPERVISI");
-  assert.equal(h.document.getElementById("verdok-pdf-inspector"), null);
+  assert.equal(updResp.ok, true);
+  assert.ok(h.document.getElementById("verdok-pdf-inspector"));
 
   const openResp = await h.sendMessage({
     type: "OPEN_FLOATING_INSPECTOR",
     docKind: "transkrip",
     tab: "rincian",
   });
-  assert.equal(openResp.ok, false);
-  assert.equal(openResp.reason, "HIDDEN_ON_SUPERVISI");
-  assert.equal(h.document.getElementById("verdok-pdf-inspector"), null);
+  assert.equal(openResp.ok, true);
+  assert.ok(h.document.getElementById("verdok-pdf-inspector"));
 
-  // Also verify SPA navigation from Verifikator detail -> Supervisor detail removes existing floating card
+  // Also verify SPA navigation from Verifikator detail -> Supervisor detail keeps floating card active
   const h2 = createHarness("https://verifikasi-sscasn.bkn.go.id/portal/verification/Verifikator/evt-1/detail");
   const vResp = await h2.sendMessage({
     type: "UPDATE_FLOATING_INSPECTOR",
@@ -605,7 +603,7 @@ test("Floating inspector stays hidden on Supervisor (/Supervisor/.../detail) pag
 
   h2.window.location.href = supUrl;
   for (const fn of h2.winListeners.popstate || []) fn();
-  assert.equal(h2.document.getElementById("verdok-pdf-inspector"), null);
+  assert.ok(h2.document.getElementById("verdok-pdf-inspector"));
 });
 
 test("Floating inspector shows complete S-1 details (formasi, lokasi, jurusan, kampus, IPK, lulus, OCR diffs)", async () => {

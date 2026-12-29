@@ -870,9 +870,14 @@ function buildDocQuoteSummary(ocrData) {
   return parts.join(" · ");
 }
 
-async function applyVisualHighlightsAsync({ tabId, jobs = [] } = {}) {
+async function applyVisualHighlightsAsync({ tabId, jobs = [], forceEnabled = null } = {}) {
   try {
-    const autoHighlightOn = $("chkAutoHighlightDocs") ? $("chkAutoHighlightDocs").checked : true;
+    const autoHighlightOn =
+      typeof forceEnabled === "boolean"
+        ? forceEnabled
+        : $("chkAutoHighlightDocs")
+        ? $("chkAutoHighlightDocs").checked
+        : true;
     if (!autoHighlightOn || !tabId || !Array.isArray(jobs) || jobs.length === 0) return;
 
     const sendMsg = async (msg) => {
@@ -8783,6 +8788,24 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       return;
     }
     if (msg?.type === "VERDOK_TRIGGER_QUICK_RECHECK") {
+      if (msg.isSupervisor === true && typeof globalThis.supScanTab === "function" && senderTabId !== null) {
+        Promise.resolve(globalThis.supScanTab(senderTabId))
+          .then((res) => {
+            sendResponse?.({
+              ok: Boolean(res?.ok !== false),
+              mode: "supervisi",
+              error: res?.ok === false ? String(res?.error || "Gagal scan ulang Supervisi.") : "",
+            });
+          })
+          .catch((err) => {
+            sendResponse?.({
+              ok: false,
+              mode: "supervisi",
+              error: String(err?.message || err || "Gagal scan ulang Supervisi."),
+            });
+          });
+        return true;
+      }
       const quickBtn = $("btnQuickSlta");
       if (quickBtn?.disabled) {
         sendResponse?.({ ok: false, reason: "busy", error: "Pengecekan sedang berjalan." });
@@ -10331,3 +10354,1532 @@ function initSsoReloginPanel() {
 }
 
 init();
+
+// ==================== TAB 2: SUPERVISI CONTROLLER ====================
+(function initSupervisiTab() {
+  if (!$("tab-supervisi")) return;
+
+  const SUP_SHORTCUTS_KEY = "supActionShortcuts";
+  const SUP_SHORTCUT_DEFAULTS = {
+    recheck: " ",
+    fillNote: "1",
+    inspectTranskrip: "z",
+    inspectLamaran: "x",
+    approveSetuju: "s",
+    requestKoreksi: "k",
+    confirmAction: "f",
+    exitOverlay: "escape",
+    unlockSupervisi: "escape",
+  };
+  const SUP_SHORTCUT_ITEMS = [
+    { key: "recheck", label: "↻ Cek Ulang", desc: "Cek ulang & arsir ulang (Scan)" },
+    { key: "fillNote", label: "📋 Catatan Koreksi", desc: "Isi atau salin Catatan Koreksi Supervisi" },
+    { key: "inspectTranskrip", label: "Rincian Transkrip / Nilai", desc: "Pilih pil Transkrip di Floating Inspector" },
+    { key: "inspectLamaran", label: "Rincian Surat Lamaran", desc: "Pilih pil Surat Lamaran di Floating Inspector" },
+    { key: "approveSetuju", label: "SETUJU", desc: "Klik tombol SETUJU (manual keypress)" },
+    { key: "requestKoreksi", label: "KOREKSI / Verif Ulang", desc: "Klik tombol VERIFIKASI ULANG / KOREKSI" },
+    { key: "confirmAction", label: "KONFIRM", desc: "Klik tombol konfirmasi di modal" },
+    { key: "exitOverlay", label: "Tutup Mode 2 PDF", desc: "Kembali ke halaman asli dari Mode 2 PDF" },
+    { key: "unlockSupervisi", label: "Buka Kunci Supervisi", desc: "Keluar dari halaman detail normal" },
+  ];
+  const SUP_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const SUP_LIST_URL_RE = /\/portal\/verification\/supervisor\/[^/?#]+\/?(?:[?#].*)?$/i;
+
+  const SUP_OPENING_GUARD_MS = 6000;
+  let supMode = "slta"; // "slta" | "s1"
+  let supS1Jabatan = "ALL_S1";
+  let supStatusFilter = "ALL"; // "ALL" | "FINISH_MS" | "FINISH_TMS"
+  let supStartUrl = "";
+  let supAutoEnabled = false;
+  let supAutoTimer = null;
+  let supAutoBusy = false;
+  let supScanBusy = false;
+  let supMultiTabEnabled = false;
+  let supStandbyCount = 4;
+  let supOcrKtp = true;
+  let supOcrTranskrip = true;
+  let supOcrLamaran = true;
+  let supAutoHighlight = true;
+  let supSkipClosed = true;
+  let supNotifSound = true;
+  let supHandledDetailKey = "";
+  let supLastActiveTabId = null;
+  let supLastVerifStatus = "";
+  let supLastFindings = [];
+  let supLastConclusion = null;
+  let supFilterApplyCooldownUntil = 0;
+  let supLastFilterSig = "";
+  const supSkippedNiks = new Set();
+  const supSkippedRegs = new Set();
+  const supTabPool = new Map();
+  const supTabResultsCache = new Map();
+  const supOcrQueue = [];
+  let supOcrQueueRunning = false;
+  let supActiveRoamTabId = null;
+  let supStandbyWindowId = null;
+  let supStandbyListUrl = "";
+  let supSpawningTabPromise = null;
+  let supSessionEpoch = 0;
+  let supShortcuts = { ...SUP_SHORTCUT_DEFAULTS };
+  let supRecordingField = null;
+
+  function supUpdateMultiTabBadge() {
+    const badge = $("supMultiTabBadge");
+    if (!badge) return;
+    if (!supMultiTabEnabled || (!supAutoEnabled && supTabPool.size === 0)) {
+      badge.classList.add("hidden");
+      badge.textContent = "";
+      return;
+    }
+    badge.textContent = `${supTabPool.size}/${supStandbyCount}`;
+    badge.classList.remove("hidden");
+  }
+
+  function supGetExcludedLists() {
+    const niks = new Set(supSkippedNiks);
+    const regs = new Set(supSkippedRegs);
+    for (const entry of supTabPool.values()) {
+      if (entry?.nik) niks.add(entry.nik);
+      if (entry?.noRegister) regs.add(entry.noRegister);
+    }
+    return {
+      excludeNiks: Array.from(niks),
+      excludeRegs: Array.from(regs),
+    };
+  }
+
+  function supResetPoolEntryToList(tabId) {
+    const prev = supTabPool.get(tabId);
+    if (!supSkipClosed && prev) {
+      if (prev.nik) supSkippedNiks.delete(prev.nik);
+      if (prev.noRegister) supSkippedRegs.delete(prev.noRegister);
+    }
+    supTabResultsCache.delete(tabId);
+    supTabPool.set(tabId, {
+      tabId,
+      role: "list",
+      stage: "roaming",
+      nik: "",
+      noRegister: "",
+      nama: "",
+      applicantKey: "",
+      clickedAt: 0,
+      filterSig: "",
+      filterCooldownUntil: 0,
+    });
+  }
+
+  function supHydrateFromCache(tabId) {
+    const cached = supTabResultsCache.get(tabId);
+    if (!cached) return false;
+    supRenderResults(cached.findings, cached.meta, cached.conclusion || null);
+    if (cached.statusMsg) supSetStatus(cached.statusMsg);
+    return true;
+  }
+
+  async function supAnchorPoolFromActiveTab() {
+    const epoch = supSessionEpoch;
+    const [tab] = (await chrome.tabs?.query?.({ active: true, currentWindow: true })) || [];
+    if (epoch !== supSessionEpoch || !supAutoEnabled || !supMultiTabEnabled) return null;
+    if (!tab?.id || !/verifikasi-sscasn\.bkn\.go\.id/i.test(tab.url || "")) return null;
+    supLastActiveTabId = tab.id;
+    supStandbyWindowId = tab.windowId ?? null;
+    const curUrl = String(tab.url || "");
+    const isDetail = /\/detail(?:[/?#]|$)/i.test(curUrl);
+    if (isDetail) {
+      supStandbyListUrl = supStartUrl || curUrl.replace(/\/detail(?:[/?#].*)?$/i, "").replace(/\/+$/, "");
+      supTabPool.set(tab.id, {
+        tabId: tab.id,
+        role: "detail",
+        stage: "opening",
+        nik: "",
+        noRegister: "",
+        nama: "",
+        applicantKey: "",
+        clickedAt: 0,
+        filterSig: "",
+        filterCooldownUntil: 0,
+      });
+    } else {
+      if (!supStartUrl && SUP_LIST_URL_RE.test(curUrl)) {
+        supStartUrl = curUrl.split(/[?#]/)[0];
+        if ($("supInStartUrl")) $("supInStartUrl").value = supStartUrl;
+      }
+      supStandbyListUrl = supStartUrl || curUrl.split(/[?#]/)[0];
+      supTabPool.set(tab.id, {
+        tabId: tab.id,
+        role: "list",
+        stage: "roaming",
+        nik: "",
+        noRegister: "",
+        nama: "",
+        applicantKey: "",
+        clickedAt: 0,
+        filterSig: "",
+        filterCooldownUntil: 0,
+      });
+    }
+    supActiveRoamTabId = tab.id;
+    supUpdateMultiTabBadge();
+    return tab;
+  }
+
+  async function supSpawnNextStandbyTab() {
+    if (supSpawningTabPromise) return await supSpawningTabPromise;
+    if (!supAutoEnabled || !supMultiTabEnabled) return null;
+    const spawnUrl = supStandbyListUrl || supStartUrl;
+    if (!spawnUrl || supTabPool.size >= supStandbyCount || supActiveRoamTabId !== null) return null;
+    const epoch = supSessionEpoch;
+    const run = async () => {
+      if (epoch !== supSessionEpoch || !supAutoEnabled || !supMultiTabEnabled) return null;
+      if (supTabPool.size >= supStandbyCount || supActiveRoamTabId !== null) return null;
+      const createOpts = { url: spawnUrl, active: false };
+      if (supStandbyWindowId !== null && supStandbyWindowId !== undefined) {
+        createOpts.windowId = supStandbyWindowId;
+      }
+      let newTab = null;
+      try {
+        newTab = await chrome.tabs?.create?.(createOpts);
+      } catch {
+        return null;
+      }
+      if (!newTab?.id) return null;
+      if (
+        epoch !== supSessionEpoch ||
+        !supAutoEnabled ||
+        !supMultiTabEnabled ||
+        supActiveRoamTabId !== null ||
+        supTabPool.size >= supStandbyCount
+      ) {
+        try {
+          chrome.tabs?.remove?.(newTab.id)?.catch?.(() => {});
+        } catch {
+          // ignore
+        }
+        return null;
+      }
+      supTabPool.set(newTab.id, {
+        tabId: newTab.id,
+        role: "list",
+        stage: "roaming",
+        nik: "",
+        noRegister: "",
+        nama: "",
+        applicantKey: "",
+        clickedAt: 0,
+        filterSig: "",
+        filterCooldownUntil: 0,
+      });
+      supActiveRoamTabId = newTab.id;
+      supUpdateMultiTabBadge();
+      return newTab.id;
+    };
+    supSpawningTabPromise = run().finally(() => {
+      supSpawningTabPromise = null;
+    });
+    return await supSpawningTabPromise;
+  }
+
+  function supEnqueueScanTab(tabId) {
+    if (!tabId) return;
+    if (!supOcrQueue.includes(tabId)) supOcrQueue.push(tabId);
+    if (!supOcrQueueRunning) {
+      void supDrainOcrQueue();
+    }
+  }
+
+  async function supDrainOcrQueue() {
+    if (supOcrQueueRunning) return;
+    supOcrQueueRunning = true;
+    try {
+      while (supOcrQueue.length > 0) {
+        const nextTabId = supOcrQueue.shift();
+        if (!nextTabId) continue;
+        if (supMultiTabEnabled && !supTabPool.has(nextTabId)) continue;
+        await supScanTab(nextTabId);
+      }
+    } finally {
+      supOcrQueueRunning = false;
+    }
+  }
+
+  async function supReconcileReturnedDetailTabs() {
+    if (!supMultiTabEnabled || supTabPool.size === 0) return;
+    for (const [tid, entry] of Array.from(supTabPool.entries())) {
+      if (!entry || entry.role !== "detail") continue;
+      if (entry.stage !== "detail_ready" && entry.stage !== "scanned") continue;
+      try {
+        const t = await chrome.tabs?.get?.(tid);
+        if (!t) continue;
+        const url = String(t.url || "");
+        if (!/verifikasi-sscasn\.bkn\.go\.id/i.test(url) || /\/detail(?:[/?#]|$)/i.test(url)) {
+          continue;
+        }
+        const stResp = await supSendTabMsg(tid, {
+          type: "SUP_GET_PAGE_STATE",
+          mode: supMode,
+          targetJabatan: supS1Jabatan,
+          statusFilter: supStatusFilter,
+        }).catch(() => null);
+        if (!supAutoEnabled || !supMultiTabEnabled) return;
+        const currentEntry = supTabPool.get(tid);
+        if (!currentEntry || currentEntry.role !== "detail") continue;
+        if (!stResp?.ok || stResp.state?.pageType !== "supervisor_list") {
+          continue;
+        }
+        supTabResultsCache.delete(tid);
+        if (supTabPool.size > 1) {
+          if (!supSkipClosed) {
+            if (currentEntry.nik) supSkippedNiks.delete(currentEntry.nik);
+            if (currentEntry.noRegister) supSkippedRegs.delete(currentEntry.noRegister);
+          }
+          supTabPool.delete(tid);
+          if (supActiveRoamTabId === tid) supActiveRoamTabId = null;
+          supUpdateMultiTabBadge();
+          try {
+            await chrome.tabs?.remove?.(tid);
+          } catch {
+            // ignore
+          }
+        } else {
+          supResetPoolEntryToList(tid);
+          if (supActiveRoamTabId === null) supActiveRoamTabId = tid;
+          supUpdateMultiTabBadge();
+        }
+      } catch {
+        // Tab closed or inaccessible; onRemoved handles cleanup
+      }
+    }
+  }
+
+  function supHandleTabRemoved(tabId, removeInfo = null) {
+    if (!tabId) return;
+    if (
+      removeInfo?.windowId !== undefined &&
+      supStandbyWindowId !== null &&
+      supStandbyWindowId !== undefined &&
+      removeInfo.windowId !== supStandbyWindowId
+    ) {
+      return;
+    }
+    const prev = supTabPool.get(tabId);
+    supTabPool.delete(tabId);
+    supTabResultsCache.delete(tabId);
+    const qIdx = supOcrQueue.indexOf(tabId);
+    if (qIdx >= 0) supOcrQueue.splice(qIdx, 1);
+    if (!supSkipClosed && prev) {
+      if (prev.nik) supSkippedNiks.delete(prev.nik);
+      if (prev.noRegister) supSkippedRegs.delete(prev.noRegister);
+    }
+    if (supActiveRoamTabId === tabId) supActiveRoamTabId = null;
+    if (supLastActiveTabId === tabId) supLastActiveTabId = null;
+    supUpdateMultiTabBadge();
+  }
+
+  function supHandleTabActivated(activeInfo) {
+    const tabId = activeInfo?.tabId;
+    if (!tabId) return;
+    if (
+      activeInfo?.windowId !== undefined &&
+      supStandbyWindowId !== null &&
+      supStandbyWindowId !== undefined &&
+      activeInfo.windowId !== supStandbyWindowId
+    ) {
+      return;
+    }
+    supLastActiveTabId = tabId;
+    supHydrateFromCache(tabId);
+  }
+
+  function supSetStatus(msg) {
+    const el = $("supAutoStatus");
+    if (!el) return;
+    const safe = String(msg ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/&lt;(\/?(?:b|code))&gt;/gi, "<$1>");
+    el.innerHTML = safe;
+  }
+
+  function supNormKey(raw) {
+    if (typeof raw !== "string") return "";
+    if (raw === " ") return " ";
+    const t = raw.trim().toLowerCase();
+    if (!t) return "";
+    if (t === "space" || t === "spacebar" || t === "spasi") return " ";
+    if (t === "esc") return "escape";
+    return t;
+  }
+
+  function supKeyLabel(key) {
+    const n = supNormKey(key);
+    if (!n) return "";
+    if (n === " ") return "Space";
+    if (n === "escape") return "Esc";
+    if (n.length === 1 || /^f\d+$/i.test(n)) return n.toUpperCase();
+    return n.charAt(0).toUpperCase() + n.slice(1);
+  }
+
+  function supNormStartUrl(raw) {
+    const t = String(raw || "").trim();
+    if (!t) return { ok: true, url: "" };
+    if (SUP_UUID_RE.test(t)) {
+      return { ok: true, url: `https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/${t}` };
+    }
+    try {
+      const u = new URL(/^https?:\/\//i.test(t) ? t : `https://${t}`);
+      if (!/(?:^|\.)bkn\.go\.id$/i.test(u.hostname)) {
+        return { ok: false, error: "Host harus domain resmi *.bkn.go.id" };
+      }
+      const cleanPath = u.pathname.replace(/\/detail(?:[/?#].*)?$/i, "").replace(/\/+$/, "");
+      return { ok: true, url: `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}${cleanPath}` };
+    } catch {
+      return { ok: false, error: "URL Supervisor tidak valid." };
+    }
+  }
+
+  function supUpdateModeUi() {
+    const isS1 = supMode === "s1";
+    $("supBtnModeSlta")?.classList.toggle("active", !isS1);
+    $("supBtnModeS1")?.classList.toggle("active", isS1);
+    $("supWrapS1Jabatan")?.classList.toggle("hidden", !isS1);
+    const titleEl = $("supAutoTitle");
+    if (titleEl) {
+      titleEl.innerHTML = isS1
+        ? `🛡️ Auto Supervisi S-1 <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small>`
+        : `🛡️ Auto Supervisi SLTA <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small>`;
+    }
+    const btn = $("supBtnToggleAuto");
+    if (btn) {
+      if (supAutoEnabled) {
+        btn.className = "btn btn-auto-on";
+        btn.textContent = isS1 ? "■ Stop Auto S-1" : "■ Stop Auto SLTA";
+      } else {
+        btn.className = "btn btn-auto-off";
+        btn.textContent = isS1 ? "▶ Mulai Auto S-1" : "▶ Mulai Auto SLTA";
+      }
+    }
+  }
+
+  function supPopulateS1Jabatan() {
+    const sel = $("supInAutoS1Jabatan");
+    if (!sel) return;
+    if (!RULES?.jabatan) {
+      setTimeout(supPopulateS1Jabatan, 350);
+      return;
+    }
+    if (sel.options && sel.options.length > 1) return;
+    sel.innerHTML = `<option value="ALL_S1">Semua Jabatan S-1 (Filter Umum saja)</option>`;
+    for (const j of RULES.jabatan) {
+      if (/PENGADMINISTRASI\s+PERKANTORAN/i.test(j.jabatan)) continue;
+      const opt = document.createElement("option");
+      opt.value = j.jabatan;
+      opt.textContent = j.jabatan;
+      sel.appendChild(opt);
+    }
+    sel.value = supS1Jabatan;
+  }
+
+  function supRenderShortcuts() {
+    const list = $("supShortcutList");
+    const badge = $("supShortcutBadge");
+    if (!list) return;
+    list.textContent = "";
+    let activeCount = 0;
+    for (const item of SUP_SHORTCUT_ITEMS) {
+      const val = supShortcuts[item.key] || "";
+      if (val) activeCount += 1;
+      const row = document.createElement("div");
+      row.className = "shortcut-row";
+      const meta = document.createElement("div");
+      meta.className = "shortcut-meta";
+      const lbl = document.createElement("div");
+      lbl.className = "shortcut-label";
+      lbl.textContent = item.label;
+      const desc = document.createElement("div");
+      desc.className = "shortcut-desc";
+      desc.textContent = item.desc;
+      meta.appendChild(lbl);
+      meta.appendChild(desc);
+
+      const controls = document.createElement("div");
+      controls.className = "shortcut-controls";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `shortcut-key-btn${supRecordingField === item.key ? " is-recording" : ""}${!val ? " is-empty" : ""}`;
+      btn.textContent = supRecordingField === item.key ? "Tekan..." : val ? supKeyLabel(val) : "Off";
+      btn.addEventListener("click", () => {
+        supRecordingField = supRecordingField === item.key ? null : item.key;
+        supRenderShortcuts();
+      });
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "shortcut-clear-btn";
+      clearBtn.textContent = "×";
+      clearBtn.title = `Nonaktifkan ${item.label}`;
+      clearBtn.addEventListener("click", () => {
+        supShortcuts[item.key] = "";
+        supRecordingField = null;
+        supSaveShortcuts();
+      });
+      controls.appendChild(btn);
+      controls.appendChild(clearBtn);
+      row.appendChild(meta);
+      row.appendChild(controls);
+      list.appendChild(row);
+    }
+    if (badge) badge.textContent = `${activeCount} aktif`;
+  }
+
+  function supSaveShortcuts() {
+    chrome.storage?.local?.set({ [SUP_SHORTCUTS_KEY]: { ...supShortcuts } });
+    supRenderShortcuts();
+    chrome.tabs?.query?.({ url: "https://*.bkn.go.id/*" }, (tabs) => {
+      for (const t of tabs || []) {
+        if (t?.id) {
+          chrome.tabs.sendMessage(t.id, { type: "SUP_SET_ACTION_SHORTCUTS", shortcuts: { ...supShortcuts } }).catch?.(() => {});
+        }
+      }
+    });
+  }
+
+  document.addEventListener?.("keydown", (ev) => {
+    if (!supRecordingField) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const raw = ev.key === "" && ev.code === "Space" ? " " : ev.key;
+    const key = supNormKey(raw);
+    if (!key || ["control", "shift", "alt", "meta", "capslock", "dead", "unidentified"].includes(key)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    supShortcuts[supRecordingField] = key;
+    supRecordingField = null;
+    supSaveShortcuts();
+  }, true);
+
+  function supBuildCorrectionNote() {
+    if (supLastConclusion?.recommendedNote) {
+      return String(supLastConclusion.recommendedNote).slice(0, 360);
+    }
+    const tmsTexts = supFindingsToNoteLines(supLastFindings);
+    if (tmsTexts.length) {
+      return `Mohon verifikasi ulang: ${tmsTexts.slice(0, 3).join("; ")}`.slice(0, 320);
+    }
+    if (supLastVerifStatus === "MS") return "Mohon cek ulang kesesuaian dokumen persyaratan pelamar sesuai Juknis 2026.";
+    if (supLastVerifStatus === "TMS") return "Hasil review Supervisor: alasan TMS perlu ditinjau kembali sesuai Juknis 2026.";
+    return "Mohon verifikasi ulang dokumen pelamar sesuai Juknis 2026.";
+  }
+
+  function supFindingsToNoteLines(findings) {
+    return (Array.isArray(findings) ? findings : [])
+      .filter((f) => f && (f.level === "TMS" || f.level === "WARN"))
+      .map((f) => `${f.title || ""}${f.detail ? `: ${f.detail}` : ""}`.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+  }
+
+  async function supEnsureContentScript(tabId) {
+    if (!tabId) return false;
+    try {
+      const ping = await chrome.tabs.sendMessage(tabId, {
+        type: "SUP_GET_PAGE_STATE",
+        mode: supMode,
+        targetJabatan: supS1Jabatan,
+        statusFilter: supStatusFilter,
+      });
+      if (ping && typeof ping === "object") return true;
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      if (!/receiving end does not exist|could not establish connection/i.test(msg)) {
+        return false;
+      }
+    }
+    try {
+      if (chrome.scripting?.executeScript) {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          files: ["content.js"],
+        });
+        await new Promise((r) => setTimeout(r, 150));
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  async function supSendTabMsg(tabId, msg) {
+    if (!tabId) return null;
+    try {
+      return await chrome.tabs.sendMessage(tabId, msg);
+    } catch (err) {
+      const errMsg = String(err?.message || err || "");
+      if (/receiving end does not exist|could not establish connection/i.test(errMsg) && chrome.scripting?.executeScript) {
+        await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+        await new Promise((r) => setTimeout(r, 120));
+        return await chrome.tabs.sendMessage(tabId, msg);
+      }
+      throw err;
+    }
+  }
+
+  function supPlayChime(kind = "detail_ready") {
+    if (!supNotifSound) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = kind === "tms_found" ? 520 : 880;
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.19);
+    } catch {
+      // ignore audio error
+    }
+  }
+
+  async function supFillOrCopyNote() {
+    const note = supBuildCorrectionNote();
+    const tabId = supLastActiveTabId;
+    if (tabId) {
+      try {
+        const resp = await supSendTabMsg(tabId, { type: "SUP_FILL_NOTE", text: note });
+        if (resp?.ok) {
+          showToast("Catatan Koreksi diisikan ke kotak SSCASN!");
+          return;
+        }
+      } catch {
+        // fallback clipboard
+      }
+    }
+    await copyText(note);
+    showToast("Catatan Koreksi disalin ke clipboard!");
+  }
+
+  function supRenderConclusion(conclusion) {
+    const box = $("supVerdictBox");
+    const badge = $("supVerdictBadge");
+    const headline = $("supVerdictHeadline");
+    const summary = $("supVerdictSummary");
+    const list = $("supVerdictList");
+    if (!box) return;
+    box.classList.remove("is-ok", "is-koreksi", "is-warn", "hidden");
+    if (!conclusion || !conclusion.headline) {
+      box.classList.add("hidden");
+      return;
+    }
+    const toneCls = conclusion.tone === "ok" ? "is-ok" : conclusion.tone === "koreksi" ? "is-koreksi" : "is-warn";
+    box.classList.add(toneCls);
+    if (badge) {
+      badge.textContent =
+        conclusion.action === "SETUJU"
+          ? "✓ SETUJU"
+          : conclusion.action === "KOREKSI"
+            ? "⛔ KOREKSI"
+            : "⚠ CEK MANUAL";
+    }
+    if (headline) headline.textContent = conclusion.headline;
+    if (summary) summary.textContent = conclusion.summary || "";
+    if (list) {
+      list.textContent = "";
+      const details = Array.isArray(conclusion.details) ? conclusion.details : [];
+      if (details.length > 0) {
+        list.classList.remove("hidden");
+        for (const item of details) {
+          const li = document.createElement("li");
+          const st = String(item.status || "unverified");
+          li.className = `is-${st}`;
+          const icon =
+            st === "match" || st === "ok"
+              ? "✓ "
+              : st === "contradict" || st === "extra_tms"
+                ? "✕ "
+                : "? ";
+          const labelTxt = item.label || "";
+          const reasonTxt = item.reason && item.reason !== labelTxt ? ` — ${item.reason}` : "";
+          li.textContent = `${icon}${labelTxt}${reasonTxt}`;
+          list.appendChild(li);
+        }
+      } else {
+        list.classList.add("hidden");
+      }
+    }
+  }
+
+  function supRenderResults(findings, meta = {}, conclusion = null) {
+    const box = $("supResults");
+    if (!box) return;
+    box.textContent = "";
+    supLastFindings = Array.isArray(findings) ? findings.slice() : [];
+    supLastConclusion = conclusion || null;
+    const cardEl = $("supCompareCard");
+    const stEl = $("supVerifStatusVal");
+    const actEl = $("supVerifActorVal");
+    const alasanEl = $("supVerifAlasanVal");
+    const st = String(meta.verifikator_status || "").toUpperCase();
+    const waktu = String(meta.verifikator_waktu || "").trim();
+    const alasan = String(meta.verifikator_alasan || meta.koreksi_info?.alasan_verif_sebelumnya || "").trim();
+    const docReasons = Array.isArray(meta.verifikator_doc_reasons)
+      ? meta.verifikator_doc_reasons.map((r) => String(r || "").trim()).filter(Boolean)
+      : [];
+    const normAlasan = alasan.toLowerCase();
+    const extraDocReasons = docReasons.filter((r) => !normAlasan || !normAlasan.includes(r.toLowerCase()));
+    const combinedAlasan = [alasan, ...extraDocReasons].filter(Boolean).join("\n");
+    if (cardEl) {
+      cardEl.classList.remove("is-ms", "is-tms");
+      if (st === "MS") cardEl.classList.add("is-ms");
+      else if (st === "TMS") cardEl.classList.add("is-tms");
+    }
+    if (stEl) {
+      supLastVerifStatus = st;
+      stEl.textContent = st === "MS" ? "SELESAI - MS" : st === "TMS" ? "SELESAI - TMS" : "Belum terdeteksi";
+      stEl.style.color = st === "MS" ? "#145c32" : st === "TMS" ? "#9b1c1c" : "#475569";
+    }
+    if (actEl) {
+      if (meta.verifikator_nama) {
+        actEl.textContent = waktu
+          ? `Verifikator: ${meta.verifikator_nama} · ${waktu}`
+          : `Verifikator: ${meta.verifikator_nama}`;
+      } else {
+        actEl.textContent = "";
+      }
+    }
+    if (alasanEl) {
+      if (st === "TMS" || combinedAlasan) {
+        alasanEl.classList.remove("hidden");
+        if (combinedAlasan) {
+          alasanEl.classList.remove("is-empty");
+          alasanEl.textContent = `Pesan TMS: ${combinedAlasan}`;
+        } else {
+          alasanEl.classList.add("is-empty");
+          alasanEl.textContent = "Pesan alasan TMS tidak tertulis / belum terbaca dari halaman.";
+        }
+      } else {
+        alasanEl.classList.add("hidden");
+        alasanEl.classList.remove("is-empty");
+        alasanEl.textContent = "";
+      }
+    }
+    supRenderConclusion(conclusion);
+    if (!findings?.length) {
+      const div = document.createElement("div");
+      div.className = "result-item status-ok";
+      div.textContent = "Tidak ada temuan otomatis. Cek manual dokumen lalu tekan S (Setuju) / K (Koreksi).";
+      box.appendChild(div);
+      return;
+    }
+    for (const f of findings) {
+      const el = document.createElement("div");
+      const cls = f.level === "TMS" ? "status-tms" : f.level === "WARN" ? "status-warn" : f.level === "INFO" ? "status-info" : "status-ok";
+      el.className = `result-item ${cls}`;
+      const title = document.createElement("div");
+      title.className = "result-title";
+      title.textContent = `[${f.level || "INFO"}] ${f.title || ""}`;
+      el.appendChild(title);
+      if (f.detail) {
+        const body = document.createElement("div");
+        body.className = "result-detail";
+        body.textContent = f.detail;
+        el.appendChild(body);
+      }
+      box.appendChild(el);
+    }
+  }
+
+  async function supScanTab(tabId) {
+    if (supScanBusy || !tabId) return;
+    supScanBusy = true;
+    const isActiveView = () => !supMultiTabEnabled || supLastActiveTabId === null || tabId === supLastActiveTabId;
+    if (isActiveView()) supLastActiveTabId = tabId;
+    const loader = $("supLoader");
+    const loaderText = $("supLoaderText");
+    if (isActiveView()) {
+      loader?.classList.remove("hidden");
+      if (loaderText) loaderText.textContent = "Membaca data pelamar Supervisor...";
+    }
+    try {
+      await supEnsureContentScript(tabId);
+      const extResp = await supSendTabMsg(tabId, { type: "EXTRACT_SSCASN_DATA" });
+      if (!extResp?.ok || !extResp.data) {
+        if (isActiveView()) {
+          supSetStatus(`Gagal membaca halaman: ${extResp?.error || "pastikan tab berada di /Supervisor/.../detail"}`);
+        }
+        return;
+      }
+      const d = extResp.data;
+      const docs = Array.isArray(d.docs) ? d.docs : [];
+      const refObj = {
+        nik: d.nik || "",
+        nama: d.nama || "",
+        tempat_lahir: d.tempat_lahir_ktp || "",
+        tgl_lahir: d.tgl_lahir_ktp || "",
+        prodi: d.prodi || "",
+        perguruan_tinggi: d.perguruan_tinggi || "",
+        jabatan: d.jabatan || "",
+        tgl_lulus: d.tgl_ijazah_doc || "",
+        tahun_lulus: d.tahun_lulus || "",
+      };
+        if (d.formasi && d.formasi !== "Umum") {
+          const rejFindings = [{
+            level: "TMS",
+            title: `BUKAN FORMASI UMUM (${d.formasi})`,
+            detail: `Pelamar ini berjenis formasi ${d.formasi}. Mode Supervisi saat ini hanya untuk Formasi UMUM.`,
+          }];
+          const rejStatus = `⛔ Ditolak: ${d.nama || d.nik} adalah formasi ${d.formasi} (bukan UMUM)!`;
+          supTabResultsCache.set(tabId, { findings: rejFindings, meta: d, statusMsg: rejStatus });
+          const pe = supTabPool.get(tabId);
+          if (pe) pe.stage = "scanned";
+          if (isActiveView()) {
+            supRenderResults(rejFindings, d);
+            supSetStatus(rejStatus);
+          }
+          supPlayChime("tms_found");
+          return;
+        }
+      const isSltaApplicant = /pengadministrasi\s+perkantoran/i.test(d.jabatan || "") || supMode === "slta";
+      const effJenjang = isSltaApplicant
+        ? "SLTA"
+        : window.VerdokRulesEngine?.isS1Jabatan?.(RULES, d.jabatan || "")
+          ? d.jenjang || "S-1"
+          : d.jenjang || "S-1";
+
+      const docStates = {
+        ktp: { status: supOcrKtp ? "missing" : "skipped", label: "e-KTP", ocrData: null, error: "" },
+        transkrip: { status: supOcrTranskrip ? "missing" : "skipped", label: "Transkrip / Daftar Nilai", ocrData: null, error: "" },
+        surat_lamaran: { status: supOcrLamaran ? "missing" : "skipped", label: "Surat Lamaran", ocrData: null, error: "" },
+      };
+
+      const targets = [];
+      let ktpDoc = docs.find((x) => x.docType === "ktp");
+      if (supOcrKtp) {
+        if (!ktpDoc) {
+          const exp = await supSendTabMsg(tabId, { type: "EXPAND_KTP_SECTION", waitForImg: true }).catch(() => null);
+          if (exp?.ktpImgUrl) {
+            ktpDoc = { url: exp.ktpImgUrl, kind: "image", docType: "ktp", mode: "direct" };
+          }
+        }
+        if (ktpDoc) targets.push({ doc: ktpDoc, type: "ktp", key: "ktp", label: "e-KTP" });
+      }
+      if (supOcrTranskrip) {
+        const trDoc = docs.find((x) => x.docType === "transkrip");
+        if (trDoc) {
+          targets.push({ doc: trDoc, type: isSltaApplicant ? "transkrip_slta" : "transkrip", key: "transkrip", label: "Transkrip / Daftar Nilai" });
+        }
+      }
+      if (supOcrLamaran) {
+        const slDoc = docs.find((x) => x.docType === "surat_lamaran");
+        if (slDoc) targets.push({ doc: slDoc, type: "surat_lamaran", key: "surat_lamaran", label: "Surat Lamaran" });
+      }
+
+      const findings = [];
+      const fiDocs = {};
+      const ocrOk = targets.length > 0 ? await checkOcrHealth() : false;
+      const ocrOffline = targets.length > 0 && !ocrOk;
+      if (!targets.length) {
+        findings.push({
+          level: "WARN",
+          title: "Tidak ada dokumen dipilih untuk OCR",
+          detail: "Aktifkan minimal 1 checkbox (e-KTP / Transkrip / Surat Lamaran) bila ingin scan OCR.",
+        });
+      } else if (ocrOffline) {
+        findings.push({
+          level: "WARN",
+          title: "Local OCR Server offline",
+          detail: "Jalankan ./start.sh atau start.bat (127.0.0.1:8765) untuk menjalankan OCR.",
+        });
+      } else {
+        if (isActiveView() && loaderText) {
+          loaderText.textContent = `⚡ Scan OCR: ${targets.map((t) => t.label).join(", ")}...`;
+        }
+        const hlJobs = [];
+        let activeRef = { ...refObj };
+        for (const t of targets) {
+          const msg =
+            t.doc.mode === "modal_button"
+              ? { type: "OPEN_AND_FETCH_DOC_BUTTON", buttonText: t.doc.buttonText, autoClose: false }
+              : { type: "FETCH_DOC_BLOB", url: t.doc.url };
+          const blobResp = await supSendTabMsg(tabId, msg).catch(() => null);
+          if (!blobResp?.ok) {
+            const errTxt = blobResp?.error || "Tidak bisa membaca dokumen.";
+            docStates[t.key] = { ...docStates[t.key], status: "failed", error: errTxt };
+            findings.push({ level: "WARN", title: `${t.label} gagal diambil`, detail: errTxt });
+            continue;
+          }
+          const ext = (blobResp.contentType || "").includes("pdf") ? "pdf" : "png";
+          const file = await base64ToFile(blobResp.base64, blobResp.contentType, `sup_${t.type}.${ext}`);
+          const fd = new FormData();
+          fd.append("file", file);
+          fd.append("doc_type", t.type);
+          fd.append("formasi", "Umum");
+          fd.append("reference_json", JSON.stringify(activeRef));
+          const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
+          if (!ocrResp.ok) {
+            const errTxt = `HTTP ${ocrResp.status}`;
+            docStates[t.key] = { ...docStates[t.key], status: "failed", error: errTxt };
+            findings.push({ level: "WARN", title: `OCR ${t.label} ${errTxt}`, detail: "" });
+            continue;
+          }
+          const ocrData = await ocrResp.json();
+          docStates[t.key] = { ...docStates[t.key], status: "ok", ocrData };
+          // Upgrade reference from e-KTP OCR when available so Transkrip & Surat Lamaran cross-check against e-KTP
+          if (t.key === "ktp" && ocrData?.identity) {
+            activeRef = {
+              ...activeRef,
+              nik: ocrData.identity.nik || activeRef.nik,
+              nama: ocrData.identity.nama || activeRef.nama,
+              tempat_lahir: ocrData.identity.tempat_lahir || activeRef.tempat_lahir,
+              tgl_lahir: ocrData.identity.tgl_lahir || activeRef.tgl_lahir,
+            };
+          }
+          const docFindings = [];
+          for (const it of ocrData?.findings || []) {
+            const rawSev = String(it.severity || it.status || "INFO").toUpperCase();
+            const level = rawSev === "TMS" ? "TMS" : rawSev === "WARN" ? "WARN" : rawSev === "MS" || rawSev === "OK" ? "OK" : "INFO";
+            const mapped = {
+              level,
+              severity: rawSev,
+              title: `${t.label}: ${it.title || it.label || it.code || "Temuan"}`,
+              detail: it.detail || it.message || "",
+              tms_id: it.tms_id || "",
+            };
+            findings.push(mapped);
+            docFindings.push({
+              severity: rawSev,
+              title: it.title || it.label || it.code || "Temuan",
+              detail: it.detail || it.message || "",
+              tms_id: it.tms_id || "",
+            });
+          }
+          const fiKey = t.type === "transkrip_slta" ? "transkrip" : t.type;
+          fiDocs[fiKey] = {
+            docType: t.type,
+            findings: docFindings,
+          };
+          if (supAutoHighlight) {
+            if (t.type === "ktp") {
+              hlJobs.push({ kind: "ktp", ocrData, ktpImgUrl: t.doc.url || "" });
+            } else {
+              hlJobs.push({
+                kind: "pdf",
+                docType: t.type,
+                ocrData,
+                buttonText: t.doc.buttonText || "",
+                sourceUrl: blobResp.sourceUrl || "",
+              });
+            }
+          }
+        }
+        if (supAutoHighlight && hlJobs.length) {
+          void applyVisualHighlightsAsync({ tabId, jobs: hlJobs, forceEnabled: true });
+        }
+      }
+
+      // Run deterministic Juknis 2026 checks (Usia, Prodi/IPK for S-1, Identitas cross-check)
+      const ktpOcrId = docStates.ktp.ocrData?.identity || {};
+      const effDobKtp = ktpOcrId.tgl_lahir || d.tgl_lahir_ktp || "";
+      const effDobIjazah = d.tgl_ijazah_doc || "";
+      const usiaChecks =
+        window.VerdokRulesEngine?.checkUsia && RULES
+          ? window.VerdokRulesEngine.checkUsia(effDobKtp, effDobIjazah, effJenjang, RULES)
+          : [];
+      const prodiCheck =
+        !isSltaApplicant && window.VerdokRulesEngine?.checkProdi && RULES && d.jabatan && d.prodi
+          ? window.VerdokRulesEngine.checkProdi(d.jabatan, d.prodi, effJenjang, RULES)
+          : null;
+      const ipkCheck =
+        !isSltaApplicant && window.VerdokRulesEngine?.checkIpk && d.ipk
+          ? window.VerdokRulesEngine.checkIpk(d.ipk, effJenjang)
+          : null;
+      const identityChecks = [];
+      for (const [docKey, label] of [
+        ["transkrip", "Transkrip / Daftar Nilai"],
+        ["surat_lamaran", "Surat Lamaran"],
+      ]) {
+        const ccFields = docStates[docKey].ocrData?.cross_check?.fields;
+        if (!ccFields) continue;
+        for (const fKey of ["nama", "tgl_lahir", "nik"]) {
+          const entry = ccFields[fKey];
+          if (entry?.status === "mismatch") {
+            const fLabel = fKey === "tgl_lahir" ? "Tgl Lahir" : fKey === "nik" ? "NIK" : "Nama";
+            identityChecks.push({
+              severity: "WARN",
+              title: `Beda ${fLabel} (${label} vs e-KTP)`,
+              detail: entry.detail || `Nilai "${entry.doc_value || "-"}" vs "${entry.ref_value || "-"}"`,
+              tms_id: fKey === "nama" && docKey === "transkrip" ? "3j" : "",
+            });
+          }
+        }
+      }
+      const biodataFindings = [];
+      for (const u of usiaChecks) {
+        if (!u) continue;
+        biodataFindings.push(u);
+        findings.unshift({
+          level: u.severity === "TMS" ? "TMS" : u.severity === "WARN" ? "WARN" : u.severity === "MS" ? "OK" : "INFO",
+          severity: u.severity,
+          title: u.title,
+          detail: u.detail || "",
+          tms_id: u.tms_id || "",
+        });
+      }
+      if (prodiCheck) {
+        biodataFindings.push(prodiCheck);
+        findings.push({
+          level: prodiCheck.severity === "TMS" ? "TMS" : prodiCheck.severity === "WARN" ? "WARN" : "OK",
+          severity: prodiCheck.severity,
+          title: prodiCheck.title,
+          detail: prodiCheck.detail || "",
+          tms_id: prodiCheck.tms_id || "",
+        });
+      }
+      if (ipkCheck) {
+        biodataFindings.push(ipkCheck);
+        findings.push({
+          level: ipkCheck.severity === "TMS" ? "TMS" : ipkCheck.severity === "WARN" ? "WARN" : "OK",
+          severity: ipkCheck.severity,
+          title: ipkCheck.title,
+          detail: ipkCheck.detail || "",
+          tms_id: ipkCheck.tms_id || "",
+        });
+      }
+      for (const ic of identityChecks) {
+        biodataFindings.push(ic);
+        findings.push({
+          level: "WARN",
+          severity: "WARN",
+          title: ic.title,
+          detail: ic.detail || "",
+          tms_id: ic.tms_id || "",
+        });
+      }
+
+      const verifAlasan = String(d.verifikator_alasan || d.koreksi_info?.alasan_verif_sebelumnya || "").trim();
+      const verifDocReasons = Array.isArray(d.verifikator_doc_reasons) ? d.verifikator_doc_reasons : [];
+      const conclusion = window.VerdokRulesEngine?.evaluateSupervisiConclusion
+        ? window.VerdokRulesEngine.evaluateSupervisiConclusion({
+            verifikatorStatus: d.verifikator_status || "",
+            verifikatorAlasan: verifAlasan,
+            verifikatorDocReasons: verifDocReasons,
+            alasanSupervisi: d.koreksi_info?.alasan_supervisi || "",
+            jenjang: effJenjang,
+            formasi: "Umum",
+            usiaChecks,
+            prodiCheck,
+            ipkCheck,
+            identityChecks,
+            docs: docStates,
+            findings,
+            ocrOffline,
+          })
+        : null;
+
+      const hasVerifMeta = Boolean(
+        d.verifikator_status || d.verifikator_nama || verifAlasan || verifDocReasons.length > 0 || d.koreksi_info?.alasan_supervisi || conclusion
+      );
+      if (Object.keys(fiDocs).length > 0 || hasVerifMeta) {
+        void supSendTabMsg(tabId, {
+          type: "UPDATE_FLOATING_INSPECTOR",
+          applicantKey: d.nik || d.no_register || "",
+          applicantNama: d.nama || "",
+          applicantTglLahir: effDobKtp,
+          jenjang: effJenjang,
+          formasi: "Umum",
+          verifikatorStatus: d.verifikator_status || "",
+          verifikatorNama: d.verifikator_nama || "",
+          verifikatorWaktu: d.verifikator_waktu || "",
+          verifikatorAlasan: verifAlasan,
+          verifikatorDocReasons: verifDocReasons,
+          alasanSupervisi: d.koreksi_info?.alasan_supervisi || "",
+          supervisiConclusion: conclusion,
+          biodataFindings,
+          mode: "replace",
+          ...(Object.keys(fiDocs).length > 0 ? { docs: fiDocs } : {}),
+        }).catch(() => {});
+      }
+      const tmsCount = findings.filter((f) => f.level === "TMS").length;
+      const warnCount = findings.filter((f) => f.level === "WARN").length;
+      const verdictTag = conclusion?.action === "SETUJU" ? "✓ SETUJU" : conclusion?.action === "KOREKSI" ? "⛔ KOREKSI" : "⚠ CEK MANUAL";
+      const doneStatus = `${verdictTag} • ${d.nama || d.nik || "pelamar"} • ${tmsCount} TMS • ${warnCount} WARN`;
+      supTabResultsCache.set(tabId, { findings, meta: d, conclusion, statusMsg: doneStatus });
+      const peDone = supTabPool.get(tabId);
+      if (peDone) peDone.stage = "scanned";
+      if (isActiveView()) {
+        supRenderResults(findings, d, conclusion);
+        supSetStatus(doneStatus);
+      }
+      if ($("supChkSideBySide")?.checked) {
+        void supSendTabMsg(tabId, { type: "SET_SLTA_SIDE_BY_SIDE", enabled: true }).catch(() => {});
+      }
+      supPlayChime(conclusion?.action === "KOREKSI" || tmsCount > 0 ? "tms_found" : "detail_ready");
+      return { ok: true, conclusion };
+    } catch (err) {
+      if (isActiveView()) supSetStatus(`Error scan Supervisi: ${err?.message || err}`);
+    } finally {
+      if (isActiveView()) loader?.classList.add("hidden");
+      supScanBusy = false;
+    }
+  }
+
+  async function supAutoTick() {
+    if (!supAutoEnabled || supAutoBusy) return;
+    supAutoBusy = true;
+    try {
+      let targetTabId = null;
+      let entry = null;
+
+      if (supMultiTabEnabled) {
+        if (supTabPool.size === 0 && supActiveRoamTabId === null) {
+          await supAnchorPoolFromActiveTab();
+          if (!supAutoEnabled || !supMultiTabEnabled) return;
+        }
+        await supReconcileReturnedDetailTabs();
+        if (!supAutoEnabled || !supMultiTabEnabled) return;
+        if (supActiveRoamTabId === null) {
+          if (supTabPool.size === 0) {
+            supUpdateMultiTabBadge();
+            supSetStatus("Buka tab portal <code>/portal/verification/Supervisor/...</code> terlebih dahulu.");
+            return;
+          }
+          if (supTabPool.size < supStandbyCount) {
+            const spawned = await supSpawnNextStandbyTab();
+            supUpdateMultiTabBadge();
+            if (spawned) {
+              supSetStatus(`⚡ Membuka tab standby ke-${supTabPool.size}/${supStandbyCount} di background...`);
+            } else {
+              supSetStatus(`Menunggu tab standby (${supTabPool.size}/${supStandbyCount} tab)...`);
+            }
+            return;
+          }
+          supUpdateMultiTabBadge();
+          supSetStatus(`✅ Pool standby penuh (${supTabPool.size}/${supStandbyCount} tab) — menunggu keputusan manual.`);
+          return;
+        }
+        targetTabId = supActiveRoamTabId;
+        entry = supTabPool.get(targetTabId) || null;
+        if (!entry) {
+          supActiveRoamTabId = null;
+          supUpdateMultiTabBadge();
+          return;
+        }
+      } else {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!activeTab?.id) return;
+        supLastActiveTabId = activeTab.id;
+        if (!/verifikasi-sscasn\.bkn\.go\.id/i.test(activeTab.url || "")) {
+          supSetStatus("Buka tab portal <code>/portal/verification/Supervisor/...</code> terlebih dahulu.");
+          return;
+        }
+        targetTabId = activeTab.id;
+      }
+
+      const ready = await supEnsureContentScript(targetTabId);
+      if (!supAutoEnabled) return;
+      if (!ready) {
+        supSetStatus("⚠️ Tidak bisa terhubung ke halaman SSCASN. Coba tekan <b>F5</b> di tab SSCASN lalu klik Mulai lagi.");
+        return;
+      }
+      const { excludeNiks, excludeRegs } = supGetExcludedLists();
+      const stateResp = await supSendTabMsg(targetTabId, {
+        type: "SUP_GET_PAGE_STATE",
+        mode: supMode,
+        targetJabatan: supS1Jabatan,
+        statusFilter: supStatusFilter,
+        excludeNiks,
+        excludeRegs,
+      }).catch(() => null);
+      if (!supAutoEnabled) return;
+      if (!stateResp?.ok || !stateResp.state) {
+        supSetStatus("Menunggu halaman /portal/verification/Supervisor/...");
+        return;
+      }
+      const st = stateResp.state;
+      if (st.pageType === "supervisor_list") {
+        if (!supMultiTabEnabled) supHandledDetailKey = "";
+        if (supMultiTabEnabled && entry && entry.role === "detail") {
+          supResetPoolEntryToList(targetTabId);
+          entry = supTabPool.get(targetTabId);
+        }
+        if (st.url && SUP_LIST_URL_RE.test(st.url)) {
+          const cleanListUrl = st.url.split(/[?#]/)[0];
+          if (!supStartUrl) {
+            supStartUrl = cleanListUrl;
+            if ($("supInStartUrl")) $("supInStartUrl").value = supStartUrl;
+          }
+          if (supMultiTabEnabled && !supStandbyListUrl) {
+            supStandbyListUrl = supStartUrl || cleanListUrl;
+          }
+        }
+        const filterSig = `${supMode}|${supS1Jabatan}|${supStatusFilter}`;
+        const curFilterSig = supMultiTabEnabled && entry ? entry.filterSig : supLastFilterSig;
+        const curCooldownUntil = supMultiTabEnabled && entry ? entry.filterCooldownUntil : supFilterApplyCooldownUntil;
+        const setCooldown = (sig, until) => {
+          if (supMultiTabEnabled && entry) {
+            entry.filterSig = sig;
+            entry.filterCooldownUntil = until;
+          } else {
+            supLastFilterSig = sig;
+            supFilterApplyCooldownUntil = until;
+          }
+        };
+        if (!st.filterActive) {
+          if (curFilterSig === filterSig && Date.now() < curCooldownUntil) {
+            supSetStatus("Menunggu tabel hasil filter Supervisi selesai dimuat...");
+            return;
+          }
+          setCooldown(filterSig, Date.now() + 4500);
+          const stLbl =
+            supStatusFilter === "FINISH_MS"
+              ? "SELESAI - MS"
+              : supStatusFilter === "FINISH_TMS"
+              ? "SELESAI - TMS"
+              : "SELESAI - SEMUA";
+          supSetStatus(`Memasang filter ${supMode === "s1" ? "S-1" : "SLTA"} (${stLbl} + UMUM)...`);
+          const applyRes = await supSendTabMsg(targetTabId, {
+            type: "SUP_APPLY_FILTER",
+            mode: supMode,
+            targetJabatan: supS1Jabatan,
+            statusFilter: supStatusFilter,
+          }).catch(() => null);
+          if (!supAutoEnabled) return;
+          if (applyRes?.ok) {
+            setCooldown(filterSig, Date.now() + 2500);
+            supSetStatus(`Filter aktif (${applyRes.message}). Memuat tabel...`);
+            const preList = Array.isArray(applyRes.preNiks) ? applyRes.preNiks : [];
+            if (preList.length > 0 && preList.join(",") === (st.allVisibleNiks || []).join(",")) {
+              return;
+            }
+          } else {
+            setCooldown(filterSig, Date.now() + 2000);
+            supSetStatus(`Menunggu panel filter siap: ${applyRes?.message || applyRes?.error || "coba ulang"}`);
+          }
+          return;
+        }
+        setCooldown(filterSig, curCooldownUntil);
+        if (supMultiTabEnabled && entry && entry.stage === "opening") {
+          if (Date.now() - entry.clickedAt < SUP_OPENING_GUARD_MS) {
+            supSetStatus(`Menunggu detail pelamar ${entry.nama || entry.nik || ""} terbuka sebelum membuka tab berikutnya...`);
+            return;
+          }
+          entry.stage = "roaming";
+          entry.clickedAt = 0;
+        }
+        if (st.rowCount > 0) {
+          if (Date.now() < curCooldownUntil) {
+            supSetStatus("Menunggu tabel hasil filter benar-benar selesai dimuat...");
+            return;
+          }
+          const exclNow = supGetExcludedLists();
+          const clickRes = await supSendTabMsg(targetTabId, {
+            type: "SUP_CLICK_TOP_CEK_ULANG",
+            mode: supMode,
+            targetJabatan: supS1Jabatan,
+            statusFilter: supStatusFilter,
+            excludeNiks: exclNow.excludeNiks,
+            excludeRegs: exclNow.excludeRegs,
+          }).catch(() => null);
+          if (!supAutoEnabled) return;
+          if (clickRes?.ok) {
+            if (clickRes.nik) supSkippedNiks.add(clickRes.nik);
+            if (clickRes.noRegister) supSkippedRegs.add(clickRes.noRegister);
+            if (supMultiTabEnabled && entry) {
+              entry.stage = "opening";
+              entry.nik = clickRes.nik || "";
+              entry.noRegister = clickRes.noRegister || "";
+              entry.nama = clickRes.nama || "";
+              entry.clickedAt = Date.now();
+              supSetStatus(
+                `Membuka CEK ULANG ${clickRes.nama || clickRes.nik || ""} (menunggu pelamar siap sebelum buka tab ke-${Math.min(supTabPool.size + 1, supStandbyCount)})...`
+              );
+            } else {
+              supSetStatus(`Membuka CEK ULANG ${clickRes.nama || clickRes.nik || ""}...`);
+            }
+          }
+        } else if (st.pagination?.hasNextPage) {
+          const nextRes = await supSendTabMsg(targetTabId, { type: "SUP_CLICK_NEXT_PAGE" }).catch(() => null);
+          if (nextRes?.ok) {
+            supSetStatus(`⏭️ Pindah ke halaman ${nextRes.targetPage}/${nextRes.totalPages}...`);
+          }
+        } else {
+          supSetStatus("Tidak ada baris BELUM supervisi yang cocok di halaman ini.");
+        }
+      } else if (st.pageType === "supervisor_detail") {
+        if (st.detailReady && st.applicantKey) {
+          const detNik = st.pageData?.nik || "";
+          const detReg = st.pageData?.no_register || "";
+          if (supMultiTabEnabled && entry) {
+            if (entry.role !== "detail" || entry.applicantKey !== st.applicantKey) {
+              entry.role = "detail";
+              entry.stage = "detail_ready";
+              entry.applicantKey = st.applicantKey;
+              if (detNik) {
+                entry.nik = detNik;
+                supSkippedNiks.add(detNik);
+              }
+              if (detReg) {
+                entry.noRegister = detReg;
+                supSkippedRegs.add(detReg);
+              }
+              entry.clickedAt = 0;
+              if (supActiveRoamTabId === targetTabId) {
+                supActiveRoamTabId = null;
+              }
+              supUpdateMultiTabBadge();
+              supEnqueueScanTab(targetTabId);
+              if (supTabPool.size < supStandbyCount) {
+                const spawned = await supSpawnNextStandbyTab();
+                if (spawned) {
+                  supSetStatus(
+                    `✅ Pelamar ditemukan di tab sebelumnya — membuka tab standby ke-${supTabPool.size}/${supStandbyCount}...`
+                  );
+                }
+              }
+            }
+          } else if (st.applicantKey !== supHandledDetailKey) {
+            supHandledDetailKey = st.applicantKey;
+            if (detNik) supSkippedNiks.add(detNik);
+            if (detReg) supSkippedRegs.add(detReg);
+            await supScanTab(targetTabId);
+          }
+        }
+      } else {
+        supSetStatus("Tab aktif bukan halaman <code>/portal/verification/Supervisor/...</code>.");
+      }
+    } catch (err) {
+      supSetStatus(`⚠️ Error Auto Supervisi: ${err?.message || err}`);
+    } finally {
+      supAutoBusy = false;
+    }
+  }
+
+  function supToggleAuto() {
+    supAutoEnabled = !supAutoEnabled;
+    supSessionEpoch += 1;
+    if (supAutoEnabled) {
+      supTabPool.clear();
+      supOcrQueue.length = 0;
+      supActiveRoamTabId = null;
+      supStandbyWindowId = null;
+      supStandbyListUrl = "";
+      supSpawningTabPromise = null;
+      supUpdateMultiTabBadge();
+      supSetStatus("Auto Supervisi aktif. Mencari baris BELUM supervisi & klik <b>CEK ULANG</b>...");
+      clearInterval(supAutoTimer);
+      supAutoTimer = setInterval(() => void supAutoTick(), 900);
+      void supAutoTick();
+    } else {
+      clearInterval(supAutoTimer);
+      supAutoTimer = null;
+      supActiveRoamTabId = null;
+      supOcrQueue.length = 0;
+      supTabPool.clear();
+      supUpdateMultiTabBadge();
+      supSetStatus("Auto Supervisi dijeda.");
+    }
+    supUpdateModeUi();
+  }
+
+  // Load saved Supervisi prefs
+  chrome.storage?.local?.get(
+    [
+      "supMode",
+      "supS1Jabatan",
+      "supStatusFilter",
+      "supStartUrl",
+      "supOcrKtp",
+      "supOcrTranskrip",
+      "supOcrLamaran",
+      "supAutoHighlight",
+      "supSkipClosed",
+      "supNotifSound",
+      "supMultiTab",
+      "supStandbyCount",
+      "autoPdfMagnifier",
+      "sltaSideBySidePdf",
+      SUP_SHORTCUTS_KEY,
+    ],
+    (res) => {
+      if (res?.supMode === "s1" || res?.supMode === "slta") supMode = res.supMode;
+      if (typeof res?.supS1Jabatan === "string" && res.supS1Jabatan) supS1Jabatan = res.supS1Jabatan;
+      if (["ALL", "FINISH_MS", "FINISH_TMS"].includes(res?.supStatusFilter)) supStatusFilter = res.supStatusFilter;
+      if (typeof res?.supStartUrl === "string") supStartUrl = res.supStartUrl;
+      supOcrKtp = typeof res?.supOcrKtp === "boolean" ? res.supOcrKtp : true;
+      supOcrTranskrip = typeof res?.supOcrTranskrip === "boolean" ? res.supOcrTranskrip : true;
+      supOcrLamaran = typeof res?.supOcrLamaran === "boolean" ? res.supOcrLamaran : true;
+      supAutoHighlight = typeof res?.supAutoHighlight === "boolean" ? res.supAutoHighlight : true;
+      supSkipClosed = typeof res?.supSkipClosed === "boolean" ? res.supSkipClosed : true;
+      supNotifSound = typeof res?.supNotifSound === "boolean" ? res.supNotifSound : true;
+      supMultiTabEnabled = Boolean(res?.supMultiTab);
+      supStandbyCount = Math.min(10, Math.max(2, Number(res?.supStandbyCount) || 4));
+      if (res?.[SUP_SHORTCUTS_KEY] && typeof res[SUP_SHORTCUTS_KEY] === "object") {
+        supShortcuts = { ...SUP_SHORTCUT_DEFAULTS, ...res[SUP_SHORTCUTS_KEY] };
+      }
+
+      if ($("supSelStatusFilter")) $("supSelStatusFilter").value = supStatusFilter;
+      if ($("supInStartUrl")) $("supInStartUrl").value = supStartUrl;
+      if ($("supChkOcrKtp")) $("supChkOcrKtp").checked = supOcrKtp;
+      if ($("supChkOcrTranskrip")) $("supChkOcrTranskrip").checked = supOcrTranskrip;
+      if ($("supChkOcrLamaran")) $("supChkOcrLamaran").checked = supOcrLamaran;
+      if ($("supChkAutoHighlight")) $("supChkAutoHighlight").checked = supAutoHighlight;
+      if ($("supChkAutoMagnifier")) $("supChkAutoMagnifier").checked = typeof res?.autoPdfMagnifier === "boolean" ? res.autoPdfMagnifier : true;
+      if ($("supChkSideBySide")) $("supChkSideBySide").checked = Boolean(res?.sltaSideBySidePdf);
+      if ($("supChkSkipClosed")) $("supChkSkipClosed").checked = supSkipClosed;
+      if ($("supChkNotifSound")) $("supChkNotifSound").checked = supNotifSound;
+      if ($("supChkMultiTab")) $("supChkMultiTab").checked = supMultiTabEnabled;
+      if ($("supInStandbyCount")) $("supInStandbyCount").value = String(supStandbyCount);
+
+      supPopulateS1Jabatan();
+      supUpdateModeUi();
+      supRenderShortcuts();
+    }
+  );
+
+  // Event bindings
+  $("supBtnModeSlta")?.addEventListener("click", () => {
+    supMode = "slta";
+    chrome.storage?.local?.set({ supMode });
+    supUpdateModeUi();
+  });
+  $("supBtnModeS1")?.addEventListener("click", () => {
+    supMode = "s1";
+    chrome.storage?.local?.set({ supMode });
+    supPopulateS1Jabatan();
+    supUpdateModeUi();
+  });
+  $("supInAutoS1Jabatan")?.addEventListener("focus", supPopulateS1Jabatan);
+  $("supInAutoS1Jabatan")?.addEventListener("change", (e) => {
+    supS1Jabatan = String(e.target?.value || "ALL_S1");
+    chrome.storage?.local?.set({ supS1Jabatan });
+  });
+  $("supSelStatusFilter")?.addEventListener("change", (e) => {
+    supStatusFilter = String(e.target?.value || "ALL");
+    chrome.storage?.local?.set({ supStatusFilter });
+  });
+  $("supBtnGrabStartUrl")?.addEventListener("click", async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const norm = supNormStartUrl(tab?.url || "");
+    if (!norm.ok || !norm.url || !SUP_LIST_URL_RE.test(norm.url)) {
+      showToast("Buka halaman tabel /portal/verification/Supervisor/... dulu!");
+      return;
+    }
+    supStartUrl = norm.url;
+    if ($("supInStartUrl")) $("supInStartUrl").value = supStartUrl;
+    chrome.storage?.local?.set({ supStartUrl });
+    showToast("URL Supervisor tersimpan!");
+  });
+  $("supBtnOpenStartUrl")?.addEventListener("click", async () => {
+    if (!supStartUrl) {
+      showToast("Isi & simpan URL Supervisor terlebih dahulu.");
+      return;
+    }
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) chrome.tabs.update(tab.id, { url: supStartUrl });
+  });
+  $("supStartUrlForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const norm = supNormStartUrl($("supInStartUrl")?.value || "");
+    if (!norm.ok) {
+      showToast(norm.error);
+      return;
+    }
+    supStartUrl = norm.url;
+    chrome.storage?.local?.set({ supStartUrl });
+    showToast("URL Start Supervisor disimpan!");
+  });
+  $("supBtnToggleAuto")?.addEventListener("click", supToggleAuto);
+  $("supBtnScanNow")?.addEventListener("click", async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) await supScanTab(tab.id);
+  });
+  $("supBtnFillNote")?.addEventListener("click", () => void supFillOrCopyNote());
+  $("supChkOcrKtp")?.addEventListener("change", (e) => {
+    supOcrKtp = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supOcrKtp });
+  });
+  $("supChkOcrTranskrip")?.addEventListener("change", (e) => {
+    supOcrTranskrip = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supOcrTranskrip });
+  });
+  $("supChkOcrLamaran")?.addEventListener("change", (e) => {
+    supOcrLamaran = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supOcrLamaran });
+  });
+  $("supChkAutoHighlight")?.addEventListener("change", (e) => {
+    supAutoHighlight = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supAutoHighlight });
+  });
+  $("supChkAutoMagnifier")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ autoPdfMagnifier: enabled });
+    if ($("chkAutoPdfMagnifier")) $("chkAutoPdfMagnifier").checked = enabled;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) supSendTabMsg(tab.id, { type: "SET_AUTO_PDF_MAGNIFIER", enabled }).catch(() => {});
+  });
+  $("supChkSideBySide")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ sltaSideBySidePdf: enabled });
+    if ($("chkSltaSideBySide")) $("chkSltaSideBySide").checked = enabled;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) supSendTabMsg(tab.id, { type: "SET_SLTA_SIDE_BY_SIDE", enabled }).catch(() => {});
+  });
+  $("supChkSkipClosed")?.addEventListener("change", (e) => {
+    supSkipClosed = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supSkipClosed });
+  });
+  $("supBtnResetSkipped")?.addEventListener("click", () => {
+    supSkippedNiks.clear();
+    supSkippedRegs.clear();
+    showToast("Daftar pelamar Supervisi yang dilewati direset!");
+  });
+  $("supChkNotifSound")?.addEventListener("change", (e) => {
+    supNotifSound = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supNotifSound });
+  });
+  $("supChkMultiTab")?.addEventListener("change", (e) => {
+    supMultiTabEnabled = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supMultiTab: supMultiTabEnabled });
+    if (!supMultiTabEnabled) {
+      supActiveRoamTabId = null;
+      supTabPool.clear();
+    }
+    supUpdateMultiTabBadge();
+  });
+  $("supInStandbyCount")?.addEventListener("change", (e) => {
+    supStandbyCount = Math.min(10, Math.max(2, Number(e.target?.value) || 4));
+    chrome.storage?.local?.set({ supStandbyCount });
+    supUpdateMultiTabBadge();
+  });
+  $("supBtnResetShortcuts")?.addEventListener("click", () => {
+    supShortcuts = { ...SUP_SHORTCUT_DEFAULTS };
+    supRecordingField = null;
+    supSaveShortcuts();
+    showToast("Shortcut Supervisi dikembalikan ke default!");
+  });
+
+  chrome.tabs?.onRemoved?.addListener?.(supHandleTabRemoved);
+  chrome.tabs?.onActivated?.addListener?.(supHandleTabActivated);
+
+  if (typeof globalThis !== "undefined") {
+    globalThis.supTabPool = supTabPool;
+    globalThis.supTabResultsCache = supTabResultsCache;
+    globalThis.supSkippedNiks = supSkippedNiks;
+    globalThis.supSkippedRegs = supSkippedRegs;
+    globalThis.supAutoTick = supAutoTick;
+    globalThis.supToggleAuto = supToggleAuto;
+    globalThis.supHandleTabRemoved = supHandleTabRemoved;
+    globalThis.supHandleTabActivated = supHandleTabActivated;
+    globalThis.supGetExcludedLists = supGetExcludedLists;
+    globalThis.supScanTab = supScanTab;
+  }
+
+  chrome.runtime?.onMessage?.addListener?.((msg) => {
+    if (msg?.type === "SUP_FILL_NOTE_SHORTCUT") {
+      void supFillOrCopyNote();
+    }
+  });
+})();

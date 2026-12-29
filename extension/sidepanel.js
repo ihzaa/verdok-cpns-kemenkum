@@ -522,7 +522,7 @@ let lastOcrCheckAt = 0;
 let lastOcrErrorKind = "";
 let ocrHealthInFlight = null;
 let onOcrServerOnlineHook = null;
-let autoCheckUpdateHook = null;
+let onUpdateServerOnlineHook = null;
 let onUpdateServerOfflineHook = null;
 
 function formatOcrUnavailableMessage(suffix = "") {
@@ -570,8 +570,8 @@ async function checkOcrHealth(force = false) {
             if (typeof onOcrServerOnlineHook === "function") {
               void onOcrServerOnlineHook();
             }
-            if (typeof autoCheckUpdateHook === "function") {
-              void autoCheckUpdateHook();
+            if (typeof onUpdateServerOnlineHook === "function") {
+              onUpdateServerOnlineHook();
             }
           }
           return true;
@@ -12328,12 +12328,8 @@ function initUpdatePanel() {
 
   if (!btnCheck || !banner || !titleEl || !bodyEl) return;
 
-  const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000;
-  const AUTO_CHECK_GRACE_MS = 15 * 1000;
-  const AUTO_CHECK_KEY = "lastAutoUpdateCheckAt";
   const UPDATE_STATUS_KEY = "lastUpdateCheckResult";
   let busy = false;
-  let autoCheckRunning = false;
   let hasLiveStatus = false;
   let checkSeq = 0;
   let lastRemoteCommit = "";
@@ -12359,7 +12355,7 @@ function initUpdatePanel() {
       const clock = formatClock(checkedAt);
       if (clock) {
         lastCheckedEl.textContent = `Cek ${clock}`;
-        lastCheckedEl.title = `Terakhir dicek pukul ${clock} • Otomatis cek tiap 5 menit`;
+        lastCheckedEl.title = `Terakhir dicek pukul ${clock} • Cek manual via tombol ↻ Update`;
       }
     }
   };
@@ -12368,7 +12364,6 @@ function initUpdatePanel() {
     lastKnownStatus = summary;
     try {
       chrome.storage?.local?.set?.({
-        [AUTO_CHECK_KEY]: summary.checkedAt,
         [UPDATE_STATUS_KEY]: summary,
       });
     } catch {
@@ -12567,59 +12562,20 @@ function initUpdatePanel() {
     }
   };
 
-  const runAutoCheckIfDue = async ({ force = false } = {}) => {
-    if (busy || autoCheckRunning) return;
-    if (!lastOcrOnline) {
-      setUpdatePill("offline", "Server offline", { title: "Local OCR Server offline. Akan otomatis cek saat server online." });
-      return;
-    }
-    const mySeq = ++checkSeq;
-    autoCheckRunning = true;
-    try {
-      const saved = await chrome.storage?.local?.get?.([AUTO_CHECK_KEY, UPDATE_STATUS_KEY]).catch(() => ({}));
-      if (mySeq !== checkSeq || busy) return;
-      const lastAt = Number(saved?.[AUTO_CHECK_KEY] || 0);
-      const savedSummary = saved?.[UPDATE_STATUS_KEY];
-      if (!force && lastAt > 0 && Date.now() - lastAt < AUTO_CHECK_INTERVAL_MS - AUTO_CHECK_GRACE_MS) {
-        if (savedSummary && savedSummary.state) {
-          lastKnownStatus = savedSummary;
-          applySummaryToPill(savedSummary, { fromCache: true });
-        }
-        return;
-      }
-
-      setUpdatePill("checking", "Mengecek...", { title: "Cek otomatis pembaruan dari GitHub..." });
-      const resp = await fetch(`${OCR_SERVER}/update/status`, {
-        signal: AbortSignal.timeout(15000),
+  onUpdateServerOnlineHook = () => {
+    if (busy) return;
+    if (lastKnownStatus && lastKnownStatus.state) {
+      applySummaryToPill(lastKnownStatus, { fromCache: true });
+    } else if (!hasLiveStatus || statusBadge?.classList?.contains?.("is-offline")) {
+      setUpdatePill("idle", "Belum dicek", {
+        title: "OCR Server online. Klik '↻ Update' untuk cek update manual.",
+        fromCache: true,
       });
-      if (mySeq !== checkSeq || busy) return;
-      if (!resp.ok) {
-        if (lastKnownStatus) applySummaryToPill(lastKnownStatus);
-        else setUpdatePill("error", "⚠ Gagal cek", { title: `HTTP ${resp.status}` });
-        return;
-      }
-      const data = await resp.json().catch(() => ({}));
-      if (mySeq !== checkSeq || busy) return;
-      if (!data?.ok) {
-        if (lastKnownStatus) applySummaryToPill(lastKnownStatus);
-        else setUpdatePill("error", "⚠ Gagal cek", { title: data?.error || data?.detail || "Respons tidak valid" });
-        return;
-      }
-
-      renderCheckResult(data, { silent: true, checkedAt: Date.now() });
-    } catch {
-      if (mySeq !== checkSeq || busy) return;
-      if (lastKnownStatus) applySummaryToPill(lastKnownStatus);
-      else setUpdatePill("error", "⚠ Gagal cek", { title: "Tidak dapat menghubungi server lokal / GitHub." });
-    } finally {
-      autoCheckRunning = false;
     }
   };
-
-  autoCheckUpdateHook = () => runAutoCheckIfDue({ force: false });
   onUpdateServerOfflineHook = () => {
-    if (!busy && !autoCheckRunning) {
-      setUpdatePill("offline", "Server offline", { title: "Local OCR Server offline. Akan otomatis cek saat server online." });
+    if (!busy) {
+      setUpdatePill("offline", "Server offline", { title: "Local OCR Server offline. Jalankan server lalu klik '↻ Update' untuk cek manual." });
     }
   };
 
@@ -12633,11 +12589,6 @@ function initUpdatePanel() {
       }
     })
     .catch(() => {});
-
-  // Re-check periodically every 5 minutes while the sidepanel stays open
-  setInterval(() => {
-    void runAutoCheckIfDue({ force: false });
-  }, AUTO_CHECK_INTERVAL_MS);
 
   const handleApplyUpdate = async () => {
     if (busy) return;

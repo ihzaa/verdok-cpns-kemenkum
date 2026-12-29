@@ -15822,6 +15822,10 @@
           return false;
         }
       }
+      // Give Angular time to process the single-item Refresh replay before falling back to a carrier row click
+      if (!supMatch && target.preLocked && target.refreshedForCarrier && preLockWaitAge < 3500) {
+        return false;
+      }
       const carrierTtl = target.preLocked ? API_PRELOCK_WON_TTL_MS - 3000 : 16000;
       if (!supMatch && target.viaDirectLoop && Date.now() - (target.wonAt || 0) < carrierTtl) {
         supMatch = supRows.find((r) => r.btn && !isSupReadOnlyDetailButton(r.btn));

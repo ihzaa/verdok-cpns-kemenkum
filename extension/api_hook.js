@@ -1393,7 +1393,7 @@
       responseText,
       winningItem,
       filterResponseSample: String(payload.filterResponseTemplate || lastFilterResponseTemplate || "[]"),
-      filterReq: payload.filterReq && isValidUmumFilterReq(payload.filterReq)
+      filterReq: payload.filterReq && isValidUmumFilterReq(payload.filterReq, payloadIsSup)
         ? {
             url: String(payload.filterReq.url),
             bodyText: String(payload.filterReq.bodyText),
@@ -1423,6 +1423,13 @@
       preLocked: true,
       ...(wonLockCache.isSupervisor ? { isSupervisor: true } : {}),
     });
+    try {
+      if (window.__verdokPreLockPayload === payload) {
+        window.__verdokPreLockPayload = null;
+      }
+    } catch {
+      // ignore
+    }
     return true;
   }
 

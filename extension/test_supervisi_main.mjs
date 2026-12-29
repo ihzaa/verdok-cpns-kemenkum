@@ -564,4 +564,18 @@ test("sidepanel.js parses TXT/CSV/JSON NIK lists safely and prioritizes manualNi
   assert.match(sp, /if \(item\.manualNikImport\) return true;/);
   assert.match(sp, /supCountPendingNiks\(\) > 0/);
   assert.match(sp, /void supProcessNikImportBatch\(\{ source: "manual" \}\)/);
+
+  // 5. Verify MAIN-world pre-lock injection, retry/re-queue, Refresh grace, and skippedRegs clearing
+  assert.match(sp, /async function supDeliverPreLockPayloadToTab/);
+  assert.match(sp, /world:\s*"MAIN"/);
+  assert.match(sp, /verdok-prelock-inject/);
+  assert.match(sp, /if \(prev\?\.preLockPayload\)/);
+  assert.match(sp, /const guardMs = entry\.preLockPayload \? 25000 : SUP_OPENING_GUARD_MS;/);
+  assert.match(sp, /supSkippedRegs\.delete\(lr\.noRegister\)/);
+  assert.match(sp, /btnRun\.textContent = pending > 0 \? "Proses" : "Re-Book"/);
+  assert.match(sp, /function supLoadNikFileClearSkips\(/);
+  const contentJs = readExt("content.js");
+  assert.match(contentJs, /target\.preLocked && target\.refreshedForCarrier && preLockWaitAge < 3500/);
+  const apiHook = readExt("api_hook.js");
+  assert.match(apiHook, /isValidUmumFilterReq\(payload\.filterReq, payloadIsSup\)/);
 });

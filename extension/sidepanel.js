@@ -14242,6 +14242,7 @@ init();
     const [item] = supPreBookQueue.splice(idx, 1);
     supPersistPreBookQueue();
     supUpdatePreBookUi();
+    supUpdateNikImportUi();
     return item;
   }
 
@@ -14444,6 +14445,22 @@ init();
     return { niks, duplicateCount, invalidCount };
   }
 
+  function supLoadNikFileClearSkips(niks) {
+    for (const nik of niks) {
+      supSkippedNiks.delete(nik);
+    }
+    for (const it of supNikImportList) {
+      if (it?.noRegister && niks.includes(it.nik)) {
+        supSkippedRegs.delete(it.noRegister);
+      }
+    }
+    for (const q of supPreBookQueue) {
+      if (q?.noRegister && niks.includes(q.nik)) {
+        supSkippedRegs.delete(q.noRegister);
+      }
+    }
+  }
+
   function supIsNikAlreadyActive(nik) {
     const clean = String(nik || "").trim();
     if (!clean) return false;
@@ -14471,25 +14488,32 @@ init();
     const btnRun = $("supBtnRunNikImport");
     const btnClear = $("supBtnClearNikList");
     const total = supNikImportList.length;
-    if (btnRun) btnRun.classList.toggle("hidden", total === 0 || supCountPendingNiks() === 0);
+    const pending = supCountPendingNiks();
+    const booked = supNikImportList.filter((it) => it.status === "booked").length;
+    const inQueue = supNikImportList.filter(
+      (it) => it.status === "booked" && supPreBookQueue.some((q) => q?.nik === it.nik)
+    ).length;
+    const canRebook = pending === 0 && supNikImportList.some((it) => it.status !== "not_found" && !supPreBookQueue.some((q) => q?.nik === it.nik));
+    if (btnRun) {
+      btnRun.classList.toggle("hidden", total === 0 || (pending === 0 && !canRebook));
+      btnRun.textContent = pending > 0 ? "Proses" : "Re-Book";
+      btnRun.disabled = supNikImportBusy;
+    }
     if (btnClear) btnClear.classList.toggle("hidden", total === 0);
-    if (btnRun) btnRun.disabled = supNikImportBusy;
     if (total === 0) {
       supSetNikImportInfo("List NIK: belum ada");
       return;
     }
-    const pending = supCountPendingNiks();
-    const booked = supNikImportList.filter((it) => it.status === "booked").length;
     const missing = supNikImportList.filter((it) => it.status === "not_found").length;
     const locked = supNikImportList.filter((it) => it.status === "locked").length;
     const failed = supNikImportList.filter((it) => it.status === "failed").length;
     const parts = [];
     if (pending > 0) parts.push(`${pending} siap`);
-    if (booked > 0) parts.push(`${booked} booked`);
+    if (booked > 0) parts.push(inQueue < booked ? `${inQueue}/${booked} antre` : `${booked} booked`);
     if (missing > 0) parts.push(`${missing} tdk ada`);
     if (locked > 0) parts.push(`${locked} terkunci`);
     if (failed > 0) parts.push(`${failed} gagal`);
-    const tone = booked > 0 || pending > 0 ? "ok" : "error";
+    const tone = inQueue > 0 || pending > 0 ? "ok" : "error";
     supSetNikImportInfo(`List NIK (${total}): ${parts.join(", ")}`, tone);
   }
 
@@ -14519,7 +14543,8 @@ init();
       supSetNikImportInfo("Tidak ada NIK 16 digit valid di file.", "error");
       return { ok: false, count: 0, invalidCount: parsed.invalidCount };
     }
-    supNikImportList = parsed.niks.map((nik) => ({ nik, status: "pending", id: "", nama: "", message: "" }));
+    supLoadNikFileClearSkips(parsed.niks);
+    supNikImportList = parsed.niks.map((nik) => ({ nik, status: "pending", id: "", nama: "", noRegister: "", message: "" }));
     supNikImportCooldownUntil = 0;
     supPersistNikImportList();
     supUpdateNikImportUi();
@@ -14632,6 +14657,7 @@ init();
           if (entry) {
             entry.id = lr.id;
             entry.nama = lr.nama || "";
+            entry.noRegister = lr.noRegister || "";
           }
           toLock.push({ lr, entry });
         }
@@ -14672,6 +14698,9 @@ init();
               const inferredMode = /AHLI\s+PERTAMA|ANALIS\s+HUKUM|PERANCANG|PENYULUH|PRANATA\s+KOMPUTER|PENATA\s+KELOLA|PENELAAH/.test(formasiTxt)
                 ? "s1"
                 : "slta";
+              // Clear any stale skip flags so explicitly booked priority NIKs ALWAYS open!
+              if (lr.nik) supSkippedNiks.delete(lr.nik);
+              if (lr.noRegister) supSkippedRegs.delete(lr.noRegister);
               supPushPreBookItem({
                 id: lr.id,
                 nik: lr.nik,
@@ -14844,21 +14873,57 @@ init();
     return null;
   }
 
-  async function supInjectPreBookIntoTab(tabId, bookedItem) {
-    if (!tabId || !bookedItem) return false;
-    const handoffId = `sup_ho_${Date.now()}_${++supHandoffSeq}`;
+  async function supDeliverPreLockPayloadToTab(tabId, payload) {
+    if (!tabId || !payload) return false;
+    let delivered = false;
+    if (typeof chrome.scripting?.executeScript === "function") {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          injectImmediately: true,
+          func: (pl) => {
+            window.__verdokPreLockPayload = pl;
+            window.dispatchEvent(new CustomEvent("verdok-prelock-inject", { detail: pl }));
+          },
+          args: [payload],
+        });
+        delivered = true;
+      } catch {
+        // Tab may still be initializing its document; will retry on supAutoTick.
+      }
+    }
     try {
-      const ready = await supEnsureContentScript(tabId);
-      if (!ready) return false;
       const resp = await supSendTabMsg(tabId, {
         type: "INSTALL_PRELOCK_PAYLOAD",
-        payload: {
-          ...bookedItem,
-          isSupervisor: true,
-          handoffId,
-        },
+        payload,
       });
-      return Boolean(resp?.ok);
+      if (resp?.ok) delivered = true;
+    } catch {
+      // content.js may still be loading at document_idle.
+    }
+    return delivered;
+  }
+
+  async function supInjectPreBookIntoTab(tabId, bookedItem) {
+    if (!tabId || !bookedItem) return false;
+    const handoffId = bookedItem.handoffId || `sup_ho_${Date.now()}_${++supHandoffSeq}`;
+    const payload = {
+      ...bookedItem,
+      isSupervisor: true,
+      handoffId,
+    };
+    const entry = supTabPool.get(tabId);
+    if (entry) {
+      entry.preLockPayload = payload;
+      entry.preLockDeliveredAt = 0;
+    }
+    try {
+      const delivered = await supDeliverPreLockPayloadToTab(tabId, payload);
+      if (delivered && supTabPool.get(tabId) === entry && entry) {
+        entry.preLockDeliveredAt = Date.now();
+      }
+      return delivered;
     } catch {
       return false;
     }
@@ -15208,18 +15273,24 @@ init();
         filterSig: "",
         filterCooldownUntil: 0,
         apiLoopTriggeredAt: 0,
+        preLockPayload: bookedItem
+          ? {
+              ...bookedItem,
+              isSupervisor: true,
+              handoffId: `sup_ho_${Date.now()}_${++supHandoffSeq}`,
+            }
+          : null,
+        preLockDeliveredAt: 0,
       });
       supActiveRoamTabId = newTab.id;
       supUpdateMultiTabBadge();
       if (bookedItem) {
-        const handedOff = await supInjectPreBookIntoTab(newTab.id, bookedItem);
-        if (!handedOff) {
-          supPushPreBookItem(bookedItem);
-          const pe = supTabPool.get(newTab.id);
-          if (pe) {
-            pe.stage = "roaming";
-            pe.clickedAt = 0;
-          }
+        const entry = supTabPool.get(newTab.id);
+        if (bookedItem.nik) supSkippedNiks.add(bookedItem.nik);
+        if (bookedItem.noRegister) supSkippedRegs.add(bookedItem.noRegister);
+        const delivered = await supDeliverPreLockPayloadToTab(newTab.id, entry.preLockPayload);
+        if (delivered && supTabPool.get(newTab.id) === entry) {
+          entry.preLockDeliveredAt = Date.now();
         }
       }
       return newTab.id;
@@ -15315,6 +15386,11 @@ init();
     const prev = supTabPool.get(tabId);
     supTabPool.delete(tabId);
     supTabResultsCache.delete(tabId);
+    if (prev?.preLockPayload) {
+      if (prev.preLockPayload.nik) supSkippedNiks.delete(prev.preLockPayload.nik);
+      if (prev.preLockPayload.noRegister) supSkippedRegs.delete(prev.preLockPayload.noRegister);
+      supPushPreBookItem(prev.preLockPayload);
+    }
     const qIdx = supOcrQueue.indexOf(tabId);
     if (qIdx >= 0) supOcrQueue.splice(qIdx, 1);
     if (!supSkipClosed && prev) {
@@ -16237,9 +16313,26 @@ init();
         }
         setCooldown(filterSig, curCooldownUntil);
         if (supMultiTabEnabled && entry && entry.stage === "opening") {
-          if (Date.now() - entry.clickedAt < SUP_OPENING_GUARD_MS) {
-            supSetStatus(`Menunggu detail pelamar ${entry.nama || entry.nik || ""} terbuka sebelum membuka tab berikutnya...`);
+          const guardMs = entry.preLockPayload ? 25000 : SUP_OPENING_GUARD_MS;
+          if (Date.now() - entry.clickedAt < guardMs) {
+            if (entry.preLockPayload && Date.now() - (entry.preLockDeliveredAt || 0) >= 1500) {
+              const redelivered = await supDeliverPreLockPayloadToTab(targetTabId, entry.preLockPayload);
+              if (redelivered && supTabPool.get(targetTabId) === entry) {
+                entry.preLockDeliveredAt = Date.now();
+              }
+            }
+            const tag = entry.preLockPayload?.manualNikImport ? "🎯 [Prioritas NIK 0ms]" : "📦 [Booking 0ms]";
+            supSetStatus(`${tag} Menunggu detail pelamar ${entry.nama || entry.nik || ""} terbuka...`);
             return;
+          }
+          if (entry.preLockPayload) {
+            // Re-queue rather than losing a booked/priority NIK applicant on timeout!
+            const stalePayload = entry.preLockPayload;
+            entry.preLockPayload = null;
+            entry.preLockDeliveredAt = 0;
+            if (stalePayload.nik) supSkippedNiks.delete(stalePayload.nik);
+            if (stalePayload.noRegister) supSkippedRegs.delete(stalePayload.noRegister);
+            supPushPreBookItem(stalePayload);
           }
           entry.stage = "roaming";
           entry.clickedAt = 0;
@@ -16356,6 +16449,8 @@ init();
             if (entry.role !== "detail" || entry.applicantKey !== st.applicantKey) {
               entry.role = "detail";
               entry.stage = "detail_ready";
+              entry.preLockPayload = null;
+              entry.preLockDeliveredAt = 0;
               entry.applicantKey = st.applicantKey;
               if (detNik) {
                 entry.nik = detNik;
@@ -16684,7 +16779,27 @@ init();
     const file = e.target?.files?.[0] || null;
     if (file) void supLoadNikFile(file);
   });
-  $("supBtnRunNikImport")?.addEventListener("click", () => void supProcessNikImportBatch({ source: "manual" }));
+  $("supBtnRunNikImport")?.addEventListener("click", () => {
+    if (supCountPendingNiks() === 0) {
+      for (const it of supNikImportList) {
+        if (!it || it.status === "not_found") continue;
+        const inQueue = supPreBookQueue.some((q) => q?.nik === it.nik);
+        let inPool = false;
+        for (const pe of supTabPool.values()) {
+          if (pe?.nik === it.nik || (it.noRegister && pe?.noRegister === it.noRegister)) { inPool = true; break; }
+        }
+        if (!inQueue && !inPool) {
+          it.status = "pending";
+          it.message = "";
+          supSkippedNiks.delete(it.nik);
+          if (it.noRegister) supSkippedRegs.delete(it.noRegister);
+        }
+      }
+      supPersistNikImportList();
+      supUpdateNikImportUi();
+    }
+    void supProcessNikImportBatch({ source: "manual" });
+  });
   $("supBtnClearNikList")?.addEventListener("click", () => {
     supNikImportList = [];
     supNikImportCooldownUntil = 0;
@@ -16814,6 +16929,8 @@ init();
         pe.nik = msg.nik || "";
         pe.noRegister = msg.noRegister || "";
         pe.nama = msg.nama || "";
+        pe.preLockPayload = null;
+        pe.preLockDeliveredAt = 0;
         pe.clickedAt = Date.now();
       }
       supSetStatus(

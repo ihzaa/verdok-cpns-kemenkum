@@ -2874,10 +2874,10 @@ test("Booking Take-Detail backup/restore/clear buttons persist to chrome.storage
   assert.match(h1.getEl("sltaPreBookBackupInfo").textContent, /belum ada/i);
   assert.equal(h1.getEl("btnClearPreBookBackup").classList.contains("hidden"), true);
 
-  // S-1 mode hides backup row; SLTA mode restores visibility
+  // Backup row stays visible in both S-1 and SLTA modes (for Backup/Restore File)
   h1.getEl("btnModeS1").trigger("click");
   await h1.flush();
-  assert.equal(h1.getEl("wrapSltaPreBookBackup").classList.contains("hidden"), true);
+  assert.equal(h1.getEl("wrapSltaPreBookBackup").classList.contains("hidden"), false);
   h1.getEl("btnModeSlta").trigger("click");
   await h1.flush();
   assert.equal(h1.getEl("wrapSltaPreBookBackup").classList.contains("hidden"), false);
@@ -3458,4 +3458,498 @@ test("Backup works with open tabs when preBookQueue is empty, and refuses to ove
   assert.equal(failRes.skippedNoPayload, 1);
   assert.equal(hNoPayload.storageState.verdokPreBookBackup.items[0].id, "only-tab-1");
   assert.match(hNoPayload.getEl("sltaPreBookBackupInfo").textContent, /1 tab terbuka belum punya data lock/i);
+});
+
+test("Booking Take-Detail Restore File imports JSON snapshots, validates errors, and Backup downloads JSON safely", async () => {
+  assert.match(sidepanelHtml, /id="btnRestorePreBookFile"/i);
+  assert.match(sidepanelHtml, /id="preBookBackupFileInput"/i);
+  assert.match(sidepanelHtml, /type="file"\s+accept="\.json,application\/json"/i);
+
+  const h = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+    },
+    initialSessionStorage: {},
+  });
+  await h.flush();
+
+  const fileInput = h.getEl("preBookBackupFileInput");
+  let clickCount = 0;
+  fileInput.click = () => { clickCount += 1; };
+  fileInput.value = "old.json";
+  h.getEl("btnRestorePreBookFile").trigger("click");
+  assert.equal(clickCount, 1, "Restore File button opens file picker");
+  assert.equal(fileInput.value, "", "Clears previous input value before opening picker");
+
+  const makeJsonFile = (content, name = "backup.json") => ({
+    name,
+    type: "application/json",
+    text: async () => (typeof content === "string" ? content : JSON.stringify(content)),
+  });
+
+  // Invalid JSON
+  fileInput.files = [makeJsonFile("{not-json")];
+  fileInput.trigger("change");
+  await h.flush();
+  assert.equal(fileInput.value, "", "Resets file input value after selection");
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /bukan JSON valid/i);
+  assert.equal(h.evalInCtx("preBookQueue").length, 0);
+
+  // Invalid schema
+  fileInput.files = [makeJsonFile({ v: 2, items: [] })];
+  fileInput.trigger("change");
+  await h.flush();
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /Format file tidak valid/i);
+
+  // Empty items array
+  fileInput.files = [makeJsonFile({ v: 1, items: [] })];
+  fileInput.trigger("change");
+  await h.flush();
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /kosong/i);
+
+  // Read error
+  fileInput.files = [{ name: "err.json", text: async () => { throw new Error("disk error"); } }];
+  fileInput.trigger("change");
+  await h.flush();
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /Gagal baca file: disk error/i);
+
+  // Valid snapshot (with UTF-8 BOM, 1 open tab fresh, 1 queue fresh, 1 expired, 1 invalid, 1 duplicate)
+  const now = h.evalInCtx("Date.now()");
+  h.evalInCtx(`enqueuePreBookedWin(${JSON.stringify({
+    id: "file-dup-1",
+    nik: "3171010108000001",
+    noRegister: "F-DUP",
+    nama: "Dup",
+    winningItem: { id: "file-dup-1" },
+    responseText: JSON.stringify({ ok: true, id: "file-dup-1" }),
+    apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+  })})`);
+
+  const snapshot = {
+    v: 1,
+    savedAt: now,
+    openTabCount: 1,
+    templates: [JSON.stringify({ data: [] })],
+    filterReqs: [
+      {
+        url: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi/filter",
+        bodyText: "{}",
+        contentType: "application/json",
+      },
+    ],
+    items: [
+      {
+        id: "file-tab-1",
+        nik: "3171010108000002",
+        noRegister: "F-TAB-1",
+        nama: "Tab Satu",
+        winningItem: { id: "file-tab-1" },
+        responseText: JSON.stringify({ ok: true, id: "file-tab-1" }),
+        t: 0,
+        f: 0,
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        bookedAt: now - 60 * 1000,
+        source: "open_tab",
+      },
+      {
+        id: "file-q-2",
+        nik: "3171010108000003",
+        noRegister: "F-Q-2",
+        nama: "Queue Dua",
+        winningItem: { id: "file-q-2" },
+        responseText: JSON.stringify({ ok: true, id: "file-q-2" }),
+        t: 0,
+        f: 0,
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        bookedAt: now - 30 * 1000,
+      },
+      {
+        id: "file-dup-1",
+        nik: "3171010108000001",
+        noRegister: "F-DUP",
+        nama: "Dup",
+        winningItem: { id: "file-dup-1" },
+        responseText: JSON.stringify({ ok: true, id: "file-dup-1" }),
+        t: 0,
+        f: 0,
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        bookedAt: now - 20 * 1000,
+      },
+      {
+        id: "file-old-3",
+        nik: "3171010108000004",
+        noRegister: "F-OLD",
+        nama: "Old",
+        winningItem: { id: "file-old-3" },
+        responseText: JSON.stringify({ ok: true, id: "file-old-3" }),
+        t: 0,
+        f: -1,
+        apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+        bookedAt: now - 35 * 60 * 1000,
+      },
+      {
+        id: "file-bad-4",
+        nik: "3171010108000005",
+      },
+    ],
+  };
+
+  fileInput.files = [makeJsonFile(`\uFEFF${JSON.stringify(snapshot)}`)];
+  fileInput.trigger("change");
+  await h.flush();
+
+  assert.equal(h.evalInCtx("preBookQueue").length, 3, "Loads file-tab-1 and file-q-2 alongside existing file-dup-1");
+  assert.deepEqual(
+    Array.from(h.evalInCtx("preBookQueue.map((x) => x.id)").sort()),
+    ["file-dup-1", "file-q-2", "file-tab-1"]
+  );
+  assert.equal(h.sessionStorageState.verdokPreBookQueueV1?.items?.length, 3, "Flushes restored file items to session storage");
+  assert.equal(h.storageState.verdokPreBookBackup, undefined, "Does not overwrite local backup slot when restoring from file");
+  assert.equal(h.getEl("btnClearPreBookBackup").classList.contains("hidden"), true, "Keeps local Hapus button hidden when local backup does not exist");
+  assert.match(
+    h.getEl("sltaPreBookBackupInfo").textContent,
+    /Restore file OK: 2 dimuat \(1 tab \+ 1 cadangan, 1 >30 mnt, 1 sudah ada, 1 tidak valid\)/i
+  );
+
+  // Wrapped chrome.storage.local export format { verdokPreBookBackup: { v: 1, ... } }
+  const wrappedRes = await h.evalInCtx(`restorePreBookQueueFromFile(${JSON.stringify({
+    name: "wrapped.json",
+  })})`);
+  assert.equal(wrappedRes.ok, false);
+  fileInput.files = [
+    makeJsonFile({
+      verdokPreBookBackup: {
+        v: 1,
+        savedAt: now,
+        templates: [],
+        filterReqs: [],
+        items: [
+          {
+            id: "file-wrap-5",
+            nik: "3171010108000006",
+            noRegister: "F-WRAP-5",
+            nama: "Wrap Five",
+            winningItem: { id: "file-wrap-5" },
+            responseText: JSON.stringify({ ok: true, id: "file-wrap-5" }),
+            t: 0,
+            f: -1,
+            apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+            bookedAt: now - 10 * 1000,
+          },
+        ],
+      },
+    }),
+  ];
+  fileInput.trigger("change");
+  await h.flush();
+  assert.equal(h.evalInCtx("preBookQueue").length, 4);
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /Restore file OK: 1 dimuat/i);
+
+  // Backup triggers JSON download when Blob, URL.createObjectURL, and document.createElement are available
+  let downloadedAnchor = null;
+  let capturedBlobText = "";
+  const origBlob = h.ctx.Blob;
+  const origURL = h.ctx.URL;
+  const origCreateEl = h.ctx.document.createElement;
+  h.ctx.Blob = class MockBlob {
+    constructor(parts, opts) {
+      this.parts = parts;
+      this.type = opts?.type || "";
+      capturedBlobText = parts.join("");
+    }
+  };
+  h.ctx.URL = {
+    createObjectURL: () => "blob:mock-backup",
+    revokeObjectURL: () => {},
+  };
+  h.ctx.document.createElement = (tag) => {
+    const el = new StubEl(tag);
+    el.click = () => { downloadedAnchor = el; };
+    el.remove = () => {};
+    return el;
+  };
+  const bkRes = await h.evalInCtx("backupPreBookQueueToLocal()");
+  await h.flush();
+  h.ctx.Blob = origBlob;
+  h.ctx.URL = origURL;
+  h.ctx.document.createElement = origCreateEl;
+
+  assert.equal(bkRes.ok, true);
+  assert.ok(bkRes.downloadedFile && /^verdok-prebook-backup-\d{8}-\d{6}\.json$/.test(bkRes.downloadedFile));
+  assert.equal(downloadedAnchor?.download, bkRes.downloadedFile);
+  const parsedDownload = JSON.parse(capturedBlobText);
+  assert.equal(parsedDownload.v, 1);
+  assert.equal(parsedDownload.items.length, 4);
+});
+
+test("Booking Take-Detail Restore File supports simple [{id, nama, nik, no_register}] list via live take-detail (skipUnlock)", async () => {
+  const relayCalls = [];
+  let mode = "normal";
+  const h = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: true,
+      autoSltaPreBookCount: 6,
+    },
+    initialSessionStorage: {},
+    initialTabs: [
+      {
+        id: 801,
+        windowId: 1,
+        active: true,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026",
+      },
+    ],
+    onMessage: (msg, tabId) => {
+      if (msg?.type === "RECLAIM_PREBOOK_APPLICANTS") {
+        relayCalls.push({ tabId, items: msg.items });
+        if (mode === "no_auth") {
+          return { ok: false, code: "no_auth", error: "Token Authorization belum tersedia." };
+        }
+        return {
+          ok: true,
+          results: msg.items.map((it) => {
+            if (it.id === "simp-locked") {
+              return { id: it.id, ok: false, isLocked: true, status: 400, message: "terkunci verifikator lain" };
+            }
+            if (it.id === "simp-fail") {
+              return { id: it.id, ok: false, isLocked: false, isFatal: false, status: 500, message: "error" };
+            }
+            return {
+              id: it.id,
+              ok: true,
+              status: 200,
+              text: JSON.stringify({ data: { id: it.id, live: true } }),
+            };
+          }),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await h.flush();
+
+  const fileInput = h.getEl("preBookBackupFileInput");
+  const makeJsonFile = (content) => ({
+    name: "pelamar.json",
+    type: "application/json",
+    text: async () => (typeof content === "string" ? content : JSON.stringify(content)),
+  });
+
+  // Pre-seed 1 duplicate
+  h.evalInCtx(`enqueuePreBookedWin(${JSON.stringify({
+    id: "simp-dup",
+    nik: "3603171610000099",
+    noRegister: "3038114435489999",
+    nama: "Already Active",
+    winningItem: { id: "simp-dup" },
+    responseText: JSON.stringify({ data: { id: "simp-dup" } }),
+    apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+  })})`);
+
+  // Test no_auth cleanly reports error without pushing fake items
+  mode = "no_auth";
+  fileInput.files = [
+    makeJsonFile([
+      { id: "simp-auth", nama: "Auth Test", nik: "3603171610000001", no_register: "3038114435480001" },
+    ]),
+  ];
+  fileInput.trigger("change");
+  await h.flush();
+  assert.equal(h.evalInCtx("preBookQueue").length, 1);
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /Token SSCASN belum siap/i);
+
+  // Test mixed simple list: 2 ok, 1 locked, 1 failed, 1 dup (in pool), 1 dup (in file), 1 invalid (no id)
+  mode = "normal";
+  relayCalls.length = 0;
+  fileInput.files = [
+    makeJsonFile([
+      {
+        id: "d3b6d825-8a75-4a5e-92b3-293834d96688",
+        nama: "JAKA PUTRA",
+        nik: "3603171610000004",
+        no_register: "3038114435480387",
+      },
+      {
+        id: "dc76ef2d-31f0-413f-a46b-138cac0e85db",
+        nama: "SETHU RAMEN",
+        nik: "1271211801020002",
+        no_register: "3038116354763044",
+      },
+      {
+        id: "d3b6d825-8a75-4a5e-92b3-293834d96688",
+        nama: "JAKA PUTRA DUP",
+        nik: "3603171610000004",
+        no_register: "3038114435480387",
+      },
+      { id: "simp-dup", nama: "Already Active", nik: "3603171610000099", no_register: "3038114435489999" },
+      { id: "simp-locked", nama: "Locked", nik: "1206081706981001", no_register: "3038110470415800" },
+      { id: "simp-fail", nama: "Fail", nik: "1409061211000002", no_register: "3038110705457791" },
+      { nama: "Missing ID", nik: "1311011611010002", no_register: "3038116195785388" },
+    ]),
+  ];
+  fileInput.trigger("change");
+  await h.flush();
+
+  assert.equal(relayCalls.length, 1);
+  assert.equal(relayCalls[0].tabId, 801);
+  assert.equal(
+    relayCalls[0].items.every((it) => it.skipUnlock === true),
+    true,
+    "Simple restore must use skipUnlock: true so /free is never called"
+  );
+  assert.equal(h.evalInCtx("preBookQueue").length, 3, "Adds 2 real live-fetched items alongside simp-dup");
+  const jaka = h.evalInCtx("preBookQueue.find((x) => x.id === 'd3b6d825-8a75-4a5e-92b3-293834d96688')");
+  assert.equal(jaka.nama, "JAKA PUTRA");
+  assert.equal(jaka.nik, "3603171610000004");
+  assert.equal(jaka.noRegister, "3038114435480387");
+  assert.equal(JSON.parse(jaka.responseText).data.live, true, "Stores real take-detail responseText");
+  assert.equal(jaka.winningItem.pendaftarId.nama, "JAKA PUTRA");
+  assert.equal(h.sessionStorageState.verdokPreBookQueueV1?.items?.length, 3);
+  assert.match(
+    h.getEl("sltaPreBookBackupInfo").textContent,
+    /Restore file OK: 2 dimuat \(1 terkunci lain, 1 gagal, 2 sudah ada, 1 tidak valid\)/i
+  );
+  assert.equal(h.getEl("sltaPreBookBackupDetail").classList.contains("hidden"), false);
+  assert.match(h.getEl("sltaPreBookBackupDetail").textContent, /Locked: terkunci verifikator lain/i);
+  assert.match(h.getEl("sltaPreBookBackupDetail").textContent, /Fail: HTTP 500 — error/i);
+
+  // Empty array reports empty cleanly
+  fileInput.files = [makeJsonFile([])];
+  fileInput.trigger("change");
+  await h.flush();
+  assert.match(h.getEl("sltaPreBookBackupInfo").textContent, /kosong/i);
+});
+
+test("Manually restored S-1 item is NOT auto-unlocked/closed in SLTA mode and drains in S-1 mode", async () => {
+  const exitCalls = [];
+  const h = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: false,
+    },
+    initialSessionStorage: {},
+    initialTabs: [
+      {
+        id: 901,
+        windowId: 1,
+        active: true,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026",
+      },
+    ],
+    onMessage: (msg, tabId) => {
+      if (msg?.type === "EXIT_DETAIL_TO_LIST") {
+        exitCalls.push(tabId);
+        return { ok: true };
+      }
+      if (msg?.type === "GET_SSCASN_PAGE_STATE" && tabId === 902) {
+        return {
+          ok: true,
+          state: {
+            url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026/detail",
+            pageType: "detail",
+            detailReady: true,
+            isSltaDetail: false,
+            isS1Detail: true,
+            applicantKey: "1206081706981001",
+            pageData: {
+              nik: "1206081706981001",
+              no_register: "3038110470415800",
+              nama: "TAUFIK HIDAYAT",
+              formasi: "Umum",
+              jabatan: "PENATA LAYANAN OPERASIONAL",
+              prodi: "S-1 HUKUM",
+            },
+          },
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await h.flush();
+
+  // Case 1: manualRestore item opened under SLTA mode must NOT be unlocked/closed when detected as S-1
+  h.getEl("btnToggleAutoSlta").trigger("click");
+  await h.flush();
+  h.evalInCtx(`
+    tabPool.clear();
+    tabPool.set(902, {
+      tabId: 902,
+      role: "prelock",
+      mode: "slta",
+      stage: "loading_detail",
+      nik: "1206081706981001",
+      noRegister: "3038110470415800",
+      applicantKey: "1206081706981001",
+      bookedAt: Date.now(),
+      preLockCreatedAt: Date.now(),
+      preLockPayload: {
+        id: "fb318212-510b-4c7f-bc46-58804320564d",
+        nik: "1206081706981001",
+        noRegister: "3038110470415800",
+        nama: "TAUFIK HIDAYAT",
+        winningItem: { id: "fb318212-510b-4c7f-bc46-58804320564d" },
+        responseText: '{"ok":true}',
+        bookedAt: Date.now(),
+        mode: "slta",
+        manualRestore: true,
+      },
+    });
+  `);
+  await h.evalInCtx("reconcilePreLockTabs()");
+  await h.flush();
+
+  assert.equal(exitCalls.length, 0, "Must NEVER call EXIT_DETAIL_TO_LIST for manualRestore item");
+  assert.equal(h.tabRemoveCalls.length, 0, "Must NEVER auto-close tab for manualRestore item");
+  assert.equal(h.evalInCtx("tabPool.get(902)?.role"), "detail");
+  assert.equal(h.evalInCtx("tabPool.get(902)?.mode"), "s1", "Switches promoted tab mode to s1 when detected as S-1");
+  assert.match(h.getEl("autoSltaStatus").textContent, /dibiarkan terbuka/i);
+
+  // Case 2: Starting Auto in S-1 mode drains preBookQueue item tagged mode: 's1'
+  const hS1 = buildSidepanelMultiTabHarness({
+    initialStorage: {
+      autoMode: "s1",
+      autoSltaMultiTab: true,
+      autoSltaStandbyCount: 2,
+      autoSltaPreBook: false,
+    },
+    initialSessionStorage: {},
+    initialTabs: [
+      {
+        id: 911,
+        windowId: 1,
+        active: true,
+        url: "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026",
+      },
+    ],
+  });
+  await hS1.flush();
+  hS1.evalInCtx(`
+    standbyListUrl = "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026";
+    preBookQueue.push({
+      id: "fb318212-510b-4c7f-bc46-58804320564d",
+      nik: "1206081706981001",
+      noRegister: "3038110470415800",
+      nama: "TAUFIK HIDAYAT",
+      winningItem: { id: "fb318212-510b-4c7f-bc46-58804320564d" },
+      responseText: '{"ok":true}',
+      filterResponseTemplate: "[]",
+      filterReq: null,
+      apiBase: "https://verifikasi-sscasn.bkn.go.id/api/verifikasi",
+      bookedAt: Date.now(),
+      mode: "s1",
+      manualRestore: true,
+    });
+  `);
+  hS1.getEl("btnToggleAutoSlta").trigger("click");
+  await hS1.flush();
+  await hS1.flush();
+  assert.equal(hS1.tabCreateCalls.length, 1, "Opens restored S-1 applicant tab immediately when Auto S-1 starts");
+  assert.equal(hS1.evalInCtx("tabPool.get(400)?.mode"), "s1");
+  assert.equal(hS1.evalInCtx("tabPool.get(400)?.preLockPayload?.manualRestore"), true);
 });

@@ -16,8 +16,8 @@
 
   const VERIF_HOST = "verifikasi-sscasn.bkn.go.id";
   const SSO_HOST = "sso-siasn.bkn.go.id";
-  const LIST_PAGE_RE = /\/portal\/verification\/verifikator\/[^/?#]+\/?(?:[?#].*)?$/i;
-  const DETAIL_PAGE_RE = /\/portal\/verification\/verifikator\/[^/?#]+\/detail(?:[/?#]|$)/i;
+  const LIST_PAGE_RE = /\/portal\/verification\/(?:verifikator|supervisor)\/[^/?#]+\/?(?:[?#].*)?$/i;
+  const DETAIL_PAGE_RE = /\/portal\/verification\/(?:verifikator|supervisor)\/[^/?#]+\/detail(?:[/?#]|$)/i;
   const LOGIN_PATH_RE = /\/auth\/login(?:[/?#]|$)/i;
   const AUTHENTICATED_PATH_RE = /^\/(?:portal|dashboard|verif|home)(?:\/|$)/i;
   const OIDC_CALLBACK_RE = /(?:^|[#&?])(?:code|session_state|access_token)=/i;

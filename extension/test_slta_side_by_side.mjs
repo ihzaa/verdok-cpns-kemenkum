@@ -632,13 +632,12 @@ test("SLTA side-by-side skips Supervisor detail pages and respects auto-magnifie
   });
   buildSltaDetailDom(body, { openViewers: true });
   await wait(120);
-  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  assert.ok(document.getElementById("verdok-sbs-overlay"));
 
   const res = await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
   assert.equal(res.ok, true);
-  assert.equal(res.active, false);
-  assert.equal(res.reason, "supervisor");
-  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  assert.equal(res.active, true);
+  assert.ok(document.getElementById("verdok-sbs-overlay"));
 });
 
 test("SLTA side-by-side natively enables magnifier on both panes, skips hidden background viewers, supports +/- zoom, and cleans up on Esc / toggle OFF", async () => {

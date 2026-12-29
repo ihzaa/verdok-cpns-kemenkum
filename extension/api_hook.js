@@ -32,10 +32,13 @@
     // ignore storage errors
   }
 
-  const FILTER_URL_RE = /\/api\/verifikasi\/verifikator\/filter(?:-v\d+)?(?:[/?#]|$)/i;
-  const TAKE_DETAIL_URL_RE = /\/api\/verifikasi\/take-detail\/([^/?#]+)(?:[/?#]|$)/i;
-  const DETAIL_PAGE_RE = /\/portal\/verification\/verifikator\/[^/?#]+\/detail(?:[/?#]|$)/i;
-  const LIST_PAGE_RE = /\/portal\/verification\/verifikator\/[^/?#]+\/?(?:[?#].*)?$/i;
+  const FILTER_URL_RE = /\/api\/verifikasi\/(?:verifikator|supervisor)\/filter(?:-v\d+)?(?:[/?#]|$)/i;
+  const SUPERVISOR_FILTER_URL_RE = /\/api\/verifikasi\/supervisor\/filter(?:-v\d+)?(?:[/?#]|$)/i;
+  const TAKE_DETAIL_URL_RE =
+    /\/api\/verifikasi\/(?:supervisi-take-detail|take-detail-supervisi|take-detail)\/([^/?#]+)(?:[/?#]|$)/i;
+  const DETAIL_PAGE_RE = /\/portal\/verification\/(?:verifikator|supervisor)\/[^/?#]+\/detail(?:[/?#]|$)/i;
+  const LIST_PAGE_RE = /\/portal\/verification\/(?:verifikator|supervisor)\/[^/?#]+\/?(?:[?#].*)?$/i;
+  const SUPERVISOR_PAGE_RE = /\/portal\/verification\/supervisor\//i;
   const NON_S1_JABATAN_RE =
     /PENGADMINISTRASI\s+PERKANTORAN|PENGOLAH\s+DATA\s+DAN\s+INFORMASI|WIDYAISWARA|DOSEN\s+ASISTEN\s+AHLI/i;
   const KHUSUS_FORMASI_RE =
@@ -52,8 +55,10 @@
 
   let config = {
     enabled: false,
+    isSupervisor: false,
     mode: "slta",
     targetJabatan: "ALL_S1",
+    statusFilter: "ALL", // "ALL" | "FINISH_MS" | "FINISH_TMS" (Supervisor only)
     excludeNiks: [],
     excludeRegs: [],
     pickOrder: "random",
@@ -120,7 +125,7 @@
   const LOCKED_ID_COOLDOWN_MS = 900;
   const FINISHED_APPLICANT_TTL_MS = 5 * 60 * 1000;
   const FINISHED_APPLICANT_RE =
-    /sudah\s+(?:selesai\s+)?diverifikasi|telah\s+(?:selesai\s+)?diverifikasi|already\s+(?:been\s+)?verified/i;
+    /sudah\s+(?:selesai\s+)?(?:diverifikasi|disupervisi)|telah\s+(?:selesai\s+)?(?:diverifikasi|disupervisi)|already\s+(?:been\s+)?(?:verified|supervised)/i;
   const COOLING_RETRY_SWEEPS = 2;
   const EMPTY_GENDER_COOLDOWN_MS = 3000;
   const NO_ELIGIBLE_GENDER_COOLDOWN_MS = 1500;
@@ -150,6 +155,26 @@
   function isListUrl() {
     const u = window.location.href || "";
     return !DETAIL_PAGE_RE.test(u) && LIST_PAGE_RE.test(u);
+  }
+
+  function isSupervisorPage() {
+    return SUPERVISOR_PAGE_RE.test(window.location.href || "");
+  }
+
+  function isSupervisorFilterUrl(url) {
+    return SUPERVISOR_FILTER_URL_RE.test(String(url || ""));
+  }
+
+  function resolveTakeDetailUrl(apiBase, id, isSup = false) {
+    const base = String(apiBase || lastApiBase || "").replace(/\/+$/, "");
+    const seg = isSup ? "supervisi-take-detail" : "take-detail";
+    return `${base}/${seg}/${encodeURIComponent(id)}`;
+  }
+
+  function resolveUnlockUrl(apiBase, id, isSup = false) {
+    const base = String(apiBase || lastApiBase || "").replace(/\/+$/, "");
+    const seg = isSup ? "free-supervisi" : "free";
+    return `${base}/${seg}/${encodeURIComponent(id)}`;
   }
 
   function getAuthHeader() {
@@ -188,6 +213,8 @@
     const raw = String(msg || "").replace(/\s+/g, " ").trim();
     if (!raw) return "";
     const m =
+      raw.match(/sedang\s+(?:di)?supervisi\s+oleh\s+supervisor\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
+      raw.match(/supervisor\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
       raw.match(/sedang\s+diverifikasi\s+oleh\s+verifikator\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
       raw.match(/verifikator\s+lain\s*[,:\-]\s*([^\n\r.;]+)/i) ||
       raw.match(/dikunci\s+oleh\s*[:\-]?\s*([^\n\r.;]+)/i);
@@ -254,9 +281,13 @@
     return JSON.stringify([winningItem]);
   }
 
-  function isValidUmumFilterReq(req) {
+  function isValidUmumFilterReq(req, expectedIsSupervisor = undefined) {
     if (!req || typeof req !== "object" || !req.url || typeof req.bodyText !== "string") return false;
-    if (!FILTER_URL_RE.test(String(req.url))) return false;
+    const reqUrl = String(req.url);
+    if (!FILTER_URL_RE.test(reqUrl)) return false;
+    if (typeof expectedIsSupervisor === "boolean" && isSupervisorFilterUrl(reqUrl) !== expectedIsSupervisor) {
+      return false;
+    }
     const reqBody = parseJsonSafe(req.bodyText);
     if (!reqBody || typeof reqBody !== "object") return false;
     const jfRaw = reqBody.byJenisFormasiId ?? reqBody.jenisFormasiId ?? "";
@@ -423,7 +454,7 @@
     if (st === 409) return true;
     const msg = String(message || "");
     if (extractLockerName(msg)) return true;
-    return /sedang\s+diverifikasi|dikunci|verifikator\s+lain|already\s+locked/i.test(msg);
+    return /sedang\s+(?:di)?(?:verifikasi|supervisi)|dikunci|verifikator\s+lain|supervisor\s+lain|already\s+locked/i.test(msg);
   }
 
   function snapshotSeenIds() {
@@ -635,6 +666,12 @@
   function getItemLockedBy(item) {
     if (!item || typeof item !== "object") return "";
     const candidates = [
+      item.supervisorNama,
+      item.namaSupervisor,
+      item.sedangDisupervisiOleh,
+      item.supervisor?.nama,
+      item.supervisorId?.nama,
+      typeof item.supervisor === "string" ? item.supervisor : "",
       item.verifikatorNama,
       item.namaVerifikator,
       item.lockedBy,
@@ -649,6 +686,38 @@
       const s = String(c || "").trim();
       if (s && s.length >= 2 && !/^(?:null|undefined|false|0|-)$/i.test(s)) return s.slice(0, 80);
     }
+    return "";
+  }
+
+  function getItemIsSudahSupervisi(item) {
+    if (!item || typeof item !== "object") return false;
+    if (item.isSudahSupervisi === true || item.sudahSupervisi === true) return true;
+    const supStr = String(
+      item.statusSupervisi ?? item.supervisiStatus ?? item.status_supervisi ?? ""
+    )
+      .replace(/\u00a0/g, " ")
+      .trim()
+      .toUpperCase();
+    return /\bSUDAH\b/.test(supStr);
+  }
+
+  function getItemVerifStatus(item) {
+    if (!item || typeof item !== "object") return "";
+    const raw = [
+      item.statusVerifikasi,
+      item.statusVerif,
+      item.hasilVerifikasi,
+      item.status,
+      item.verifikasiStatus,
+      item.status_verifikasi,
+    ]
+      .filter((v) => v !== null && v !== undefined)
+      .map((v) => (typeof v === "object" ? String(v.nama || v.label || v.code || "") : String(v)))
+      .join(" ")
+      .replace(/\u00a0/g, " ")
+      .toUpperCase();
+    if (/FINISH_TMS|\bTMS\b|TIDAK\s+MEMENUHI\s+SYARAT|TIDAK\s+LULUS/.test(raw)) return "TMS";
+    if (/FINISH_MS|\bMS\b|MEMENUHI\s+SYARAT|\bLULUS\b/.test(raw)) return "MS";
     return "";
   }
 
@@ -675,7 +744,8 @@
       }
       const lockedBy = getItemLockedBy(item);
       if (lockedBy && (nik || noRegister || id)) {
-        lockedUpdates.push({ id, nik, noRegister, nama, lockedBy, message: `Sedang diverifikasi oleh ${lockedBy}` });
+        const msgVerb = isSupervisorPage() ? "disupervisi" : "diverifikasi";
+        lockedUpdates.push({ id, nik, noRegister, nama, lockedBy, message: `Sedang ${msgVerb} oleh ${lockedBy}` });
       }
     }
     if (lockedUpdates.length > 0) {
@@ -695,8 +765,15 @@
     const jf = getItemJenisFormasi(item);
     if (jf && KHUSUS_FORMASI_RE.test(jf) && !/\bUMUM\b/i.test(jf)) return false;
 
-    // Skip cards that backend already reports as locked by another verifier
+    // Skip cards that backend already reports as locked by another verifier/supervisor
     if (getItemLockedBy(item)) return false;
+
+    if (cfg.isSupervisor) {
+      if (getItemIsSudahSupervisi(item)) return false;
+      const sf = String(cfg.statusFilter || "ALL").toUpperCase();
+      if (sf === "FINISH_MS" && getItemVerifStatus(item) !== "MS") return false;
+      if (sf === "FINISH_TMS" && getItemVerifStatus(item) !== "TMS") return false;
+    }
 
     if (cfg.genderFilter === "1" || cfg.genderFilter === "2") {
       const nikGender = getItemNikGender(item);
@@ -915,11 +992,18 @@
     }
   }
 
-  async function tryLockOne(item, authHeader, signal, apiBaseOverride = "", timeoutMs = API_FETCH_TIMEOUT_MS) {
+  async function tryLockOne(
+    item,
+    authHeader,
+    signal,
+    apiBaseOverride = "",
+    timeoutMs = API_FETCH_TIMEOUT_MS,
+    isSupervisorOverride = undefined
+  ) {
     if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia", item };
     const id = getItemId(item);
-    const base = String(apiBaseOverride || lastApiBase || "").replace(/\/+$/, "");
-    const url = `${base}/take-detail/${encodeURIComponent(id)}`;
+    const isSup = typeof isSupervisorOverride === "boolean" ? isSupervisorOverride : isSupervisorPage();
+    const url = resolveTakeDetailUrl(apiBaseOverride || lastApiBase, id, isSup);
     const resp = await fetchWithTimeout(
       url,
       {
@@ -1078,6 +1162,7 @@
     reprobeItems,
     authHeader,
     apiBase = "",
+    isSupervisor = undefined,
     signal,
     isActive,
     onWin,
@@ -1159,7 +1244,7 @@
         if (isApplicantMarkedFinished(id)) return Promise.resolve();
         return (async () => {
           try {
-            const res = await tryLockOne(item, authHeader, signal, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS);
+            const res = await tryLockOne(item, authHeader, signal, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS, isSupervisor);
             if (res.ok) {
               if (!won) {
                 won = true;
@@ -1238,6 +1323,7 @@
       apiBase,
       bookedAt: Number(info.bookedAt) > 0 ? Number(info.bookedAt) : Date.now(),
       mode: info.mode === "s1" ? "s1" : "slta",
+      ...(info.isSupervisor ? { isSupervisor: true } : {}),
     };
     lastDetailLock = snap;
     lastDetailLockSeq = ++detailLockCaptureSeq;
@@ -1278,7 +1364,13 @@
 
     if (handoffId) installedPreLockHandoffId = handoffId;
     cancelActiveBatch();
-    if (payload.filterReq && isValidUmumFilterReq(payload.filterReq)) {
+    const payloadIsSup =
+      typeof payload.isSupervisor === "boolean"
+        ? payload.isSupervisor
+        : payload.filterReq?.url
+          ? isSupervisorFilterUrl(payload.filterReq.url)
+          : isSupervisorPage();
+    if (payload.filterReq && isValidUmumFilterReq(payload.filterReq, payloadIsSup)) {
       lastFilterReq = {
         url: String(payload.filterReq.url),
         bodyText: String(payload.filterReq.bodyText),
@@ -1310,6 +1402,7 @@
         : null,
       apiBase: String(payload.apiBase || lastApiBase || "").replace(/\/+$/, ""),
       mode: payload.mode === "s1" ? "s1" : payload.mode === "slta" ? "slta" : config.mode === "s1" ? "s1" : "slta",
+      isSupervisor: payloadIsSup,
       bookedAt: Number(payload.bookedAt) > 0 ? Number(payload.bookedAt) : Date.now(),
       allowCarrierReplay: true,
       preLocked: true,
@@ -1328,15 +1421,23 @@
       sweep: 1,
       viaDirectLoop: true,
       preLocked: true,
+      ...(wonLockCache.isSupervisor ? { isSupervisor: true } : {}),
     });
     return true;
   }
 
-  async function unlockOne(itemOrId, authHeader, signal, apiBaseOverride = "", timeoutMs = TAKE_DETAIL_RACE_TIMEOUT_MS) {
+  async function unlockOne(
+    itemOrId,
+    authHeader,
+    signal,
+    apiBaseOverride = "",
+    timeoutMs = TAKE_DETAIL_RACE_TIMEOUT_MS,
+    isSupervisorOverride = undefined
+  ) {
     if (!origFetch) return { ok: false, status: 0, message: "fetch tidak tersedia" };
     const id = typeof itemOrId === "object" && itemOrId !== null ? getItemId(itemOrId) : String(itemOrId || "");
-    const base = String(apiBaseOverride || lastApiBase || "").replace(/\/+$/, "");
-    const url = `${base}/free/${encodeURIComponent(id)}`;
+    const isSup = typeof isSupervisorOverride === "boolean" ? isSupervisorOverride : isSupervisorPage();
+    const url = resolveUnlockUrl(apiBaseOverride || lastApiBase, id, isSup);
     const resp = await fetchWithTimeout(
       url,
       {
@@ -1393,12 +1494,18 @@
           const entry = items[idx];
           const id = String(entry.id || "");
           const apiBase = String(entry.apiBase || defaultApiBase || "").replace(/\/+$/, "");
+          const isSupEntry =
+            typeof entry.isSupervisor === "boolean"
+              ? entry.isSupervisor
+              : typeof req.isSupervisor === "boolean"
+                ? req.isSupervisor
+                : isSupervisorPage();
           const skipUnlock = Boolean(entry.skipUnlock);
           let unlocked = skipUnlock;
           try {
-            // Phase 1: Explicit unlock via GET /free/{id} before 30m expiry so WE control the exact release instant.
+            // Phase 1: Explicit unlock via GET /free(-supervisi)/{id} before 30m expiry so WE control the exact release instant.
             if (!skipUnlock) {
-              const unlockRes = await unlockOne(id, authHeader, undefined, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS);
+              const unlockRes = await unlockOne(id, authHeader, undefined, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS, isSupEntry);
               if (!unlockRes.ok) {
                 const ust = Number(unlockRes?.status) || 0;
                 const umsg = String(unlockRes?.message || "");
@@ -1427,7 +1534,8 @@
               authHeader,
               undefined,
               apiBase,
-              TAKE_DETAIL_RACE_TIMEOUT_MS
+              TAKE_DETAIL_RACE_TIMEOUT_MS,
+              isSupEntry
             );
             let st = Number(res?.status) || 0;
             let msg = String(res?.message || "");
@@ -1443,7 +1551,8 @@
                 authHeader,
                 undefined,
                 apiBase,
-                TAKE_DETAIL_RACE_TIMEOUT_MS
+                TAKE_DETAIL_RACE_TIMEOUT_MS,
+                isSupEntry
               );
               st = Number(res?.status) || 0;
               msg = String(res?.message || "");
@@ -1493,6 +1602,179 @@
     }
   }
 
+  function extractRekrutmenIdFromContext(req = {}) {
+    const direct = String(req.rekrutmenId || "").trim();
+    if (direct) return direct;
+    const reqSources = [req.filterReq, lastFilterReq];
+    for (const src of reqSources) {
+      if (!src || typeof src.bodyText !== "string") continue;
+      const parsed = parseJsonSafe(src.bodyText);
+      const rid = String(parsed?.rekrutmenId || parsed?.byRekrutmenId || "").trim();
+      if (rid) return rid;
+    }
+    const urlMatch = String(window.location?.href || "").match(
+      /\/portal\/verification\/(?:supervisor|verifikator|operator[^/]*|admin[^/]*)\/([0-9a-f-]{8,})/i
+    );
+    return urlMatch ? String(urlMatch[1] || "").trim() : "";
+  }
+
+  function extractJenisPengadaanIdFromContext(req = {}) {
+    const direct = String(req.byJenisPengadaanId || "").trim();
+    if (direct) return direct;
+    const reqSources = [req.filterReq, lastFilterReq];
+    for (const src of reqSources) {
+      if (!src || typeof src.bodyText !== "string") continue;
+      const parsed = parseJsonSafe(src.bodyText);
+      const pid = String(parsed?.byJenisPengadaanId || "").trim();
+      if (pid) return pid;
+    }
+    return "2";
+  }
+
+  async function runLookupApplicantsByNik(req = {}) {
+    const requestId = String(req.requestId || "");
+    const reply = (payload) => {
+      emitToContent("VERDOK_API_LOOKUP_BY_NIK_RESULT", { requestId, ...payload });
+    };
+    try {
+      const authHeader = getAuthHeader();
+      if (!authHeader) {
+        reply({ ok: false, code: "no_auth", error: "Token Authorization belum tersedia." });
+        return;
+      }
+      if (!origFetch) {
+        reply({ ok: false, code: "no_fetch", error: "fetch tidak tersedia." });
+        return;
+      }
+      const rawNiks = Array.isArray(req.niks) ? req.niks : [];
+      const niks = rawNiks.map((x) => String(x || "").replace(/\D+/g, "")).filter((x) => /^\d{16}$/.test(x));
+      if (niks.length === 0) {
+        reply({ ok: true, results: [] });
+        return;
+      }
+      const apiBase = String(req.apiBase || lastApiBase || "").replace(/\/+$/, "");
+      const rekrutmenId = extractRekrutmenIdFromContext(req);
+      if (!rekrutmenId) {
+        reply({ ok: false, code: "no_rekrutmen_id", error: "rekrutmenId belum terdeteksi dari halaman SSCASN." });
+        return;
+      }
+      const byJenisPengadaanId = extractJenisPengadaanIdFromContext(req);
+      const isSup =
+        typeof req.isSupervisor === "boolean" ? req.isSupervisor : isSupervisorPage();
+      const filterUrl = `${apiBase}/${isSup ? "supervisor" : "verifikator"}/filter`;
+      const concurrency = Math.max(1, Math.min(3, Number(req.concurrency) || 2, niks.length));
+      const timeoutMs = Math.max(4000, Math.min(25000, Number(req.timeoutMs) || API_FETCH_TIMEOUT_MS));
+      const results = new Array(niks.length);
+      let nextIdx = 0;
+
+      const worker = async () => {
+        while (nextIdx < niks.length) {
+          const idx = nextIdx++;
+          const nik = niks[idx];
+          const bodyObj = {
+            byJenisPengadaanId,
+            rekrutmenId,
+            byRekrutmenId: rekrutmenId,
+            byNik: nik,
+            paginatedRequest: { tipeResult: "SHUFFLE", size: 10, page: 1 },
+          };
+          try {
+            const resp = await fetchWithTimeout(
+              filterUrl,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: authHeader,
+                  "Content-Type": "application/json",
+                  Accept: "application/json, text/plain, */*",
+                },
+                body: JSON.stringify(bodyObj),
+                credentials: "omit",
+              },
+              undefined,
+              timeoutMs
+            );
+            const text = await resp.text();
+            if (!resp.ok) {
+              let msg = "";
+              try {
+                const j = JSON.parse(text);
+                msg = String(j?.message || j?.error || "").trim();
+              } catch {
+                msg = text.slice(0, 160);
+              }
+              const isFatal = resp.status === 401 || resp.status === 403 || resp.status === 429;
+              reportApiAuthStatus(resp.status, filterUrl, msg);
+              results[idx] = {
+                nik,
+                ok: false,
+                found: false,
+                status: resp.status,
+                message: msg || `HTTP ${resp.status}`,
+                isFatal,
+              };
+              continue;
+            }
+            reportApiAuthStatus(200, filterUrl);
+            const parsed = parseJsonSafe(text);
+            const list = extractListArray(parsed) || [];
+            const match =
+              list.find((it) => getItemNik(it) === nik) ||
+              (list.length === 1 ? list[0] : null);
+            if (!match || !getItemId(match)) {
+              results[idx] = {
+                nik,
+                ok: false,
+                found: false,
+                status: 200,
+                message: "NIK tidak ditemukan di daftar filter",
+                isFatal: false,
+              };
+              continue;
+            }
+            const id = getItemId(match);
+            const noRegister = getItemNoRegister(match);
+            const nama = getItemNama(match);
+            const formasi = String(match.formasi || match.jabatanNama || match.jabatan || "").trim();
+            const statusVerifikasi = String(match.statusVerifikasi || match.status || "").trim();
+            results[idx] = {
+              nik: getItemNik(match) || nik,
+              ok: true,
+              found: true,
+              id,
+              noRegister,
+              nama,
+              formasi,
+              statusVerifikasi,
+              winningItem: match,
+              status: 200,
+              message: "",
+              isFatal: false,
+            };
+          } catch (err) {
+            results[idx] = {
+              nik,
+              ok: false,
+              found: false,
+              status: 0,
+              message: String(err?.message || err || "Gagal cari NIK"),
+              isFatal: false,
+            };
+          }
+        }
+      };
+
+      const workers = [];
+      for (let i = 0; i < concurrency; i += 1) {
+        workers.push(worker());
+      }
+      await Promise.all(workers);
+      reply({ ok: true, results: results.filter(Boolean) });
+    } catch (err) {
+      reply({ ok: false, error: String(err?.message || err || "Gagal lookup NIK") });
+    }
+  }
+
   async function runBackgroundPreLock(req = {}) {
     const requestId = String(req.requestId || "");
     const progressId = String(req.progressId || "");
@@ -1520,25 +1802,34 @@
         return;
       }
 
-      const filterReq = req.filterReq && isValidUmumFilterReq(req.filterReq)
+      const reqIsSupervisor =
+        typeof req.isSupervisor === "boolean"
+          ? req.isSupervisor
+          : req.filterReq?.url
+            ? isSupervisorFilterUrl(req.filterReq.url)
+            : isSupervisorPage();
+      const filterReq = req.filterReq && isValidUmumFilterReq(req.filterReq, reqIsSupervisor)
         ? {
             url: String(req.filterReq.url),
             bodyText: String(req.filterReq.bodyText),
             contentType: String(req.filterReq.contentType || "application/json"),
           }
-        : isValidUmumFilterReq(lastFilterReq)
+        : isValidUmumFilterReq(lastFilterReq, reqIsSupervisor)
           ? { ...lastFilterReq }
           : null;
 
       if (!filterReq) {
         const modeTag = req.mode === "s1" ? "S-1" : "SLTA";
-        reply({ ok: false, code: "no_filter_req", error: `Payload filter ${modeTag} UMUM belum terekam.` });
+        const kindTag = reqIsSupervisor ? "Supervisi " : "";
+        reply({ ok: false, code: "no_filter_req", error: `Payload filter ${kindTag}${modeTag} UMUM belum terekam.` });
         return;
       }
 
       const apiBase = String(req.apiBase || lastApiBase || "").replace(/\/+$/, "");
       const mode = req.mode === "s1" ? "s1" : "slta";
       const targetJabatan = req.targetJabatan || "ALL_S1";
+      const statusFilter = String(req.statusFilter || "ALL").toUpperCase();
+      const isSupervisor = reqIsSupervisor;
       const pickOrder = req.pickOrder || "random";
       const genderFilter = normalizeGenderFilter(req.genderFilter ?? config.genderFilter);
       const baseGender = getReqGenderValue(filterReq);
@@ -1559,6 +1850,8 @@
       const excludeRegSet = new Set((req.excludeRegs || []).map((x) => String(x || "").trim()).filter(Boolean));
 
       const cfgSnapshot = {
+        isSupervisor,
+        statusFilter,
         mode,
         targetJabatan,
         pickOrder,
@@ -1602,6 +1895,7 @@
             reprobeItems: lastEligibleForReprobe,
             authHeader,
             apiBase,
+            isSupervisor,
             signal: runAbort?.signal,
             isActive: () => runId === activePreLockRunId,
             maxConcurrent: Math.min(MAX_LOCK_CONCURRENCY, maxWins),
@@ -1622,6 +1916,7 @@
                 genderSlice: activeGender,
                 mode,
                 targetJabatan: mode === "s1" ? targetJabatan : "",
+                ...(isSupervisor ? { isSupervisor: true, statusFilter } : {}),
               };
               // If waitForFilterWithReprobe already returned on filterDone (non-blocking),
               // forward any late reprobe 200 OK as a bonus lock so it is never orphaned.
@@ -1734,10 +2029,12 @@
           emptySweeps += 1;
           coolingOnlySweeps = 0;
           if (emptySweeps >= MAX_CONSECUTIVE_EMPTY_SWEEPS) {
+            const modeLbl = mode === "s1" ? "S-1" : "SLTA";
+            const kindLbl = isSupervisor ? "Supervisi " : "";
             reply({
               ok: false,
               code: "empty",
-              error: listRes.data.length === 0 ? "Daftar pelamar kosong" : "0 pelamar SLTA UMUM bebas",
+              error: listRes.data.length === 0 ? "Daftar pelamar kosong" : `0 pelamar ${kindLbl}${modeLbl} UMUM bebas`,
             });
             return;
           }
@@ -1790,7 +2087,7 @@
                   const noRegister = getItemNoRegister(item);
                   const nama = getItemNama(item);
                   inFlight += 1;
-                  tryLockOne(item, authHeader, runAbort?.signal, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS)
+                  tryLockOne(item, authHeader, runAbort?.signal, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS, isSupervisor)
                     .then((res) => {
                       inFlight -= 1;
                       if (runId !== activePreLockRunId) {
@@ -1811,6 +2108,9 @@
                           apiBase,
                           sweep,
                           genderSlice: activeGender,
+                          mode,
+                          targetJabatan: mode === "s1" ? targetJabatan : "",
+                          ...(isSupervisor ? { isSupervisor: true, statusFilter } : {}),
                         });
                         if (firstWinAt === 0) firstWinAt = Date.now();
                         // Keep draining remaining candidates from this /filter page while budget
@@ -1913,7 +2213,10 @@
       return;
     }
 
+    const isSupLoop = Boolean(config.isSupervisor || isSupervisorPage());
     const cfgSnapshot = {
+      isSupervisor: isSupLoop,
+      statusFilter: String(config.statusFilter || "ALL").toUpperCase(),
       mode: config.mode === "s1" ? "s1" : "slta",
       targetJabatan: config.targetJabatan || "ALL_S1",
       pickOrder: config.pickOrder || "random",
@@ -2004,6 +2307,7 @@
               filterPromise,
               reprobeItems: lastEligibleForReprobe,
               authHeader,
+              isSupervisor: cfgSnapshot.isSupervisor,
               signal: batchAbort?.signal,
               isActive: () => batchId === activeBatchId && config.enabled && isListUrl(),
               maxConcurrent: Math.min(MAX_LOCK_CONCURRENCY, 1 + maxExtraWinsLive),
@@ -2050,6 +2354,7 @@
                     sweep,
                     viaDirectLoop: true,
                     genderSlice: genderSnap,
+                    ...(cfgSnapshot.isSupervisor ? { isSupervisor: true, statusFilter: cfgSnapshot.statusFilter } : {}),
                   });
                   return;
                 }
@@ -2090,6 +2395,7 @@
                     sweep,
                     viaDirectLoop: true,
                     genderSlice: genderSnap,
+                    ...(cfgSnapshot.isSupervisor ? { isSupervisor: true, statusFilter: cfgSnapshot.statusFilter } : {}),
                   });
                   return;
                 }
@@ -2109,6 +2415,7 @@
                     genderSlice: genderSnap,
                     mode: cfgSnapshot.mode,
                     targetJabatan: cfgSnapshot.mode === "s1" ? cfgSnapshot.targetJabatan : "",
+                    ...(cfgSnapshot.isSupervisor ? { isSupervisor: true, statusFilter: cfgSnapshot.statusFilter } : {}),
                   });
                 }
               },
@@ -2322,7 +2629,7 @@
                 // When racing multiple slots for Multi-Tab, detach in-flight take-detail from batchAbort
                 // so navigating to /detail after primary win never aborts a sibling lock already won on BKN.
                 const reqSignal = concurrencyLimit > 1 ? undefined : batchAbort?.signal;
-                tryLockOne(item, authHeader, reqSignal, "", TAKE_DETAIL_RACE_TIMEOUT_MS)
+                tryLockOne(item, authHeader, reqSignal, "", TAKE_DETAIL_RACE_TIMEOUT_MS, cfgSnapshot.isSupervisor)
                   .then((res) => {
                     inFlight -= 1;
                     if (res.ok) {
@@ -2359,6 +2666,7 @@
                           sweep: sweepSnapshot,
                           viaDirectLoop: directLoopSnapshot,
                           genderSlice: genderSnapshot,
+                          ...(cfgSnapshot.isSupervisor ? { isSupervisor: true, statusFilter: cfgSnapshot.statusFilter } : {}),
                         });
                         checkWaveDone();
                         return;
@@ -2377,6 +2685,9 @@
                           apiBase: apiBaseSnapshot,
                           sweep: sweepSnapshot,
                           genderSlice: genderSnapshot,
+                          mode: cfgSnapshot.mode,
+                          targetJabatan: cfgSnapshot.mode === "s1" ? cfgSnapshot.targetJabatan : "",
+                          ...(cfgSnapshot.isSupervisor ? { isSupervisor: true, statusFilter: cfgSnapshot.statusFilter } : {}),
                         });
                       }
                       checkWaveDone();
@@ -2732,6 +3043,7 @@
             filterReq: capturedReq,
             apiBase: lastApiBase,
             filterResponseTemplate: lastFilterResponseTemplate,
+            isSupervisor: isSupervisorFilterUrl(capturedReq.url) || isSupervisorPage(),
           });
         }
         if (!config.enabled || !isListUrl() || hasActiveWonLock()) return;
@@ -2883,6 +3195,7 @@
                     filterReq: capturedFetchReq,
                     apiBase: lastApiBase,
                     filterResponseTemplate: lastFilterResponseTemplate,
+                    isSupervisor: isSupervisorFilterUrl(capturedFetchReq.url) || isSupervisorPage(),
                   });
                 }
                 if (config.enabled && isListUrl() && !hasActiveWonLock() && isUmumFilterReq && list && list.length > 0) {
@@ -2953,10 +3266,11 @@
     if (ev.data.type === "VERDOK_API_PING") {
       emitToContent("VERDOK_API_PONG", {
         hasFilterReq: Boolean(lastFilterReq),
-        filterReq: isValidUmumFilterReq(lastFilterReq) ? { ...lastFilterReq } : null,
+        filterReq: isValidUmumFilterReq(lastFilterReq, isSupervisorPage()) ? { ...lastFilterReq } : null,
         apiBase: lastApiBase,
         filterResponseTemplate: lastFilterResponseTemplate,
         hasAuth: Boolean(getAuthHeader()),
+        isSupervisor: isSupervisorPage(),
         batchRunning: Boolean(batchRunning),
         hasWonLock: hasActiveWonLock(),
         ...getInFlightSnapshot(),
@@ -2981,17 +3295,24 @@
       const prevTargetJabatan = config.targetJabatan || "ALL_S1";
       const nextMode = next.mode === "s1" ? "s1" : "slta";
       const nextTargetJabatan = next.targetJabatan || "ALL_S1";
+      const nextIsSupervisor =
+        typeof next.isSupervisor === "boolean" ? next.isSupervisor : isSupervisorPage();
+      const nextStatusFilter = String(next.statusFilter || "ALL").toUpperCase();
       const modeChanged = hasSyncedConfig && prevMode !== nextMode;
+      const roleChanged = hasSyncedConfig && Boolean(config.isSupervisor) !== nextIsSupervisor;
+      const statusChanged =
+        hasSyncedConfig && nextIsSupervisor && String(config.statusFilter || "ALL").toUpperCase() !== nextStatusFilter;
       const s1TargetChanged =
         hasSyncedConfig && nextMode === "s1" && prevMode === "s1" && prevTargetJabatan !== nextTargetJabatan;
       hasSyncedConfig = true;
-      if (modeChanged || s1TargetChanged) {
+      if (modeChanged || s1TargetChanged || roleChanged || statusChanged) {
         cancelActiveBatch();
         lastAllFilterCount = -1;
         lastAllFilterCountAt = 0;
-        if (s1TargetChanged) {
+        if (s1TargetChanged || roleChanged || statusChanged) {
           for (const [id, entry] of sharedReprobePool.entries()) {
-            if (entry?.mode === "s1") sharedReprobePool.delete(id);
+            if (s1TargetChanged && entry?.mode === "s1") sharedReprobePool.delete(id);
+            else if (roleChanged || statusChanged) sharedReprobePool.delete(id);
           }
         }
         if (wonLockCache && !wonLockCache.preLocked) {
@@ -3001,7 +3322,11 @@
           lastFilterReq = null;
         }
       }
-      if (next.sharedFilterReq && (modeChanged || s1TargetChanged || !lastFilterReq) && isValidUmumFilterReq(next.sharedFilterReq)) {
+      if (
+        next.sharedFilterReq &&
+        (modeChanged || s1TargetChanged || roleChanged || !lastFilterReq) &&
+        isValidUmumFilterReq(next.sharedFilterReq, nextIsSupervisor)
+      ) {
         lastFilterReq = {
           url: String(next.sharedFilterReq.url),
           bodyText: String(next.sharedFilterReq.bodyText),
@@ -3017,6 +3342,8 @@
       }
       config = {
         enabled: Boolean(next.enabled),
+        isSupervisor: nextIsSupervisor,
+        statusFilter: nextStatusFilter,
         mode: nextMode,
         targetJabatan: nextTargetJabatan,
         excludeNiks: Array.isArray(next.excludeNiks) ? next.excludeNiks.slice() : [],
@@ -3070,6 +3397,8 @@
       void runBackgroundPreLock(ev.data);
     } else if (ev.data.type === "VERDOK_API_RECLAIM_PREBOOK") {
       void runReclaimPreBookItems(ev.data);
+    } else if (ev.data.type === "VERDOK_API_LOOKUP_BY_NIK") {
+      void runLookupApplicantsByNik(ev.data);
     } else if (ev.data.type === "VERDOK_API_PRELOCK_CANCEL") {
       cancelActivePreLock(ev.data.requestId || "");
     } else if (ev.data.type === "VERDOK_API_INSTALL_PRELOCK") {
@@ -3079,6 +3408,41 @@
         requestId: String(ev.data.requestId || ""),
         snapshot: lastDetailLock || null,
       });
+      return;
+    } else if (ev.data.type === "VERDOK_API_UNLOCK_ONE") {
+      const requestId = String(ev.data.requestId || "");
+      const id = String(ev.data.id || "").trim();
+      const apiBase = String(ev.data.apiBase || lastApiBase || "").replace(/\/+$/, "");
+      const isSup = typeof ev.data.isSupervisor === "boolean" ? ev.data.isSupervisor : isSupervisorPage();
+      const authHeader = getAuthHeader();
+      if (!id || !authHeader) {
+        emitToContent("VERDOK_API_UNLOCK_RESULT", {
+          requestId,
+          id,
+          ok: false,
+          error: !id ? "ID kosong" : "Token Authorization belum tersedia.",
+        });
+        return;
+      }
+      unlockOne(id, authHeader, undefined, apiBase, TAKE_DETAIL_RACE_TIMEOUT_MS, isSup)
+        .then((res) => {
+          emitToContent("VERDOK_API_UNLOCK_RESULT", {
+            requestId,
+            id,
+            ok: Boolean(res?.ok),
+            status: Number(res?.status) || 0,
+            message: String(res?.message || ""),
+          });
+        })
+        .catch((err) => {
+          emitToContent("VERDOK_API_UNLOCK_RESULT", {
+            requestId,
+            id,
+            ok: false,
+            status: 0,
+            message: String(err?.message || err || "Gagal unlock"),
+          });
+        });
       return;
     } else if (ev.data.type === "VERDOK_API_CANCEL") {
       cancelActiveBatch();

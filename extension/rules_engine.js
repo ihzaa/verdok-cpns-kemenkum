@@ -2538,6 +2538,792 @@
     return items;
   }
 
+  // ==================== SUPERVISI CONCLUSION ENGINE ====================
+  // Compares Verifikator decision (TMS/MS) against actual OCR + Juknis 2026 findings.
+  // Returns { tone: "ok"|"koreksi"|"warn", action: "SETUJU"|"KOREKSI"|"CEK_MANUAL", headline, summary, details, recommendedNote, stats }.
+
+  function supSplitReasonLines(alasanText, docReasons) {
+    const rawParts = [];
+    const seen = new Set();
+    const pushPart = (s) => {
+      const cleaned = String(s || "")
+        .replace(/^\s*(?:[-•*]|\d+[.)])\s*/, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!cleaned) return;
+      // Filter out pure boilerplate header lines
+      if (/^(?:alasan\s+tidak\s+lulus(?:\s+verifikasi)?|pesan\s*(?:\/\s*alasan)?\s*tms)\s*[:\-]?$/i.test(cleaned)) {
+        return;
+      }
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      rawParts.push(cleaned);
+    };
+
+    const text = String(alasanText || "").trim();
+    if (text) {
+      for (const line of text.split(/\r?\n|;\s+/)) {
+        pushPart(line);
+      }
+    }
+    if (Array.isArray(docReasons)) {
+      for (const dr of docReasons) {
+        for (const line of String(dr || "").split(/\r?\n|;\s+/)) {
+          pushPart(line);
+        }
+      }
+    }
+    return rawParts;
+  }
+
+  function supDetectDocScope(text) {
+    const low = String(text || "").toLowerCase();
+    const isLamaran = /\b(?:surat\s+lamaran|surat\s+pernyataan|e[\-\s]?meterai|meterai|menteri\s+hukum|nomenklatur\s+kementerian|butir[\-\s]*butir|11\s*butir|format\s+baku|tinta\s+hitam|pena\s+bertinta|ditandatangani\s+(?:oleh\s+)?pelamar)\b/.test(low);
+    const isTranskrip = /\b(?:transkrip|transkip|daftar\s+nilai|skhun?|shun|\bskl\b|rapor|raport|\bipk\b|program\s+studi|prodi|kualifikasi\s+pendidikan|jenjang\s+pendidikan|cap\s+basah|stempel|kepala\s+sekolah|batas\s+usia|usia\s+pelamar|umur|akreditasi|ban[\-\s]*pt|bianglala|cum\s*laude|dengan\s+pujian|slta|sederajat)\b/.test(low);
+    if (isLamaran && !isTranskrip) return "surat_lamaran";
+    if (isTranskrip && !isLamaran) return "transkrip";
+    if (isLamaran && isTranskrip) {
+      // Tie-break by prefix before ":" (official template format: "<DOC>: <REASON>")
+      const prefix = low.split(":")[0] || "";
+      if (/lamaran|pernyataan|meterai/.test(prefix)) return "surat_lamaran";
+      if (/transkrip|transkip|daftar\s+nilai|usia|akreditasi/.test(prefix)) return "transkrip";
+    }
+    return "any";
+  }
+
+  function supFindDocFinding(ocrData, pred) {
+    const arr = Array.isArray(ocrData?.findings) ? ocrData.findings : [];
+    for (const f of arr) {
+      if (f && pred(f)) return f;
+    }
+    return null;
+  }
+
+  function parseSupervisiTmsClaims(alasanText, docReasons = []) {
+    const lines = supSplitReasonLines(alasanText, docReasons);
+    const claims = [];
+
+    const rules = [
+      {
+        code: "only_akreditasi",
+        tmsId: "2o",
+        label: "Hanya Akreditasi (Tanpa Transkrip)",
+        defaultScope: "transkrip",
+        re: /hanya\s+(?:melampirkan\s+)?akreditasi|tanpa\s+transkri?p/i,
+      },
+      {
+        code: "not_uploaded",
+        tmsId: "2a/2m",
+        label: "Dokumen Tidak Diunggah",
+        defaultScope: "any",
+        re: /(?:dokumen(?:\s+yang\s+dipersyaratkan)?\s+tidak\s+diunggah|belum\s+mengunggah|tidak\s+melampirkan\s+dokumen)/i,
+      },
+      {
+        code: "corrupt",
+        tmsId: "2c/3b",
+        label: "File Corrupt / Tidak Bisa Dibuka",
+        defaultScope: "any",
+        re: /file\s+corrupt|korup|tidak\s+dapat\s+terbuka|tidak\s+bisa\s+dibuka|gagal\s+terbuka/i,
+      },
+      {
+        code: "meterai_invalid",
+        tmsId: "2k",
+        label: "Meterai Palsu / Bekas / Duplikasi",
+        defaultScope: "surat_lamaran",
+        re: /meterai\s+palsu|bekas\s+pakai|duplikasi|qr\s+e[\-\s]?meterai\s+tidak\s+valid|e[\-\s]?meterai.*tidak\s+valid/i,
+      },
+      {
+        code: "tte_invalid",
+        tmsId: "2j2/3e2",
+        label: "TTD Elektronik / Barcode Tidak Valid",
+        defaultScope: "any",
+        re: /(?:tanda\s+tangan\s+elektronik|tte|scan\s+ttd\s+barcode|barcode).*tidak\s+valid/i,
+      },
+      {
+        code: "age_limit",
+        tmsId: "3q/3r/3s",
+        label: "Batas Usia",
+        defaultScope: "transkrip",
+        re: /batas\s+usia|usia\s+pelamar|melampaui\s+batas\s+usia|melebihi\s+(?:batas\s+)?usia|kurang\s+dari\s+18\s+tahun|(?:di\s*atas|lebih\s+dari|melebihi)\s+(?:28|30|35)\s+tahun|umur\s+(?:melebihi|lewat|kurang)/i,
+      },
+      {
+        code: "no_stamp_pengesahan",
+        tmsId: "3i/3e",
+        label: "Tidak Ada Cap Stempel / Pengesahan",
+        defaultScope: "transkrip",
+        re: /tidak\s+ada\s+(?:pengesahan|cap\s+basah|cap|stempel|tanda\s+tangan\s+pejabat)|tanpa\s+(?:pengesahan|cap\s+basah|cap|stempel)|tidak\s+dibubuhi\s+(?:cap|stempel)|belum\s+disahkan|tidak\s+berstempel/i,
+      },
+      {
+        code: "bw_photocopy",
+        tmsId: "2d/3d",
+        label: "Bukan Scan Asli Berwarna / Fotokopi / Hitam Putih",
+        defaultScope: "any",
+        re: /bukan\s+scan\s+asli\s+berwarna|tidak\s+berwarna|hitam[\s\-]*putih|black\s*(?:and|&)\s*white|grayscale|fotokop[iy]|foto\s+copy|legalisir|legalisasi/i,
+      },
+      {
+        code: "skhu_skl_sementara",
+        tmsId: "3o/3f",
+        label: "Menggunakan SKHU / SKHUN / SKL / Sementara",
+        defaultScope: "transkrip",
+        re: /\bskhun?\b|\bshun\b|\bskl\b|surat\s+keterangan\s+lulus|transkri?p\s+nilai\s+sementara|daftar\s+nilai\s+sementara/i,
+      },
+      {
+        code: "rapor_only",
+        tmsId: "3v",
+        label: "Hanya Nilai Rapor (Bukan Daftar Nilai Kelulusan)",
+        defaultScope: "transkrip",
+        re: /hanya\s+(?:melampirkan\s+|mengunggah\s+)?(?:nilai\s+)?rapo?rt?|bukan\s+daftar\s+nilai\s+kelulusan.*rapo?rt?|buku\s+rapo?rt?/i,
+      },
+      {
+        code: "wrong_level",
+        tmsId: "3p",
+        label: "Jenjang Pendidikan Tidak Sesuai",
+        defaultScope: "transkrip",
+        re: /jenjang\s+pendidikan\s+tidak\s+sesuai|bukan\s+slta|bukan\s+s[\-\s]?1|d[\-\s]?iv\s+melamar/i,
+      },
+      {
+        code: "no_meterai",
+        tmsId: "2j",
+        label: "Tidak Dibubuhi Meterai / e-Meterai Rp10.000",
+        defaultScope: "surat_lamaran",
+        re: /tidak\s+(?:dibubuhi|ada|menggunakan|terdapat)\s+(?:e[\-\s]?)?meterai|tanpa\s+(?:e[\-\s]?)?meterai|belum\s+(?:dibubuhi\s+)?(?:e[\-\s]?)?meterai|tidak\s+bermeterai/i,
+      },
+      {
+        code: "non_black_ink",
+        tmsId: "2i",
+        label: "TTD Bukan Tinta Hitam",
+        defaultScope: "surat_lamaran",
+        re: /bukan\s+(?:menggunakan\s+)?(?:pena\s+(?:ber)?)?tinta\s+hitam|tinta\s+(?:biru|merah|hijau)|pulpen\s+biru|selain\s+tinta\s+hitam/i,
+      },
+      {
+        code: "no_signature",
+        tmsId: "2h",
+        label: "Dokumen Tidak Ditandatangani Pelamar",
+        defaultScope: "surat_lamaran",
+        re: /tidak\s+ditandatangani|tidak\s+ada\s+(?:tanda\s+tangan|ttd)|tanpa\s+(?:tanda\s+tangan|ttd)|belum\s+ditandatangani/i,
+      },
+      {
+        code: "wrong_addressee",
+        tmsId: "2g",
+        label: "Tujuan / Nomenklatur Kementerian Hukum RI Tidak Sesuai",
+        defaultScope: "surat_lamaran",
+        re: /tidak\s+ditujukan\s+kepada\s+menteri\s+hukum|nomenklatur\s+kementerian|tujuan\s+surat\s+tidak\s+sesuai|menteri\s+hukum\s+dan\s+ham|kemenkumham/i,
+      },
+      {
+        code: "incomplete_points",
+        tmsId: "2e",
+        label: "Halaman Terpotong / Butir Pernyataan Tidak Lengkap",
+        defaultScope: "surat_lamaran",
+        re: /halaman\s+terpotong|butir[\-\s]*butir.*tidak\s+lengkap|pernyataan\s+tidak\s+lengkap|kurang\s+dari\s+11|hanya\s+1\s+halaman/i,
+      },
+      {
+        code: "ipk_below_min",
+        tmsId: "3k",
+        label: "IPK Kurang dari 2,75",
+        defaultScope: "transkrip",
+        re: /ipk.*(?:kurang\s+dari|di\s*bawah|<\s*)2[.,]75|ipk.*tidak\s+memenuhi/i,
+      },
+      {
+        code: "wrong_prodi",
+        tmsId: "3m/3n",
+        label: "Kualifikasi Pendidikan / Prodi Tidak Sesuai",
+        defaultScope: "transkrip",
+        re: /kualifikasi\s+pendidikan|nomenklatur\s+program\s+studi|(?:program\s+studi|prodi|jurusan)\s+tidak\s+sesuai/i,
+      },
+      {
+        code: "name_mismatch",
+        tmsId: "3j",
+        label: "Nama Tidak Sama / Dokumen Orang Lain",
+        defaultScope: "transkrip",
+        re: /nama\s+yang\s+tertera.*tidak\s+sama|beda\s+nama|dokumen\s+orang\s+lain|nama\s+tidak\s+(?:sama|sesuai)/i,
+      },
+      {
+        code: "blurry",
+        tmsId: "2b/3a",
+        label: "Dokumen Buram / Tidak Terbaca",
+        defaultScope: "any",
+        re: /sama\s+sekali\s+tidak\s+terbaca|buram|blur|tidak\s+jelas/i,
+      },
+      {
+        code: "wrong_format",
+        tmsId: "2f",
+        label: "Format / Redaksional Surat Tidak Sesuai SSCASN 2026",
+        defaultScope: "surat_lamaran",
+        re: /format\s+baku|redaksional\s+diubah|tidak\s+sesuai\s+(?:dengan\s+)?format/i,
+      },
+      {
+        code: "akreditasi",
+        tmsId: "4a/4b",
+        label: "Akreditasi PT / Prodi",
+        defaultScope: "transkrip",
+        re: /\bakreditasi\b|ban[\-\s]*pt|bianglala|masa\s+berlaku\s+akreditasi/i,
+      },
+    ];
+
+    for (const rawLine of lines) {
+      const detectedScope = supDetectDocScope(rawLine);
+      const matchedInLine = [];
+      for (const rule of rules) {
+        if (!rule.re.test(rawLine)) continue;
+        // Avoid matching generic "akreditasi" when "only_akreditasi" already matched
+        if (rule.code === "akreditasi" && matchedInLine.some((c) => c.code === "only_akreditasi")) continue;
+        // Avoid matching generic "no_meterai" when "meterai_invalid" already matched
+        if (rule.code === "no_meterai" && matchedInLine.some((c) => c.code === "meterai_invalid")) continue;
+        // Avoid matching generic "no_signature" when "tte_invalid" or "no_stamp_pengesahan" already matched
+        if (
+          rule.code === "no_signature" &&
+          matchedInLine.some((c) => c.code === "tte_invalid" || c.code === "no_stamp_pengesahan")
+        ) {
+          continue;
+        }
+        // Avoid matching "bw_photocopy" solely on "cap basah" (already not in regex) or inside a pure lost/rusak note
+        const scope = detectedScope !== "any" ? detectedScope : rule.defaultScope;
+        matchedInLine.push({
+          code: rule.code,
+          tmsId: rule.tmsId,
+          docScope: scope,
+          label: rule.label,
+          rawText: rawLine,
+        });
+      }
+      if (matchedInLine.length > 0) {
+        claims.push(...matchedInLine);
+      } else {
+        claims.push({
+          code: "unknown_claim",
+          tmsId: "",
+          docScope: detectedScope,
+          label: rawLine.length > 72 ? `${rawLine.slice(0, 69)}...` : rawLine,
+          rawText: rawLine,
+        });
+      }
+    }
+    return claims;
+  }
+
+  function supPickScopedDoc(docs, scope) {
+    if (scope === "surat_lamaran") return docs.surat_lamaran || null;
+    if (scope === "transkrip") return docs.transkrip || null;
+    return null;
+  }
+
+  function supEvaluateSingleClaim(claim, ctx) {
+    const { docs, usiaChecks, prodiCheck, ipkCheck, jenjang, ocrOffline } = ctx;
+    const targetKey =
+      claim.docScope === "surat_lamaran"
+        ? "surat_lamaran"
+        : claim.docScope === "transkrip"
+          ? "transkrip"
+          : "";
+    const targetDoc = targetKey ? docs[targetKey] : null;
+    const docLabel = targetKey === "surat_lamaran" ? "Surat Lamaran" : targetKey === "transkrip" ? "Transkrip / Daftar Nilai" : "Dokumen";
+    const ocr = targetDoc?.ocrData || null;
+    const docReady = Boolean(targetDoc && targetDoc.status === "ok" && ocr);
+    const makeRes = (status, reason) => ({
+      code: claim.code,
+      tmsId: claim.tmsId,
+      docScope: claim.docScope,
+      label: claim.label,
+      rawText: claim.rawText,
+      status, // "match" | "contradict" | "unverified"
+      reason,
+    });
+
+    if (claim.code === "age_limit") {
+      const tmsAge = (usiaChecks || []).find((u) => u && u.severity === "TMS");
+      if (tmsAge) return makeRes("match", `Sesuai: ${tmsAge.title}`);
+      const warnAge = (usiaChecks || []).find((u) => u && u.severity === "WARN");
+      if (warnAge) return makeRes("unverified", `Perlu cek visual: ${warnAge.title}`);
+      const msAge = (usiaChecks || []).find((u) => u && u.severity === "MS");
+      if (msAge) return makeRes("contradict", `Tidak sesuai: ${msAge.title} (masih dalam batas usia!)`);
+      return makeRes("unverified", "Tanggal lahir belum terbaca untuk menghitung usia.");
+    }
+
+    if (claim.code === "meterai_invalid" || claim.code === "tte_invalid" || claim.code === "blurry" || claim.code === "wrong_format" || claim.code === "unknown_claim") {
+      return makeRes("unverified", "Perlu pemeriksaan visual manual oleh Supervisor.");
+    }
+
+    if (claim.code === "not_uploaded") {
+      if (targetDoc?.status === "missing") {
+        return makeRes("match", `Sesuai: ${docLabel} tidak ditemukan / belum diunggah.`);
+      }
+      if (docReady && Number(ocr.page_count || 1) >= 1) {
+        return makeRes("contradict", `Tidak sesuai: ${docLabel} berhasil dibuka (${ocr.page_count || 1} halaman).`);
+      }
+      return makeRes("unverified", `${docLabel} belum dapat dipastikan keberadaannya.`);
+    }
+
+    if (claim.code === "corrupt") {
+      if (ocr?.corrupt === true) {
+        return makeRes("match", `Sesuai: ${docLabel} gagal dibuka / corrupt.`);
+      }
+      if (docReady && !ocr.corrupt && Number(ocr.page_count || 1) >= 1) {
+        return makeRes("contradict", `Tidak sesuai: ${docLabel} terbuka normal & terbaca OCR (${ocr.page_count || 1} halaman).`);
+      }
+      if (targetDoc?.status === "failed") {
+        return makeRes("unverified", `${docLabel} gagal diambil (${targetDoc.error || "coba scan ulang"}).`);
+      }
+      return makeRes("unverified", `${docLabel} belum di-OCR.`);
+    }
+
+    if (ocrOffline && !docReady && targetKey) {
+      return makeRes("unverified", `OCR server offline — ${docLabel} belum diperiksa.`);
+    }
+
+    if (targetKey && !docReady) {
+      if (targetDoc?.status === "skipped") {
+        return makeRes("unverified", `${docLabel} tidak dicentang untuk OCR — centang & scan ulang.`);
+      }
+      if (targetDoc?.status === "failed") {
+        return makeRes("unverified", `${docLabel} gagal diambil (${targetDoc.error || "error load"}).`);
+      }
+      return makeRes("unverified", `${docLabel} belum ter-OCR.`);
+    }
+
+    if (claim.code === "bw_photocopy") {
+      const checkDoc = targetDoc || supPickScopedDoc(docs, claim.docScope);
+      if (!checkDoc || checkDoc.status !== "ok" || !checkDoc.ocrData) {
+        // When scope is "any", inspect any scanned document with B&W finding
+        const anyDocs = [docs.transkrip, docs.surat_lamaran].filter((d) => d && d.status === "ok" && d.ocrData);
+        if (anyDocs.length === 0) {
+          return makeRes("unverified", "Dokumen belum di-OCR untuk cek warna / fotokopi.");
+        }
+        const bwHit = anyDocs.find(
+          (d) =>
+            d.ocrData.quality?.any_color === false ||
+            supFindDocFinding(d.ocrData, (f) => f.severity === "TMS" && (f.tms_id === "3d" || f.tms_id === "2d"))
+        );
+        if (bwHit) {
+          return makeRes("match", `Sesuai: ${bwHit.label || "Dokumen"} terdeteksi scan hitam-putih / fotokopi.`);
+        }
+        const legHit = anyDocs.find((d) =>
+          supFindDocFinding(d.ocrData, (f) => /legalisir|fotokopi|hilang\/rusak/i.test(`${f.title || ""} ${f.detail || ""}`))
+        );
+        if (legHit) {
+          return makeRes("unverified", `Ada indikasi legalisir/fotokopi pada ${legHit.label || "dokumen"} — cek visual.`);
+        }
+        return makeRes("unverified", "Cek visual warna dokumen & pastikan bukan fotokopi.");
+      }
+
+      const dOcr = checkDoc.ocrData;
+      const qual = dOcr.quality || {};
+      const bwTms = supFindDocFinding(
+        dOcr,
+        (f) => f.severity === "TMS" && (f.tms_id === "3d" || f.tms_id === "2d" || /hitam[\s\-]*putih/i.test(f.title || ""))
+      );
+      const legalisirWarn = supFindDocFinding(
+        dOcr,
+        (f) => f.severity === "WARN" && (f.tms_id === "3d" || f.tms_id === "2d" || /legalisir|fotokopi|hilang\/rusak/i.test(f.title || ""))
+      );
+      if (qual.any_color === false || bwTms) {
+        const pct = typeof qual.max_color_ratio === "number" ? ` (${(qual.max_color_ratio * 100).toFixed(2)}% warna)` : "";
+        return makeRes("match", `Sesuai: ${checkDoc.label || docLabel} terdeteksi scan hitam-putih / bukan berwarna${pct}.`);
+      }
+      if (legalisirWarn) {
+        return makeRes("unverified", `Perlu cek visual: terdeteksi indikasi legalisir/fotokopi pada ${checkDoc.label || docLabel}.`);
+      }
+      const maxRatio = typeof qual.max_color_ratio === "number" ? qual.max_color_ratio : null;
+      const hasStrongColorProof =
+        (maxRatio !== null && maxRatio >= 0.02) ||
+        Boolean(dOcr.checks?.bottom_stamp) ||
+        Boolean(qual.any_bottom_stamp) ||
+        (targetKey === "surat_lamaran" &&
+          (Boolean(qual.any_meterai_patch) || dOcr.surat_lamaran_auth?.meterai?.confidence === "high"));
+      if (qual.any_color === true && hasStrongColorProof) {
+        const pct = maxRatio !== null ? ` (${(maxRatio * 100).toFixed(2)}% warna)` : "";
+        const extra = dOcr.checks?.bottom_stamp || qual.any_bottom_stamp ? " + cap stempel berwarna" : "";
+        return makeRes("contradict", `Tidak sesuai: ${checkDoc.label || docLabel} terdeteksi scan asli berwarna${pct}${extra}, tanpa indikasi legalisir.`);
+      }
+      if (qual.any_color === true) {
+        const pct = maxRatio !== null ? ` (${(maxRatio * 100).toFixed(2)}% warna)` : "";
+        return makeRes("unverified", `Rasio warna tipis${pct} — cek visual apakah asli berwarna atau fotokopi.`);
+      }
+      return makeRes("unverified", `Data warna ${checkDoc.label || docLabel} belum tersedia — cek visual.`);
+    }
+
+    if (claim.code === "skhu_skl_sementara") {
+      const fMatch = supFindDocFinding(
+        ocr,
+        (f) => f.severity === "TMS" && (f.tms_id === "3o" || f.tms_id === "3f" || /skhu|skl|sementara/i.test(f.title || ""))
+      );
+      if (ocr.checks?.skhu_detected || fMatch) {
+        return makeRes("match", `Sesuai: ${fMatch?.title || "Terdeteksi SKHU/SKHUN/SKL"}.`);
+      }
+      if (ocr.checks?.title_ok === true) {
+        const titleTxt = ocr.checks?.title_matched ? ` "${ocr.checks.title_matched}"` : "";
+        return makeRes("contradict", `Tidak sesuai: judul resmi${titleTxt} terbaca (bukan SKHU/SKL/Sementara).`);
+      }
+      return makeRes("unverified", "Judul dokumen Transkrip/Daftar Nilai belum terbaca jelas.");
+    }
+
+    if (claim.code === "rapor_only") {
+      const fMatch = supFindDocFinding(ocr, (f) => f.severity === "TMS" && (f.tms_id === "3v" || /rapor/i.test(f.title || "")));
+      if (fMatch) return makeRes("match", `Sesuai: ${fMatch.title}`);
+      if (ocr.checks?.title_ok === true) {
+        const titleTxt = ocr.checks?.title_matched ? ` "${ocr.checks.title_matched}"` : "";
+        return makeRes("contradict", `Tidak sesuai: judul resmi${titleTxt} terdeteksi (bukan buku rapor).`);
+      }
+      return makeRes("unverified", "Jenis dokumen (rapor vs daftar nilai) perlu dicek visual.");
+    }
+
+    if (claim.code === "only_akreditasi") {
+      const fMatch = supFindDocFinding(ocr, (f) => f.severity === "TMS" && f.tms_id === "2o");
+      if (fMatch) return makeRes("match", `Sesuai: ${fMatch.title}`);
+      if (ocr.checks?.title_ok === true) {
+        return makeRes("contradict", "Tidak sesuai: dokumen Transkrip / Daftar Nilai terbaca (bukan akreditasi saja).");
+      }
+      return makeRes("unverified", "Periksa visual apakah Transkrip Nilai terlampir.");
+    }
+
+    if (claim.code === "wrong_level") {
+      const fMatch = supFindDocFinding(ocr, (f) => f.severity === "TMS" && f.tms_id === "3p");
+      if (ocr.checks?.non_slta_level || fMatch) {
+        return makeRes("match", `Sesuai: ${fMatch?.title || `Terdeteksi jenjang ${ocr.checks.non_slta_level}`}.`);
+      }
+      if (jenjang === "SLTA" && ocr.doc_type === "transkrip_slta" && ocr.checks?.title_ok === true) {
+        return makeRes("contradict", `Tidak sesuai: dokumen terdeteksi sebagai Daftar Nilai / Transkrip SLTA (${ocr.checks.title_matched || "resmi"}).`);
+      }
+      return makeRes("unverified", "Periksa visual kesesuaian jenjang pendidikan pada dokumen.");
+    }
+
+    if (claim.code === "no_stamp_pengesahan") {
+      const hasColorStamp = Boolean(ocr.checks?.bottom_stamp || ocr.quality?.any_bottom_stamp);
+      const hasQrTte = Boolean(ocr.checks?.transkrip_tte || ocr.quality?.any_qr);
+      const fMsStamp = supFindDocFinding(
+        ocr,
+        (f) => f.severity === "MS" && /cap\s+stempel|barcode\s*\/\s*qr|tte\)/i.test(f.title || "")
+      );
+      if (hasColorStamp || hasQrTte || fMsStamp) {
+        return makeRes(
+          "contradict",
+          `Tidak sesuai: ${hasQrTte ? "barcode/QR TTE resmi" : "cap stempel berwarna"} terdeteksi pada Transkrip/Daftar Nilai!`
+        );
+      }
+      if (ocr.checks?.grayscale_bottom_stamp || ocr.quality?.any_grayscale_bottom_stamp) {
+        return makeRes("unverified", "Terdeteksi bentuk stempel tapi abu-abu/hitam-putih — cek visual apakah cap asli atau fotokopi.");
+      }
+      return makeRes("unverified", "Cap stempel/TTE tidak terdeteksi OCR — wajib cek visual bagian bawah dokumen (bisa jadi pudar).");
+    }
+
+    if (claim.code === "no_meterai") {
+      const mInfo = ocr.surat_lamaran_auth?.meterai || {};
+      const fMs = supFindDocFinding(ocr, (f) => f.severity === "MS" && /meterai.*terkonfirmasi/i.test(f.title || ""));
+      if (mInfo.confidence === "high" || fMs) {
+        return makeRes("contradict", "Tidak sesuai: Meterai / e-Meterai Rp10.000 terkonfirmasi di zona penandatanganan!");
+      }
+      return makeRes("unverified", "Meterai belum terkonfirmasi otomatis — cek visual zona penandatanganan.");
+    }
+
+    if (claim.code === "no_signature") {
+      const sInfo = ocr.surat_lamaran_auth?.signature || {};
+      const fMs = supFindDocFinding(ocr, (f) => f.severity === "MS" && /tanda\s+tangan.*terkonfirmasi/i.test(f.title || ""));
+      if (sInfo.confidence === "high" || fMs) {
+        return makeRes("contradict", "Tidak sesuai: tanda tangan pelamar terkonfirmasi di zona penandatanganan!");
+      }
+      return makeRes("unverified", "Tanda tangan belum terkonfirmasi otomatis — cek visual.");
+    }
+
+    if (claim.code === "non_black_ink") {
+      const sInfo = ocr.surat_lamaran_auth?.signature || {};
+      if (sInfo.kind === "tte" || (sInfo.confidence === "high" && sInfo.ink_color === "black")) {
+        return makeRes("contradict", `Tidak sesuai: ${sInfo.kind === "tte" ? "TTE resmi" : "tanda tangan tinta hitam"} terkonfirmasi.`);
+      }
+      if (sInfo.ink_color === "non_black") {
+        return makeRes("unverified", "OCR mendeteksi indikasi tinta non-hitam — konfirmasi visual warna pena TTD.");
+      }
+      return makeRes("unverified", "Warna tinta tanda tangan perlu dikonfirmasi secara visual.");
+    }
+
+    if (claim.code === "wrong_addressee") {
+      const fTms = supFindDocFinding(ocr, (f) => f.severity === "TMS" && f.tms_id === "2g");
+      if (fTms) return makeRes("match", `Sesuai: ${fTms.title}`);
+      const fMs = supFindDocFinding(ocr, (f) => f.severity === "MS" && /tujuan|menteri\s+hukum/i.test(f.title || ""));
+      const fWarn = supFindDocFinding(ocr, (f) => f.severity === "WARN" && f.tms_id === "2g");
+      if (fMs && !fWarn) {
+        return makeRes("contradict", `Tidak sesuai: tujuan surat ke Menteri Hukum RI / Kementerian Hukum RI terkonfirmasi MS (${fMs.title}).`);
+      }
+      return makeRes("unverified", "Tujuan surat / nomenklatur perlu dicek visual.");
+    }
+
+    if (claim.code === "incomplete_points") {
+      if (typeof ocr.page_count === "number" && ocr.page_count < 2) {
+        return makeRes("match", `Sesuai: jumlah halaman hanya ${ocr.page_count} (wajib 2 halaman).`);
+      }
+      const fTms = supFindDocFinding(ocr, (f) => f.severity === "TMS" && f.tms_id === "2e");
+      if (fTms) return makeRes("match", `Sesuai: ${fTms.title}`);
+      const fMs = supFindDocFinding(ocr, (f) => f.severity === "MS" && /struktur\s+pernyataan\s+sscasn/i.test(f.title || ""));
+      const fWarn = supFindDocFinding(ocr, (f) => f.severity === "WARN" && f.tms_id === "2e");
+      if (Number(ocr.page_count || 0) >= 2 && fMs && !fWarn) {
+        return makeRes("contradict", `Tidak sesuai: ${ocr.page_count} halaman & struktur 11 butir pernyataan terdeteksi MS.`);
+      }
+      return makeRes("unverified", "Kelengkapan halaman & 11 butir pernyataan perlu dicek visual.");
+    }
+
+    if (claim.code === "ipk_below_min") {
+      const fTms = supFindDocFinding(ocr, (f) => f.severity === "TMS" && f.tms_id === "3k");
+      if (ipkCheck?.severity === "TMS" || fTms) {
+        return makeRes("match", `Sesuai: ${fTms?.title || ipkCheck?.title || "IPK < 2,75"}`);
+      }
+      const fMs = supFindDocFinding(ocr, (f) => f.severity === "MS" && /\bipk\b/i.test(f.title || ""));
+      if (ipkCheck?.severity === "MS" || fMs) {
+        return makeRes("contradict", `Tidak sesuai: ${ipkCheck?.title || fMs?.title || "IPK memenuhi >= 2,75"}`);
+      }
+      return makeRes("unverified", "Nilai IPK belum terbaca pasti.");
+    }
+
+    if (claim.code === "wrong_prodi") {
+      const fTms = supFindDocFinding(ocr, (f) => f.severity === "TMS" && (f.tms_id === "3m" || f.tms_id === "3n"));
+      if (prodiCheck?.severity === "TMS" || fTms) {
+        return makeRes("match", `Sesuai: ${fTms?.title || prodiCheck?.title || "Prodi TMS"}`);
+      }
+      if (prodiCheck?.severity === "MS") {
+        return makeRes("contradict", `Tidak sesuai: ${prodiCheck.title}`);
+      }
+      return makeRes("unverified", "Kesesuaian Prodi perlu dicek manual di Juknis 2026.");
+    }
+
+    if (claim.code === "name_mismatch") {
+      const ccNama = ocr.cross_check?.fields?.nama?.status || "";
+      if (ccNama === "mismatch") {
+        return makeRes("match", "Sesuai: nama pada Transkrip berbeda dengan e-KTP.");
+      }
+      if (ccNama === "match") {
+        return makeRes("contradict", "Tidak sesuai: nama pada Transkrip cocok dengan e-KTP.");
+      }
+      return makeRes("unverified", "Nama pada Transkrip vs e-KTP belum bisa dipastikan otomatis.");
+    }
+
+    if (claim.code === "akreditasi") {
+      const fTms = supFindDocFinding(ocr, (f) => f.severity === "TMS" && /^4[a-f]$/i.test(f.tms_id || ""));
+      if (fTms) return makeRes("match", `Sesuai: ${fTms.title}`);
+      const fMs = supFindDocFinding(ocr, (f) => f.severity === "MS" && /akreditasi/i.test(f.title || ""));
+      const fWarn = supFindDocFinding(ocr, (f) => f.severity === "WARN" && /^4[a-f]$/i.test(f.tms_id || ""));
+      if (fMs && !fWarn) {
+        return makeRes("contradict", `Tidak sesuai: ${fMs.title}`);
+      }
+      return makeRes("unverified", "Status akreditasi PT/Prodi perlu dicek manual (BAN-PT/LAM).");
+    }
+
+    return makeRes("unverified", "Perlu pemeriksaan visual manual.");
+  }
+
+  function evaluateSupervisiConclusion(input = {}) {
+    const status = String(input.verifikatorStatus || "").trim().toUpperCase();
+    const alasan = String(input.verifikatorAlasan || "").trim();
+    const docReasons = Array.isArray(input.verifikatorDocReasons) ? input.verifikatorDocReasons : [];
+    const jenjang = String(input.jenjang || "SLTA").trim() || "SLTA";
+    const ocrOffline = Boolean(input.ocrOffline);
+    const docs = input.docs || {};
+    const usiaChecks = Array.isArray(input.usiaChecks) ? input.usiaChecks : [];
+    const prodiCheck = input.prodiCheck || null;
+    const ipkCheck = input.ipkCheck || null;
+    const identityChecks = Array.isArray(input.identityChecks) ? input.identityChecks : [];
+
+    // Gather all hard TMS / WARN across biodata + documents
+    const allTms = [];
+    const allWarn = [];
+    const pushFinding = (f, sourceLabel) => {
+      if (!f) return;
+      const sev = String(f.severity || f.level || "").toUpperCase();
+      const title = String(f.title || "").trim();
+      if (!title) return;
+      const entry = {
+        source: sourceLabel,
+        title: sourceLabel ? `${sourceLabel}: ${title}` : title,
+        detail: String(f.detail || "").trim(),
+        tmsId: String(f.tms_id || "").trim(),
+      };
+      if (sev === "TMS") allTms.push(entry);
+      else if (sev === "WARN") allWarn.push(entry);
+    };
+
+    for (const u of usiaChecks) pushFinding(u, "Usia");
+    if (prodiCheck) pushFinding(prodiCheck, "Prodi");
+    if (ipkCheck) pushFinding(ipkCheck, "IPK");
+    for (const ic of identityChecks) pushFinding(ic, "Identitas");
+
+    const docEntries = [
+      ["ktp", docs.ktp],
+      ["transkrip", docs.transkrip],
+      ["surat_lamaran", docs.surat_lamaran],
+    ];
+    const incompleteDocs = [];
+    for (const [key, d] of docEntries) {
+      if (!d) continue;
+      const lbl = d.label || (key === "ktp" ? "e-KTP" : key === "transkrip" ? "Transkrip / Daftar Nilai" : "Surat Lamaran");
+      if (d.status === "ok" && d.ocrData) {
+        for (const f of d.ocrData.findings || []) pushFinding(f, lbl);
+      } else if (d.status === "failed") {
+        incompleteDocs.push(`${lbl} gagal diambil`);
+      } else if (d.status === "skipped") {
+        incompleteDocs.push(`${lbl} belum dicentang OCR`);
+      } else if (d.status === "missing") {
+        incompleteDocs.push(`${lbl} tidak ditemukan di halaman`);
+      }
+    }
+
+    // Fallback flat findings if caller passed findings without raw ocrData
+    if (!docs.ktp && !docs.transkrip && !docs.surat_lamaran && Array.isArray(input.findings)) {
+      for (const f of input.findings) pushFinding(f, "");
+    }
+
+    if (status === "TMS") {
+      const claims = parseSupervisiTmsClaims(alasan, docReasons);
+      if (claims.length === 0) {
+        return {
+          tone: "warn",
+          action: "CEK_MANUAL",
+          headline: "⚠ CEK MANUAL — Pesan TMS Belum Terbaca",
+          summary: "Keputusan verifikator TMS, tapi pesan alasannya kosong/belum terbaca. Cek visual dokumen sebelum SETUJU / KOREKSI.",
+          details: allTms.map((t) => ({ status: "extra_tms", label: t.title, reason: t.detail, tmsId: t.tmsId })),
+          recommendedNote: "Hasil review Supervisor: alasan TMS perlu diperjelas sesuai Juknis 2026.",
+          stats: { matched: 0, contradicted: 0, unverified: 0, extraTms: allTms.length, extraWarn: allWarn.length },
+        };
+      }
+
+      const evaluated = claims.map((c) =>
+        supEvaluateSingleClaim(c, { docs, usiaChecks, prodiCheck, ipkCheck, jenjang, ocrOffline })
+      );
+      const matched = evaluated.filter((c) => c.status === "match");
+      const contradicted = evaluated.filter((c) => c.status === "contradict");
+      const unverified = evaluated.filter((c) => c.status === "unverified");
+      const claimedIds = new Set(
+        claims
+          .flatMap((c) => String(c.tmsId || "").toLowerCase().split("/"))
+          .map((s) => s.trim())
+          .filter(Boolean)
+      );
+      const extraTms = allTms.filter((t) => !t.tmsId || !claimedIds.has(t.tmsId.toLowerCase()));
+
+      const details = [
+        ...evaluated,
+        ...extraTms.map((t) => ({ status: "extra_tms", label: `Temuan TMS lain: ${t.title}`, reason: t.detail, tmsId: t.tmsId })),
+      ];
+
+      if (matched.length > 0 && contradicted.length === 0) {
+        return {
+          tone: "ok",
+          action: "SETUJU",
+          headline: "✓ BOLEH SETUJU — Pesan TMS Sesuai",
+          summary:
+            unverified.length > 0
+              ? `${matched.length} alasan TMS terkonfirmasi sesuai (${unverified.length} lainnya perlu sekilas cek visual).`
+              : `Alasan TMS verifikator terkonfirmasi sesuai dengan kondisi dokumen.`,
+          details,
+          recommendedNote: "",
+          stats: { matched: matched.length, contradicted: 0, unverified: unverified.length, extraTms: extraTms.length, extraWarn: allWarn.length },
+        };
+      }
+
+      if (contradicted.length > 0 && matched.length === 0 && unverified.length === 0) {
+        const proofs = contradicted.map((c) => `${c.label} (${c.reason})`).join("; ");
+        const extraTxt = extraTms.length > 0 ? ` Temuan lain: ${extraTms.map((t) => t.title).join("; ")}.` : "";
+        return {
+          tone: "koreksi",
+          action: "KOREKSI",
+          headline:
+            extraTms.length > 0
+              ? "⛔ KOREKSI — Alasan TMS Keliru (Ada TMS Lain)"
+              : "⛔ KOREKSI — Pesan TMS Tidak Sesuai!",
+          summary:
+            extraTms.length > 0
+              ? `Pesan TMS terbantah (${contradicted.length}), tetapi ditemukan TMS lain (${extraTms.length}).`
+              : `Pesan TMS verifikator tidak sesuai dengan hasil pemeriksaan dokumen.`,
+          details,
+          recommendedNote: `Koreksi: Pesan TMS verifikator tidak sesuai kondisi dokumen — ${proofs}.${extraTxt}`.slice(0, 360),
+          stats: { matched: 0, contradicted: contradicted.length, unverified: 0, extraTms: extraTms.length, extraWarn: allWarn.length },
+        };
+      }
+
+      if (contradicted.length > 0) {
+        const proofs = contradicted.map((c) => `${c.label} (${c.reason})`).join("; ");
+        return {
+          tone: "warn",
+          action: "CEK_MANUAL",
+          headline:
+            matched.length > 0
+              ? "⚠ CEK MANUAL — Alasan TMS Campur"
+              : "⚠ CEK MANUAL — Sebagian Pesan TMS Terbantah",
+          summary: `${matched.length} sesuai • ${contradicted.length} tidak sesuai • ${unverified.length} belum pasti. Cek visual lalu putuskan.`,
+          details,
+          recommendedNote: `Mohon verifikasi ulang: ${proofs}`.slice(0, 360),
+          stats: { matched: matched.length, contradicted: contradicted.length, unverified: unverified.length, extraTms: extraTms.length, extraWarn: allWarn.length },
+        };
+      }
+
+      return {
+        tone: "warn",
+        action: "CEK_MANUAL",
+        headline: "⚠ CEK MANUAL — Pesan TMS Perlu Cek Visual",
+        summary: `${unverified.length} alasan TMS belum bisa dibuktikan/dibantah otomatis oleh OCR. Pastikan visual sebelum SETUJU / KOREKSI.`,
+        details,
+        recommendedNote: `Mohon verifikasi ulang terkait: ${claims.map((c) => c.label).slice(0, 2).join("; ")}.`.slice(0, 320),
+        stats: { matched: 0, contradicted: 0, unverified: unverified.length, extraTms: extraTms.length, extraWarn: allWarn.length },
+      };
+    }
+
+    if (status === "MS") {
+      if (allTms.length > 0) {
+        const tmsNote = allTms.map((t) => t.title).slice(0, 3).join("; ");
+        return {
+          tone: "koreksi",
+          action: "KOREKSI",
+          headline: "⛔ KOREKSI — Seharusnya TMS (Bukan MS)!",
+          summary: `Ditemukan ${allTms.length} temuan TMS pasti pada pelamar yang diloloskan MS.`,
+          details: [
+            ...allTms.map((t) => ({ status: "extra_tms", label: t.title, reason: t.detail, tmsId: t.tmsId })),
+            ...allWarn.slice(0, 3).map((w) => ({ status: "extra_warn", label: w.title, reason: w.detail, tmsId: w.tmsId })),
+          ],
+          recommendedNote: `Koreksi: Seharusnya TMS — ${tmsNote}.`.slice(0, 360),
+          stats: { matched: 0, contradicted: allTms.length, unverified: allWarn.length, extraTms: allTms.length, extraWarn: allWarn.length },
+        };
+      }
+
+      if (ocrOffline || incompleteDocs.length > 0 || allWarn.length > 0) {
+        const blockers = [];
+        if (ocrOffline) blockers.push("OCR server offline");
+        if (incompleteDocs.length > 0) blockers.push(incompleteDocs.join(", "));
+        if (allWarn.length > 0) blockers.push(`${allWarn.length} peringatan WARN`);
+        return {
+          tone: "warn",
+          action: "CEK_MANUAL",
+          headline: "⚠ CEK MANUAL — Belum 100% Terkonfirmasi MS",
+          summary: `Tidak ada TMS pasti, namun: ${blockers.join(" • ")}. Pastikan visual sebelum SETUJU.`,
+          details: [
+            ...incompleteDocs.map((txt) => ({ status: "unverified", label: txt, reason: "Belum terverifikasi penuh oleh OCR.", tmsId: "" })),
+            ...allWarn.map((w) => ({ status: "extra_warn", label: w.title, reason: w.detail, tmsId: w.tmsId })),
+          ],
+          recommendedNote: allWarn.length > 0
+            ? `Mohon verifikasi ulang: ${allWarn.map((w) => w.title).slice(0, 3).join("; ")}.`.slice(0, 320)
+            : "Mohon cek ulang kesesuaian dokumen persyaratan pelamar sesuai Juknis 2026.",
+          stats: { matched: 0, contradicted: 0, unverified: allWarn.length + incompleteDocs.length, extraTms: 0, extraWarn: allWarn.length },
+        };
+      }
+
+      return {
+        tone: "ok",
+        action: "SETUJU",
+        headline: "✓ BOLEH SETUJU — Benar-benar MS",
+        summary: "Semua dokumen wajib, identitas & usia terkonfirmasi bersih tanpa TMS maupun WARN.",
+        details: [{ status: "ok", label: "Seluruh dokumen & usia bersih", reason: "Tidak ditemukan temuan TMS/WARN pada e-KTP, Transkrip, maupun Surat Lamaran.", tmsId: "" }],
+        recommendedNote: "",
+        stats: { matched: 1, contradicted: 0, unverified: 0, extraTms: 0, extraWarn: 0 },
+      };
+    }
+
+    return {
+      tone: "warn",
+      action: "CEK_MANUAL",
+      headline: "⚠ CEK MANUAL — Keputusan Verifikator Belum Terbaca",
+      summary: "Status MS/TMS verifikator tidak terdeteksi dari halaman. Periksa dokumen & keputusan verifikator secara manual.",
+      details: allTms.map((t) => ({ status: "extra_tms", label: t.title, reason: t.detail, tmsId: t.tmsId })),
+      recommendedNote: "Mohon verifikasi ulang dokumen pelamar sesuai Juknis 2026.",
+      stats: { matched: 0, contradicted: 0, unverified: 0, extraTms: allTms.length, extraWarn: allWarn.length },
+    };
+  }
+
+
   return {
     calcExactAgeOnCutoff,
     checkUsia,
@@ -2562,6 +3348,7 @@
     evaluateS1BiodataStrictMsPrecheck,
     evaluateS1StrictMsTranskrip,
     evaluateS1StrictMs,
+    evaluateSupervisiConclusion,
     collectActiveTmsGuardItems,
     parsePdfPageCountFromBytes,
   };

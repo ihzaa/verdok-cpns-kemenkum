@@ -45,8 +45,9 @@
 
   <nav class="tabs">
     <button class="tab active" data-tab="verif">1. Verifikasi</button>
-    <button class="tab hidden" data-tab="ocr">2. Scan PDF/OCR</button>
-    <button class="tab" data-tab="tms">2. Template TMS</button>
+    <button class="tab" data-tab="supervisi">2. Supervisi</button>
+    <button class="tab hidden" data-tab="ocr">Scan PDF/OCR</button>
+    <button class="tab" data-tab="tms">3. Template TMS</button>
   </nav>
 
   <!-- TAB 1: VERIFIKASI -->
@@ -236,11 +237,14 @@
       <div id="wrapSltaPreBookBackup" class="slta-prebook-backup-row">
         <span id="sltaPreBookBackupInfo" class="slta-prebook-backup-info">Backup cadangan: belum ada</span>
         <div class="slta-prebook-backup-btns">
-          <button id="btnBackupPreBook" type="button" class="btn-link-test" title="Simpan tab terbuka &amp; antrean Booking Take-Detail saat ini ke storage lokal (tahan tutup-buka Chrome)">Backup</button>
+          <button id="btnBackupPreBook" type="button" class="btn-link-test" title="Simpan tab terbuka &amp; antrean Booking Take-Detail saat ini ke storage lokal &amp; unduh file backup .json">Backup</button>
           <button id="btnRestorePreBook" type="button" class="btn-link-test" title="Muat ulang cadangan tab &amp; antrean dari storage lokal yang masih &lt;=30 menit">Restore</button>
+          <button id="btnRestorePreBookFile" type="button" class="btn-link-test" title="Muat ulang cadangan dari file .json (format backup v:1 atau list simpel [{id, nama, nik, no_register}])">Restore File</button>
           <button id="btnClearPreBookBackup" type="button" class="btn-link-reset hidden" title="Hapus backup cadangan dari storage lokal">Hapus</button>
+          <input id="preBookBackupFileInput" type="file" accept=".json,application/json" class="hidden" />
         </div>
       </div>
+      <div id="sltaPreBookBackupDetail" class="slta-prebook-backup-detail hidden"></div>
       <div id="wrapAutoClaimStrategy" class="slta-multitab-row">
         <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
           <input id="chkAutoRapidBurst" type="checkbox" style="width:auto; margin:0;" />
@@ -497,6 +501,251 @@
 
     <section class="section-header">Checklist Dokumen Wajib Formasi</section>
     <ul id="formasiChecklist" class="checklist"></ul>
+  </main>
+
+  <!-- TAB 2: SUPERVISI (VERSI MAIN: API LANGSUNG + MULTI-TAB BOOKING SLTA & S-1) -->
+  <main id="tab-supervisi" class="tab-content">
+    <section id="supDailyCounterCard" class="card daily-counter-card sup-daily-counter-card" aria-label="Counter Harian Supervisi">
+      <div class="daily-counter-head">
+        <div class="daily-counter-title-wrap">
+          <span class="daily-counter-title">📊 Counter Harian Supervisi</span>
+          <span id="supDailyCounterDate" class="daily-counter-date">—</span>
+        </div>
+        <div class="daily-counter-actions">
+          <button id="supBtnToggleDailyLog" type="button" class="btn-link-log" aria-expanded="false" aria-controls="supDailyCounterLogPanel" title="Tampilkan atau sembunyikan log supervisi hari ini">Log</button>
+          <button id="supBtnResetDailyCounter" type="button" class="btn-link-reset" title="Reset hitungan counter supervisi hari ini ke 0">Reset</button>
+        </div>
+      </div>
+      <div class="daily-counter-stats">
+        <div class="daily-stat-total">
+          <span id="supDailyCounterTotal" class="daily-stat-num">0</span>
+          <span class="daily-stat-label">Disupervisi</span>
+        </div>
+        <div class="daily-stat-pills">
+          <span id="supDailyCounterSetuju" class="daily-pill daily-pill-ms" title="Jumlah pelamar yang disetujui (SETUJU)">0 SETUJU</span>
+          <span id="supDailyCounterKoreksi" class="daily-pill daily-pill-tms" title="Jumlah pelamar yang diminta koreksi / verifikasi ulang (KOREKSI)">0 KOREKSI</span>
+        </div>
+      </div>
+      <div id="supDailyCounterMeta" class="daily-counter-meta hidden"></div>
+      <div id="supDailyCounterLogPanel" class="daily-log-panel hidden">
+        <div class="daily-log-toolbar">
+          <input id="supDailyLogSearch" type="search" class="daily-log-search" placeholder="Cari NIK / No. Reg / Nama / jam..." autocomplete="off" />
+          <div class="daily-log-filters" role="group" aria-label="Filter status log supervisi">
+            <button type="button" class="sup-daily-log-filter active" data-sup-filter="ALL">Semua</button>
+            <button type="button" class="sup-daily-log-filter" data-sup-filter="SETUJU">SETUJU</button>
+            <button type="button" class="sup-daily-log-filter" data-sup-filter="KOREKSI">KOREKSI</button>
+          </div>
+          <button id="supBtnExportDailyLog" type="button" class="btn-link-export" title="Download log supervisi hari ini ke CSV">CSV</button>
+        </div>
+        <div id="supDailyLogCount" class="daily-log-count"></div>
+        <div id="supDailyLogList" class="daily-log-list" role="list"></div>
+      </div>
+    </section>
+
+    <section id="supAutoCard" class="card auto-slta-card sup-auto-card">
+      <div class="auto-slta-head">
+        <span id="supAutoTitle" class="auto-slta-title">🛡️ Auto Supervisi SLTA <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small></span>
+      </div>
+      <div class="mode-switcher" role="group" aria-label="Pilih Mode Supervisi Auto">
+        <button id="supBtnModeSlta" type="button" class="mode-pill active" data-sup-mode="slta">SLTA Umum</button>
+        <button id="supBtnModeS1" type="button" class="mode-pill" data-sup-mode="s1">S-1 Umum</button>
+      </div>
+      <div style="margin-bottom:6px;">
+        <label style="margin-bottom:0;">
+          <span>Filter Status Verifikasi (Tabel Supervisi)</span>
+          <select id="supSelStatusFilter">
+            <option value="ALL">Semua (SELESAI - MS &amp; TMS)</option>
+            <option value="FINISH_MS">SELESAI - MS Saja</option>
+            <option value="FINISH_TMS">SELESAI - TMS Saja</option>
+          </select>
+        </label>
+      </div>
+      <div id="supWrapS1Jabatan" class="hidden" style="margin-bottom:6px;">
+        <label style="margin-bottom:0;">
+          <span>Target Jabatan S-1 (Supervisi Umum)</span>
+          <select id="supInAutoS1Jabatan">
+            <option value="ALL_S1">Semua Jabatan S-1 (Filter Umum saja)</option>
+          </select>
+        </label>
+      </div>
+      <div style="margin-bottom:6px;">
+        <label style="margin-bottom:0;">
+          <span>Urutan Ambil Pelamar</span>
+          <select id="supInPickOrder">
+            <option value="random" selected>🎲 Acak (Anti-Tabrakan)</option>
+            <option value="top">⬆ Atas ke Bawah</option>
+            <option value="bottom">⬇ Bawah ke Atas</option>
+          </select>
+        </label>
+      </div>
+      <form id="supStartUrlForm" class="auto-start-url-form" autocomplete="off">
+        <div class="auto-start-url-head">
+          <label for="supInStartUrl" class="auto-start-url-label">🔗 URL Start Auto (Halaman Supervisor)</label>
+          <div class="auto-start-url-actions">
+            <button id="supBtnGrabStartUrl" type="button" class="btn-link-test" title="Ambil URL tabel Supervisor dari tab aktif">Ambil Tab</button>
+            <button id="supBtnOpenStartUrl" type="button" class="btn-link-test" title="Buka URL start Supervisor di tab aktif">Buka</button>
+          </div>
+        </div>
+        <div class="inline-row">
+          <input
+            id="supInStartUrl"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/..."
+          />
+          <button id="supBtnSaveStartUrl" type="submit" class="btn btn-secondary auto-start-url-save">Simpan</button>
+        </div>
+      </form>
+      <div class="action-bar" style="margin-bottom:4px;">
+        <button id="supBtnToggleAuto" type="button" class="btn btn-auto-off" style="flex:1.4;">
+          ▶ Mulai Auto SLTA
+        </button>
+        <button id="supBtnScanNow" type="button" class="btn btn-secondary" style="flex:0.8;">
+          ⚡ Scan Ini
+        </button>
+      </div>
+      <div id="supAutoStatus" class="hint-text" style="margin:0;">
+        Nonaktif. Di tabel otomatis ambil <b>CEK ULANG</b> (bukan DETAIL) atau pakai <b>Mode API Langsung</b>. Keputusan SETUJU / KOREKSI 100% manual.
+      </div>
+      <div class="sup-ocr-checks">
+        <div class="sup-ocr-checks-title">🔎 Dokumen yang di-OCR Otomatis:</div>
+        <div class="sup-ocr-checks-row">
+          <label><input id="supChkOcrKtp" type="checkbox" checked /><span>e-KTP</span></label>
+          <label><input id="supChkOcrTranskrip" type="checkbox" checked /><span>Transkrip / Nilai</span></label>
+          <label><input id="supChkOcrLamaran" type="checkbox" checked /><span>Surat Lamaran</span></label>
+        </div>
+      </div>
+      <label style="display:flex; align-items:center; gap:6px; margin:5px 0 0 0; cursor:pointer;">
+        <input id="supChkAutoHighlight" type="checkbox" checked style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#0f3d7a;"><b>Arsir stabilo otomatis</b> dokumen SSCASN (PDF &amp; e-KTP)</span>
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; margin:4px 0 0 0; cursor:pointer;">
+        <input id="supChkAutoMagnifier" type="checkbox" checked style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#0f3d7a;">🔍 <b>Kaca Pembesar (Magnifier) otomatis</b></span>
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; margin:4px 0 0 0; cursor:pointer;">
+        <input id="supChkSideBySide" type="checkbox" style="width:auto; margin:0;" />
+        <span style="margin:0; font-size:11px; color:#0f3d7a;">📑 <b>Mode 2 PDF Kiri-Kanan</b> (Transkrip kiri &amp; Lamaran kanan)</span>
+      </label>
+      <div class="skip-closed-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="supChkSkipClosed" type="checkbox" checked style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#5b21b6;">Jangan buka lagi pelamar yang di-<b>Close</b></span>
+        </label>
+        <button id="supBtnResetSkipped" type="button" class="btn-link-reset" title="Reset daftar pelamar yang dilewati">Reset</button>
+      </div>
+      <div class="notif-sound-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="supChkNotifSound" type="checkbox" checked style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#0f766e;">🔔 <b>Notif suara</b> saat halaman supervisi terbuka</span>
+        </label>
+      </div>
+      <div class="slta-multitab-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="supChkApiDirect" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#b45309;">⚡ <b>Mode API Langsung</b> <span id="supApiDirectBadge" class="hidden slta-multitab-badge"></span></span>
+        </label>
+      </div>
+      <div class="slta-multitab-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="supChkMultiTab" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#145c32;">⚡ <b>Standby Multi-Tab</b> <span id="supMultiTabBadge" class="hidden slta-multitab-badge"></span></span>
+        </label>
+        <select id="supInStandbyCount" class="slta-multitab-select" title="Jumlah tab SSCASN Supervisor standby paralel (2-10 tab)">
+          <option value="2">2 tab</option>
+          <option value="3">3 tab</option>
+          <option value="4" selected>4 tab</option>
+          <option value="5">5 tab</option>
+          <option value="6">6 tab</option>
+          <option value="7">7 tab</option>
+          <option value="8">8 tab</option>
+          <option value="9">9 tab</option>
+          <option value="10">10 tab</option>
+        </select>
+      </div>
+      <div id="supWrapPreBook" class="slta-multitab-row">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; flex:1; min-width:0;">
+          <input id="supChkPreBook" type="checkbox" style="width:auto; margin:0;" />
+          <span style="margin:0; font-size:11px; color:#1d4ed8;">📦 <b>Booking Cadangan</b> (SLTA &amp; S-1) <span id="supPreBookBadge" class="hidden slta-multitab-badge"></span></span>
+        </label>
+        <select id="supInPreBookCount" class="slta-multitab-select" title="Jumlah cadangan supervisi-take-detail yang di-booking di background (SLTA &amp; S-1)">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3" selected>3</option>
+          <option value="5">5</option>
+          <option value="8">8</option>
+          <option value="10">10</option>
+          <option value="15">15</option>
+          <option value="20">20</option>
+        </select>
+      </div>
+      <div id="supWrapPreBookBackup" class="slta-prebook-backup-row">
+        <span id="supPreBookBackupInfo" class="slta-prebook-backup-info">Booking: 0 cadangan</span>
+        <div class="slta-prebook-backup-btns">
+          <button id="supBtnBackupPreBook" type="button" class="btn-link-test" title="Simpan antrean booking Supervisi saat ini ke storage lokal">Backup</button>
+          <button id="supBtnRestorePreBook" type="button" class="btn-link-test" title="Muat ulang &amp; re-claim cadangan Supervisi via supervisi-take-detail">Restore</button>
+          <button id="supBtnFreePreBook" type="button" class="btn-link-reset" title="Lepas semua kunci booking Supervisi via free-supervisi &amp; kosongkan antrean">Lepas Semua</button>
+        </div>
+      </div>
+      <div id="supWrapNikImport" class="sup-nik-import-row">
+        <span id="supNikImportInfo" class="slta-prebook-backup-info">List NIK: belum ada</span>
+        <div class="slta-prebook-backup-btns">
+          <button id="supBtnUploadNikFile" type="button" class="btn-link-test" title="Upload file daftar NIK (.txt, .csv, atau .json) untuk dicari via filter byNik">Upload NIK</button>
+          <button id="supBtnRunNikImport" type="button" class="btn-link-test hidden" title="Cari semua NIK via POST /supervisor/filter (byNik) lalu take-detail ke antrean">Proses</button>
+          <button id="supBtnClearNikList" type="button" class="btn-link-reset hidden" title="Hapus daftar NIK yang di-upload">Hapus</button>
+          <input id="supNikFileInput" type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json" class="hidden" />
+        </div>
+      </div>
+      <div id="supNikImportDetail" class="slta-prebook-backup-detail hidden"></div>
+    </section>
+
+    <section id="supCompareCard" class="card sup-compare-card">
+      <div class="sup-compare-head">
+        <div style="min-width:0;">
+          <div class="sup-compare-label">Keputusan Verifikator</div>
+          <div id="supVerifStatusVal" class="sup-compare-status">Menunggu detail pelamar...</div>
+          <div id="supVerifActorVal" class="hint-text" style="margin:2px 0 0 0;"></div>
+        </div>
+        <button id="supBtnFillNote" type="button" class="btn btn-secondary" style="font-size:11px; padding:5px 8px; white-space:nowrap;" title="Isi kotak Catatan Koreksi SSCASN atau salin (Shortcut: 1)">
+          📋 Catatan Koreksi
+        </button>
+      </div>
+      <div id="supVerifAlasanVal" class="sup-compare-reason hidden"></div>
+      <div id="supVerdictBox" class="sup-verdict-box hidden" role="status" aria-live="polite">
+        <div class="sup-verdict-head">
+          <span id="supVerdictBadge" class="sup-verdict-badge"></span>
+          <span id="supVerdictHeadline" class="sup-verdict-headline"></span>
+        </div>
+        <div id="supVerdictSummary" class="sup-verdict-summary"></div>
+        <ul id="supVerdictList" class="sup-verdict-list hidden"></ul>
+      </div>
+    </section>
+
+    <details id="supShortcutCard" class="card shortcut-settings-card">
+      <summary class="shortcut-settings-summary">
+        <span class="shortcut-settings-title">⌨️ Shortcut Tombol Supervisi</span>
+        <span id="supShortcutBadge" class="shortcut-badge">9 aktif</span>
+      </summary>
+      <div class="shortcut-settings-body">
+        <div class="hint-text" style="margin:0 0 6px 0;">
+          Klik tombol shortcut lalu tekan tombol keyboard (tanpa Ctrl/Alt/Meta). Klik <b>×</b> untuk menonaktifkan. 100% manual keypress.
+        </div>
+        <div id="supShortcutList" class="shortcut-list"></div>
+        <div id="supShortcutHint" class="shortcut-hint hidden" role="status"></div>
+        <div class="shortcut-footer-actions">
+          <button id="supBtnResetShortcuts" type="button" class="btn btn-secondary" style="font-size:11px; padding:5px 9px;">
+            ↺ Reset Default
+          </button>
+        </div>
+      </div>
+    </details>
+
+    <div id="supLoader" class="ocr-loader hidden">
+      <div class="spinner"></div>
+      <span id="supLoaderText">Sedang memproses OCR Supervisi...</span>
+    </div>
+    <div id="supResults" class="results-list" style="margin-bottom:10px;"></div>
   </main>
 
   <!-- TAB 2: SCAN PDF / OCR LOKAL (disembunyikan dari tampilan UI) -->

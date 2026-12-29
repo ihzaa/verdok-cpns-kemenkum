@@ -862,9 +862,14 @@ function buildDocQuoteSummary(ocrData) {
   return parts.join(" · ");
 }
 
-async function applyVisualHighlightsAsync({ tabId, jobs = [] } = {}) {
+async function applyVisualHighlightsAsync({ tabId, jobs = [], forceEnabled = null } = {}) {
   try {
-    const autoHighlightOn = $("chkAutoHighlightDocs") ? $("chkAutoHighlightDocs").checked : true;
+    const autoHighlightOn =
+      typeof forceEnabled === "boolean"
+        ? forceEnabled
+        : $("chkAutoHighlightDocs")
+        ? $("chkAutoHighlightDocs").checked
+        : true;
     if (!autoHighlightOn || !tabId || !Array.isArray(jobs) || jobs.length === 0) return;
 
     const sendMsg = async (msg) => {
@@ -7313,7 +7318,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (wrapMultiTab) wrapMultiTab.classList.remove("hidden");
     if (wrapPreBook) wrapPreBook.classList.toggle("hidden", isS1);
     const wrapPreBookBackup = $("wrapSltaPreBookBackup");
-    if (wrapPreBookBackup) wrapPreBookBackup.classList.toggle("hidden", isS1);
+    if (wrapPreBookBackup) wrapPreBookBackup.classList.remove("hidden");
     syncPreBookCountDropdown();
     updateMultiTabBadge();
     renderS1TmsHuntUi();
@@ -7416,7 +7421,10 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       } else {
         const reserveTarget = getPreBookReserveTarget();
         if (preBookQueue.length > 0 || tabPool.size > 0) {
-          preBookBadge.textContent = `(${preBookQueue.length}/${reserveTarget} cadangan)`;
+          preBookBadge.textContent =
+            reserveTarget > 0
+              ? `(${preBookQueue.length}/${reserveTarget} cadangan)`
+              : `(${preBookQueue.length} cadangan)`;
         } else {
           preBookBadge.textContent = `(+${reserveTarget} cadangan)`;
         }
@@ -7977,13 +7985,28 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     return `${hh}:${mm}`;
   }
 
-  function setPreBookBackupInfo(text, tone = "") {
+  function setPreBookBackupInfo(text, tone = "", title = "") {
     const el = $("sltaPreBookBackupInfo");
     if (!el) return;
     el.textContent = text;
     el.classList.toggle("is-ok", tone === "ok");
     el.classList.toggle("is-error", tone === "error");
-    el.title = text;
+    el.title = title || text;
+  }
+
+  function setPreBookBackupDetail(lines = []) {
+    const el = $("sltaPreBookBackupDetail");
+    if (!el) return;
+    const clean = (Array.isArray(lines) ? lines : [])
+      .map((line) => String(line || "").trim())
+      .filter(Boolean);
+    if (clean.length === 0) {
+      el.textContent = "";
+      el.classList.add("hidden");
+      return;
+    }
+    el.textContent = clean.join("\n");
+    el.classList.remove("hidden");
   }
 
   function setClearPreBookBackupVisible(visible) {
@@ -8021,6 +8044,12 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           }
         : null;
     const rawBookedAt = Number(src.bookedAt || fallback.bookedAt) || Date.now();
+    const normMode =
+      src.mode === "s1" || fallback.mode === "s1"
+        ? "s1"
+        : src.mode === "slta" || fallback.mode === "slta"
+          ? "slta"
+          : "";
     return {
       id,
       nik: String(src.nik || fallback.nik || "").trim(),
@@ -8035,6 +8064,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       reclaimAttempts: Number(src.reclaimAttempts) || 0,
       nextReclaimAt: Number(src.nextReclaimAt) || 0,
       unlockedPendingReclaim: Boolean(src.unlockedPendingReclaim),
+      ...(normMode ? { mode: normMode } : {}),
+      ...(src.targetJabatan || fallback.targetJabatan
+        ? { targetJabatan: String(src.targetJabatan || fallback.targetJabatan) }
+        : {}),
+      ...(src.manualRestore || fallback.manualRestore ? { manualRestore: true } : {}),
       source: fallback.source === "open_tab" || src.source === "open_tab" ? "open_tab" : "queue",
     };
   }
@@ -8084,6 +8118,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         nextReclaimAt: Number(item.nextReclaimAt) || 0,
         unlockedPendingReclaim: Boolean(item.unlockedPendingReclaim),
       };
+      if (item.mode === "s1" || item.mode === "slta") row.mode = item.mode;
+      if (item.targetJabatan) row.targetJabatan = String(item.targetJabatan);
+      if (item.manualRestore) row.manualRestore = true;
       if (includeSource && item.source === "open_tab") {
         row.source = "open_tab";
         openTabCount += 1;
@@ -8166,8 +8203,11 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       openTabItems.push(rec);
     };
 
+    const activeMode = autoMode === "s1" ? "s1" : "slta";
     for (const [tid, entry] of tabPool.entries()) {
-      if (!entry || entry.mode === "s1" || entry.stage === "skipping_non_target") continue;
+      if (!entry || entry.stage === "skipping_non_target") continue;
+      const entryMode = entry.mode === "s1" ? "s1" : "slta";
+      if (entryMode !== activeMode) continue;
       if (pendingDetailCloseByTab.has(tid)) {
         handledTabIds.add(tid);
         continue;
@@ -8209,7 +8249,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         if (!tid || handledTabIds.has(tid) || candidateIds.has(tid)) continue;
         if (pendingDetailCloseByTab.has(tid)) continue;
         const poolEntry = tabPool.get(tid);
-        if (poolEntry && (poolEntry.mode === "s1" || poolEntry.stage === "skipping_non_target")) continue;
+        if (poolEntry && poolEntry.stage === "skipping_non_target") continue;
+        if (poolEntry && (poolEntry.mode === "s1" ? "s1" : "slta") !== activeMode) continue;
         const tabUrl = String(tab?.url || "");
         if (!/bkn\.go\.id/i.test(tabUrl) || !DETAIL_URL_RE.test(tabUrl)) continue;
         candidateIds.add(tid);
@@ -8218,7 +8259,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     } else {
       for (const [tid, entry] of tabPool.entries()) {
         if (!tid || handledTabIds.has(tid) || candidateIds.has(tid)) continue;
-        if (!entry || entry.role !== "detail" || entry.mode === "s1" || entry.stage === "skipping_non_target") continue;
+        if (!entry || entry.role !== "detail" || entry.stage === "skipping_non_target") continue;
+        if ((entry.mode === "s1" ? "s1" : "slta") !== activeMode) continue;
         if (pendingDetailCloseByTab.has(tid)) continue;
         candidateIds.add(tid);
         detailCandidates.push(tid);
@@ -8238,8 +8280,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           continue;
         }
         if (!resp.isDetail) continue;
-        if (resp.isS1Detail && !resp.isSltaDetail) continue;
-        if (resp.snapshot?.mode === "s1") continue;
+        if (activeMode === "s1") {
+          if (!resp.isS1Detail) continue;
+          if (resp.snapshot?.mode === "slta") continue;
+        } else {
+          if (resp.isS1Detail && !resp.isSltaDetail) continue;
+          if (resp.snapshot?.mode === "s1") continue;
+        }
         const meta = resp.pageMeta || {};
         if (isApplicantClosedSkipped(meta.nik || resp.snapshot?.nik, meta.noRegister || resp.snapshot?.noRegister)) {
           continue;
@@ -8314,6 +8361,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         reclaimAttempts: Number(row.reclaimAttempts) || 0,
         nextReclaimAt: Number(row.nextReclaimAt) || 0,
         unlockedPendingReclaim: Boolean(row.unlockedPendingReclaim),
+        ...(row.mode === "s1" || row.mode === "slta" ? { mode: row.mode } : {}),
+        ...(row.targetJabatan ? { targetJabatan: String(row.targetJabatan) } : {}),
+        ...(row.manualRestore ? { manualRestore: true } : {}),
       });
       restored += 1;
       if (row.source === "open_tab") restoredOpenTabs += 1;
@@ -8554,6 +8604,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         return { ok: false, count: 0, reason: "empty" };
       }
       await storageAreaSet(area, { [PREBOOK_BACKUP_STORAGE_KEY]: snapshot });
+      const downloadedFile = downloadPreBookBackupFile(snapshot);
       const clock = formatBackupClock(snapshot.savedAt);
       const clockSuffix = clock ? ` (${clock})` : "";
       setClearPreBookBackupVisible(true);
@@ -8573,6 +8624,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         queueCount,
         skippedNoPayload: openTabsResult.skippedNoPayload,
         savedAt: snapshot.savedAt,
+        downloadedFile: downloadedFile || null,
       };
     } catch (err) {
       const msg = String(err?.message || err || "gagal menyimpan");
@@ -8581,6 +8633,122 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     } finally {
       preBookBackupInFlight = false;
     }
+  }
+
+  function formatBackupFilenameTimestamp(ts = Date.now()) {
+    const d = new Date(Number(ts) || Date.now());
+    if (Number.isNaN(d.getTime())) return String(Date.now());
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${yyyy}${mm}${dd}-${hh}${mi}${ss}`;
+  }
+
+  function downloadPreBookBackupFile(snapshot) {
+    if (
+      !snapshot ||
+      typeof Blob !== "function" ||
+      typeof URL?.createObjectURL !== "function" ||
+      typeof document?.createElement !== "function"
+    ) {
+      return false;
+    }
+    try {
+      const json = JSON.stringify(snapshot, null, 2);
+      const blob = new Blob([json], { type: "application/json;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const filename = `verdok-prebook-backup-${formatBackupFilenameTimestamp(snapshot.savedAt)}.json`;
+      a.href = url;
+      a.download = filename;
+      document.body?.appendChild?.(a);
+      a.click?.();
+      a.remove?.();
+      setTimeout(() => URL.revokeObjectURL?.(url), 1000);
+      return filename;
+    } catch {
+      return false;
+    }
+  }
+
+  function readPreBookBackupFileText(file) {
+    if (file && typeof file.text === "function") {
+      return file.text();
+    }
+    if (typeof FileReader === "function") {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(reader.error || new Error("gagal membaca file"));
+        reader.readAsText(file);
+      });
+    }
+    return Promise.reject(new Error("Browser tidak mendukung baca file"));
+  }
+
+  function unwrapPreBookBackupPayload(parsed) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (parsed.v === 1 && Array.isArray(parsed.items)) return parsed;
+    if (
+      parsed.verdokPreBookBackup &&
+      typeof parsed.verdokPreBookBackup === "object" &&
+      parsed.verdokPreBookBackup.v === 1 &&
+      Array.isArray(parsed.verdokPreBookBackup.items)
+    ) {
+      return parsed.verdokPreBookBackup;
+    }
+    return null;
+  }
+
+  async function applyPreBookSnapshotRestore(raw, { fromFile = false } = {}) {
+    const stats = hydratePreBookQueueSnapshot(raw, {
+      nowTs: Date.now(),
+      allowGrace: autoSltaEnabled && isPreBookSltaActive(),
+    });
+    const okLabel = fromFile ? "Restore file OK" : "Restore OK";
+    const subjectLabel = fromFile ? "File backup" : "Backup";
+    const dupLabel = fromFile ? "file" : "backup";
+    setPreBookBackupDetail([]);
+    if (!fromFile) setClearPreBookBackupVisible(true);
+    if (stats.restored > 0) {
+      preBookStorageLoaded = true;
+      markPreBookQueueDirty();
+      await flushPreBookQueueStorage({ force: true });
+      const extraParts = [];
+      if (stats.restoredOpenTabs > 0) {
+        const restoredQueue = stats.restored - stats.restoredOpenTabs;
+        extraParts.push(
+          restoredQueue > 0
+            ? `${stats.restoredOpenTabs} tab + ${restoredQueue} cadangan`
+            : `${stats.restoredOpenTabs} tab`
+        );
+      }
+      if (stats.skippedExpired > 0) extraParts.push(`${stats.skippedExpired} >30 mnt`);
+      if (stats.skippedDuplicate > 0) extraParts.push(`${stats.skippedDuplicate} sudah ada`);
+      if (stats.skippedInvalid > 0) extraParts.push(`${stats.skippedInvalid} tidak valid`);
+      const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
+      setPreBookBackupInfo(`${okLabel}: ${stats.restored} dimuat${suffix}`, "ok");
+      if (
+        autoSltaEnabled &&
+        isMultiTabSltaActive() &&
+        standbyListUrl &&
+        tabPool.size < autoSltaStandbyTarget
+      ) {
+        void drainPreBookQueueToStandbyTabs({ epoch: multiTabSessionEpoch });
+      }
+      return { ok: true, ...stats };
+    }
+    if (stats.skippedExpired > 0 && stats.skippedDuplicate === 0) {
+      setPreBookBackupInfo(`${subjectLabel} expired (${stats.skippedExpired} >30 mnt).`, "error");
+    } else if (stats.skippedDuplicate > 0) {
+      setPreBookBackupInfo(`Semua ${stats.skippedDuplicate} cadangan ${dupLabel} sudah aktif.`, "ok");
+    } else {
+      setPreBookBackupInfo(`${subjectLabel} tidak berisi cadangan valid.`, "error");
+    }
+    return { ok: false, ...stats };
   }
 
   async function restorePreBookQueueFromLocal() {
@@ -8603,47 +8771,322 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       setPreBookBackupInfo("Belum ada backup cadangan tersimpan.", "error");
       return { ok: false, restored: 0, reason: "missing" };
     }
-    const stats = hydratePreBookQueueSnapshot(raw, {
-      nowTs: Date.now(),
-      allowGrace: autoSltaEnabled && isPreBookSltaActive(),
-    });
-    setClearPreBookBackupVisible(true);
-    if (stats.restored > 0) {
+    return applyPreBookSnapshotRestore(raw, { fromFile: false });
+  }
+
+  function extractSimplePreBookList(parsed) {
+    let rawList = null;
+    if (Array.isArray(parsed)) {
+      rawList = parsed;
+    } else if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.v === undefined &&
+      Array.isArray(parsed.items)
+    ) {
+      rawList = parsed.items;
+    }
+    if (!rawList) return null;
+    const rows = [];
+    let skippedInvalid = 0;
+    for (const row of rawList) {
+      if (!row || typeof row !== "object") {
+        skippedInvalid += 1;
+        continue;
+      }
+      const id = String(row.id || row.pendaftaranId || row.verifikasiId || "").trim();
+      if (!id) {
+        skippedInvalid += 1;
+        continue;
+      }
+      const nik = String(row.nik || row.pendaftarId?.nik || row.pendaftar?.nik || "").trim();
+      const noRegister = String(
+        row.no_register || row.noRegister || row.nomorRegistrasi || row.pendaftarId?.noRegister || ""
+      ).trim();
+      const nama = String(row.nama || row.pendaftarId?.nama || row.pendaftar?.nama || "").trim();
+      const winningItem = {
+        id,
+        ...(nik ? { nik } : {}),
+        ...(noRegister ? { noRegister, no_register: noRegister } : {}),
+        ...(nama ? { nama } : {}),
+        ...(nik || nama || noRegister ? { pendaftarId: { nik, nama, noRegister } } : {}),
+      };
+      rows.push({ id, nik, noRegister, nama, winningItem });
+    }
+    return { total: rawList.length, rows, skippedInvalid };
+  }
+
+  async function resolvePreBookFileRelayTabId() {
+    const preferred = pickPreLockRelayTabId();
+    if (preferred) return preferred;
+    if (typeof chrome.tabs?.query === "function") {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tab = Array.isArray(tabs) ? tabs[0] : null;
+        if (tab?.id && /bkn\.go\.id/i.test(String(tab.url || ""))) {
+          return tab.id;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+
+  async function restoreSimplePreBookList(simple) {
+    if (simple.total === 0) {
+      setPreBookBackupInfo("File backup kosong (tidak ada data pelamar).", "error");
+      return { ok: false, restored: 0, reason: "empty" };
+    }
+    if (simple.rows.length === 0) {
+      setPreBookBackupInfo("Format file tidak valid (setiap item wajib punya id).", "error");
+      return { ok: false, restored: 0, skippedInvalid: simple.skippedInvalid, reason: "invalid_schema" };
+    }
+    const candidates = [];
+    const seenIds = new Set();
+    const seenNiks = new Set();
+    const seenRegs = new Set();
+    let skippedDuplicate = 0;
+    for (const row of simple.rows) {
+      const dupInPool =
+        hasApplicantInTabPool({ id: row.id, nik: row.nik, noRegister: row.noRegister }) ||
+        hasApplicantInPreBookQueue({ id: row.id, nik: row.nik, noRegister: row.noRegister });
+      const dupInFile =
+        seenIds.has(row.id) ||
+        (row.nik && seenNiks.has(row.nik)) ||
+        (row.noRegister && seenRegs.has(row.noRegister));
+      if (dupInPool || dupInFile) {
+        skippedDuplicate += 1;
+        continue;
+      }
+      seenIds.add(row.id);
+      if (row.nik) seenNiks.add(row.nik);
+      if (row.noRegister) seenRegs.add(row.noRegister);
+      candidates.push(row);
+    }
+    if (candidates.length === 0) {
+      setPreBookBackupInfo(`Semua ${skippedDuplicate} pelamar di file sudah aktif.`, "ok");
+      return {
+        ok: false,
+        restored: 0,
+        skippedDuplicate,
+        skippedInvalid: simple.skippedInvalid,
+        skippedLocked: 0,
+        skippedFailed: 0,
+      };
+    }
+
+    const relayTabId = await resolvePreBookFileRelayTabId();
+    if (!relayTabId) {
+      setPreBookBackupInfo("Buka tab SSCASN dulu untuk ambil data pelamar.", "error");
+      return { ok: false, restored: 0, reason: "no_relay_tab" };
+    }
+
+    const restoreMode = autoMode === "s1" ? "s1" : "slta";
+    const restoreTargetJabatan = restoreMode === "s1" ? autoS1Jabatan || "ALL_S1" : "";
+    const cap = getValidCapturedFilterForMode(restoreMode);
+    const apiBase = cap?.apiBase || "";
+    const filterResponseTemplate = cap?.filterResponseTemplate || "[]";
+    const filterReq = cap?.filterReq || null;
+    const CHUNK_SIZE = 10;
+    let restored = 0;
+    let skippedLocked = 0;
+    let skippedFailed = 0;
+    let fatalError = "";
+    let processed = 0;
+    const failedDetails = [];
+    setPreBookBackupDetail([]);
+
+    for (let offset = 0; offset < candidates.length; offset += CHUNK_SIZE) {
+      const chunk = candidates.slice(offset, offset + CHUNK_SIZE);
+      setPreBookBackupInfo(`Memuat file: ${processed}/${candidates.length}...`);
+      const res = await sendTabMessageSafe(relayTabId, {
+        type: "RECLAIM_PREBOOK_APPLICANTS",
+        apiBase,
+        concurrency: PREBOOK_RECLAIM_CONCURRENCY,
+        timeoutMs: 25000,
+        items: chunk.map((it) => ({
+          id: it.id,
+          winningItem: it.winningItem,
+          apiBase,
+          skipUnlock: true,
+        })),
+      });
+      if (!res?.ok || !Array.isArray(res.results)) {
+        if (res?.code === "no_auth") {
+          fatalError = "Token SSCASN belum siap (buka/refresh halaman SSCASN).";
+        } else {
+          fatalError = String(res?.error || "gagal menghubungi tab SSCASN");
+        }
+        break;
+      }
+      const byId = new Map();
+      for (const r of res.results) {
+        if (r && r.id) byId.set(String(r.id), r);
+      }
+      for (const row of chunk) {
+        processed += 1;
+        const r = byId.get(String(row.id));
+        const label = row.nama || row.id.slice(0, 8);
+        if (r?.ok && r.text) {
+          preBookQueue.push({
+            id: row.id,
+            nik: row.nik,
+            noRegister: row.noRegister,
+            nama: row.nama,
+            winningItem: row.winningItem,
+            responseText: String(r.text),
+            filterResponseTemplate,
+            filterReq,
+            apiBase,
+            bookedAt: Date.now(),
+            reclaimAttempts: 0,
+            nextReclaimAt: 0,
+            unlockedPendingReclaim: false,
+            mode: restoreMode,
+            ...(restoreTargetJabatan ? { targetJabatan: restoreTargetJabatan } : {}),
+            manualRestore: true,
+          });
+          restored += 1;
+        } else if (r?.isLocked) {
+          skippedLocked += 1;
+          failedDetails.push({
+            id: row.id,
+            nama: row.nama,
+            kind: "locked",
+            status: Number(r.status) || 0,
+            message: String(r.message || "terkunci verifikator lain").replace(/\s+/g, " ").trim(),
+            line: `• ${label}: ${String(r.message || "terkunci verifikator lain").replace(/\s+/g, " ").trim()}`,
+          });
+        } else if (r?.isFatal) {
+          skippedFailed += 1;
+          fatalError = r.status ? `HTTP ${r.status} dari SSCASN` : String(r.message || "akses ditolak");
+          failedDetails.push({
+            id: row.id,
+            nama: row.nama,
+            kind: "fatal",
+            status: Number(r.status) || 0,
+            message: fatalError,
+            line: `• ${label}: ${fatalError}`,
+          });
+        } else {
+          skippedFailed += 1;
+          const status = Number(r?.status) || 0;
+          const rawMsg = r?.ok && !r?.text
+            ? "response kosong"
+            : String(r?.message || (r ? `HTTP ${status || 0}` : "tidak ada balasan")).replace(/\s+/g, " ").trim();
+          const reason = status > 0 && !rawMsg.startsWith(`HTTP ${status}`) ? `HTTP ${status} — ${rawMsg}` : rawMsg;
+          failedDetails.push({
+            id: row.id,
+            nama: row.nama,
+            kind: "failed",
+            status,
+            message: rawMsg,
+            line: `• ${label}: ${reason}`,
+          });
+        }
+      }
+      if (fatalError) break;
+    }
+
+    const detailLines = failedDetails.map((d) => d.line);
+    if (failedDetails.length > 0) {
+      console.warn("[Verdok] Restore file detail gagal:", failedDetails);
+      setPreBookBackupDetail(detailLines);
+    }
+    const detailTitle = detailLines.length > 0 ? detailLines.join("\n") : "";
+
+    if (restored > 0) {
+      preBookQueue.sort((a, b) => (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0));
+      updateMultiTabBadge();
+      scheduleNextPreBookReclaimTimer();
       preBookStorageLoaded = true;
       markPreBookQueueDirty();
       await flushPreBookQueueStorage({ force: true });
-      const extraParts = [];
-      if (stats.restoredOpenTabs > 0) {
-        const restoredQueue = stats.restored - stats.restoredOpenTabs;
-        extraParts.push(
-          restoredQueue > 0
-            ? `${stats.restoredOpenTabs} tab + ${restoredQueue} cadangan`
-            : `${stats.restoredOpenTabs} tab`
-        );
-      }
-      if (stats.skippedExpired > 0) extraParts.push(`${stats.skippedExpired} >30 mnt`);
-      if (stats.skippedDuplicate > 0) extraParts.push(`${stats.skippedDuplicate} sudah ada`);
-      const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
-      setPreBookBackupInfo(`Restore OK: ${stats.restored} dimuat${suffix}`, "ok");
+      const parts = [];
+      if (skippedLocked > 0) parts.push(`${skippedLocked} terkunci lain`);
+      if (skippedFailed > 0) parts.push(`${skippedFailed} gagal`);
+      if (skippedDuplicate > 0) parts.push(`${skippedDuplicate} sudah ada`);
+      if (simple.skippedInvalid > 0) parts.push(`${simple.skippedInvalid} tidak valid`);
+      if (fatalError) parts.push(fatalError);
+      const suffix = parts.length > 0 ? ` (${parts.join(", ")})` : "";
+      const summary = `Restore file OK: ${restored} dimuat${suffix}`;
+      setPreBookBackupInfo(summary, "ok", detailTitle || summary);
       if (
         autoSltaEnabled &&
-        autoMode === "slta" &&
         isMultiTabSltaActive() &&
         standbyListUrl &&
         tabPool.size < autoSltaStandbyTarget
       ) {
         void drainPreBookQueueToStandbyTabs({ epoch: multiTabSessionEpoch });
       }
-      return { ok: true, ...stats };
+      return {
+        ok: true,
+        total: simple.total,
+        restored,
+        skippedLocked,
+        skippedFailed,
+        skippedDuplicate,
+        skippedInvalid: simple.skippedInvalid,
+        failedDetails,
+      };
     }
-    if (stats.skippedExpired > 0 && stats.skippedDuplicate === 0) {
-      setPreBookBackupInfo(`Backup expired (${stats.skippedExpired} >30 mnt).`, "error");
-    } else if (stats.skippedDuplicate > 0) {
-      setPreBookBackupInfo(`Semua ${stats.skippedDuplicate} cadangan backup sudah aktif.`, "ok");
+
+    if (fatalError) {
+      setPreBookBackupInfo(`Gagal restore file: ${fatalError}`, "error", detailTitle || fatalError);
+    } else if (skippedLocked > 0 && skippedFailed === 0) {
+      const msg = `Semua ${skippedLocked} pelamar terkunci verifikator lain.`;
+      setPreBookBackupInfo(msg, "error", detailTitle || msg);
     } else {
-      setPreBookBackupInfo("Backup tidak berisi cadangan valid.", "error");
+      const msg = `Gagal muat file (${skippedLocked} terkunci lain, ${skippedFailed} gagal).`;
+      setPreBookBackupInfo(msg, "error", detailTitle || msg);
     }
-    return { ok: false, ...stats };
+    return {
+      ok: false,
+      total: simple.total,
+      restored: 0,
+      skippedLocked,
+      skippedFailed,
+      skippedDuplicate,
+      skippedInvalid: simple.skippedInvalid,
+      failedDetails,
+      ...(fatalError ? { error: fatalError } : {}),
+    };
+  }
+
+  async function restorePreBookQueueFromFile(file) {
+    if (!file) {
+      return { ok: false, restored: 0, reason: "missing" };
+    }
+    let text = "";
+    try {
+      text = await readPreBookBackupFileText(file);
+    } catch (err) {
+      const msg = String(err?.message || err || "gagal membaca file");
+      setPreBookBackupInfo(`Gagal baca file: ${msg}`, "error");
+      return { ok: false, restored: 0, reason: "read_error", error: msg };
+    }
+    let parsed = null;
+    try {
+      parsed = JSON.parse(String(text || "").replace(/^\uFEFF/, ""));
+    } catch {
+      setPreBookBackupInfo("File backup bukan JSON valid.", "error");
+      return { ok: false, restored: 0, reason: "invalid_json" };
+    }
+    const raw = unwrapPreBookBackupPayload(parsed);
+    if (raw) {
+      if (raw.items.length === 0) {
+        setPreBookBackupInfo("File backup kosong (items[] tidak ada isi).", "error");
+        return { ok: false, restored: 0, reason: "empty" };
+      }
+      return applyPreBookSnapshotRestore(raw, { fromFile: true });
+    }
+    const simple = extractSimplePreBookList(parsed);
+    if (simple) {
+      return restoreSimplePreBookList(simple);
+    }
+    setPreBookBackupInfo("Format file tidak valid (butuh array [{id,...}] atau v:1).", "error");
+    return { ok: false, restored: 0, reason: "invalid_schema" };
   }
 
   async function clearPreBookBackupFromLocal() {
@@ -8651,6 +9094,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     if (!area) return false;
     try {
       await storageAreaRemove(area, PREBOOK_BACKUP_STORAGE_KEY);
+      setPreBookBackupDetail([]);
       renderPreBookBackupSummary({ exists: false });
       return true;
     } catch (err) {
@@ -8956,7 +9400,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         updateMultiTabBadge();
         schedulePreBookQueuePersist();
         const tid = await spawnPreLockStandbyTabFromWin(nextWin, {
-          fallbackCap: getValidCapturedSltaFilter(),
+          fallbackCap: getValidCapturedFilterForMode(nextWin.mode || autoMode),
           epoch,
         });
         if (tid) {
@@ -9085,6 +9529,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         apiBase: win.apiBase || fallbackCap?.apiBase || "",
         bookedAt,
         mode: runMode,
+        ...(runTargetJabatan ? { targetJabatan: runTargetJabatan } : {}),
+        ...(win.manualRestore ? { manualRestore: true } : {}),
         reclaimAttempts: Number(win.reclaimAttempts) || 0,
         nextReclaimAt: Number(win.nextReclaimAt) || 0,
         unlockedPendingReclaim: Boolean(win.unlockedPendingReclaim),
@@ -9392,7 +9838,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
               return;
             }
             const isValidDetail = entryMode === "s1" ? Boolean(st.isS1Detail) : Boolean(st.isSltaDetail);
-            if (!isValidDetail) {
+            const isManualRestore = Boolean(entry.preLockPayload?.manualRestore);
+            if (!isValidDetail && !isManualRestore) {
               const skipNik = String(
                 st.pageData?.nik ||
                   st.nik ||
@@ -9517,16 +9964,38 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             const applicantKey = String(
               st.applicantKey || nik || noRegister || entry.applicantKey || st.url || `tab:${tabId}`
             ).trim();
+            const effectiveMode =
+              !isValidDetail && isManualRestore
+                ? st.isS1Detail && !st.isSltaDetail
+                  ? "s1"
+                  : st.isSltaDetail && !st.isS1Detail
+                    ? "slta"
+                    : entryMode
+                : entryMode;
+            if (!isValidDetail && isManualRestore) {
+              const modeLabelTag = entryMode === "s1" ? "S-1 Umum" : "SLTA Umum";
+              const reasonClean = String(
+                st.pageData?.prodi ||
+                  (st.pageData?.formasi && st.pageData.formasi !== "Umum" ? st.pageData.formasi : "") ||
+                  st.pageData?.jabatan ||
+                  ""
+              ).trim();
+              const reasonTag = reasonClean ? ` (${reasonClean.slice(0, 60)})` : "";
+              setAutoSltaStatus(
+                `⚠️ [Restore File] Pelamar${reasonTag} bukan ${modeLabelTag} — tab dibiarkan terbuka (tidak di-unlock/ditutup otomatis).`
+              );
+            }
             const bookingSnapshot = normalizeBookingRecord(entry.preLockPayload, {
               nik,
               noRegister,
               bookedAt: Number(entry.bookedAt || entry.preLockPayload?.bookedAt || entry.preLockCreatedAt) || Date.now(),
+              mode: effectiveMode,
               source: "open_tab",
             });
             tabPool.set(tabId, {
               tabId,
               role: "detail",
-              mode: entryMode,
+              mode: effectiveMode,
               stage: "ocr_queued",
               nik,
               noRegister,
@@ -9537,7 +10006,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             enqueueSltaOcrTab(tabId, {
               prioritize: tabId === currentActiveTabId,
               pageData: st.pageData || null,
-              mode: entryMode,
+              mode: effectiveMode,
             });
             updateMultiTabBadge();
             return;
@@ -9829,6 +10298,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     globalThis.clearPreBookQueue = clearPreBookQueue;
     globalThis.backupPreBookQueueToLocal = backupPreBookQueueToLocal;
     globalThis.restorePreBookQueueFromLocal = restorePreBookQueueFromLocal;
+    globalThis.restorePreBookQueueFromFile = restorePreBookQueueFromFile;
     globalThis.clearPreBookBackupFromLocal = clearPreBookBackupFromLocal;
     globalThis.refreshPreBookBackupSummary = refreshPreBookBackupSummary;
     globalThis.PREBOOK_LOCK_DURATION_MS = PREBOOK_LOCK_DURATION_MS;
@@ -10116,9 +10586,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         await reconcileDetailTabsReturnedToList();
         await reconcilePreLockTabs();
         if (!autoSltaEnabled || !isMultiTabSltaActive()) return;
-        if (autoMode === "slta" && preBookQueue.length > 0) {
+        if (preBookQueue.length > 0) {
           prunePreBookQueue();
-          if (isPreBookSltaActive() && preBookQueue.some((it) => isPreBookItemDueForReclaim(it, Date.now()))) {
+          if (
+            autoMode === "slta" &&
+            isPreBookSltaActive() &&
+            preBookQueue.some((it) => isPreBookItemDueForReclaim(it, Date.now()))
+          ) {
             void reclaimDuePreBookItems();
           }
           if (standbyListUrl && tabPool.size < autoSltaStandbyTarget) {
@@ -11298,6 +11772,24 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       return;
     }
     if (msg?.type === "VERDOK_TRIGGER_QUICK_RECHECK") {
+      if (msg.isSupervisor === true && typeof globalThis.supScanTab === "function" && senderTabId !== null) {
+        Promise.resolve(globalThis.supScanTab(senderTabId))
+          .then((res) => {
+            sendResponse?.({
+              ok: Boolean(res?.ok !== false),
+              mode: "supervisi",
+              error: res?.ok === false ? String(res?.error || "Gagal scan ulang Supervisi.") : "",
+            });
+          })
+          .catch((err) => {
+            sendResponse?.({
+              ok: false,
+              mode: "supervisi",
+              error: String(err?.message || err || "Gagal scan ulang Supervisi."),
+            });
+          });
+        return true;
+      }
       const quickBtn = $("btnQuickSlta");
       if (quickBtn?.disabled) {
         sendResponse?.({ ok: false, reason: "busy", error: "Pengecekan sedang berjalan." });
@@ -11411,7 +11903,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       if (reasonShort) preLockLastFailureReason = reasonShort;
       preLockStatusText = `${prefix} Sweep #${msg.sweep || 1}/${msg.maxSweeps || 25}${genderTag} · ${cardsLabel}${reasonShort ? ` — ${reasonShort}` : ""}...`;
       setAutoSltaStatus(preLockStatusText);
-    } else if (msg?.type === "SSCASN_API_BONUS_LOCK_WON" && autoSltaEnabled) {
+    } else if (msg?.type === "SSCASN_API_BONUS_LOCK_WON" && autoSltaEnabled && !msg?.isSupervisor) {
       if (msg.mode && msg.mode !== autoMode) return;
       if (
         isMultiTabSltaActive() &&
@@ -12156,6 +12648,18 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   if ($("btnRestorePreBook")) {
     $("btnRestorePreBook").addEventListener("click", () => {
       void restorePreBookQueueFromLocal();
+    });
+  }
+  if ($("btnRestorePreBookFile") && $("preBookBackupFileInput")) {
+    $("btnRestorePreBookFile").addEventListener("click", () => {
+      $("preBookBackupFileInput").value = "";
+      $("preBookBackupFileInput").click?.();
+    });
+    $("preBookBackupFileInput").addEventListener("change", () => {
+      const input = $("preBookBackupFileInput");
+      const file = input.files?.[0];
+      input.value = "";
+      if (file) void restorePreBookQueueFromFile(file);
     });
   }
   if ($("btnClearPreBookBackup")) {
@@ -13104,3 +13608,3234 @@ function initSsoReloginPanel() {
 }
 
 init();
+
+// ==================== TAB 2: SUPERVISI CONTROLLER (VERSI MAIN) ====================
+// Supports:
+// - Mode API Langsung (POST /supervisor/filter + GET /supervisi-take-detail/{id})
+// - Standby Multi-Tab (2-10 tab)
+// - Booking Cadangan / Pre-Book Take-Detail untuk SLTA DAN S-1
+// - Backup / Restore (re-claim via supervisi-take-detail) & Lepas Semua (free-supervisi)
+// - Keputusan SETUJU / KOREKSI 100% manual (TIDAK pernah auto-submit /supervise)
+(function initSupervisiTab() {
+  if (!$("tab-supervisi")) return;
+
+  const SUP_SHORTCUTS_KEY = "supActionShortcuts";
+  const SUP_PREBOOK_QUEUE_KEY = "supPreBookQueueV1";
+  const SUP_PREBOOK_BACKUP_KEY = "supPreBookBackupV1";
+  const SUP_NIK_IMPORT_LIST_KEY = "supNikImportListV1";
+  const SUP_SHORTCUT_DEFAULTS = {
+    recheck: " ",
+    fillNote: "1",
+    inspectTranskrip: "z",
+    inspectLamaran: "x",
+    approveSetuju: "s",
+    requestKoreksi: "k",
+    confirmAction: "f",
+    exitOverlay: "escape",
+    unlockSupervisi: "escape",
+  };
+  const SUP_SHORTCUT_ITEMS = [
+    { key: "recheck", label: "↻ Cek Ulang", desc: "Cek ulang & arsir ulang (Scan)" },
+    { key: "fillNote", label: "📋 Catatan Koreksi", desc: "Isi atau salin Catatan Koreksi Supervisi" },
+    { key: "inspectTranskrip", label: "Rincian Transkrip / Nilai", desc: "Pilih pil Transkrip di Floating Inspector" },
+    { key: "inspectLamaran", label: "Rincian Surat Lamaran", desc: "Pilih pil Surat Lamaran di Floating Inspector" },
+    { key: "approveSetuju", label: "SETUJU", desc: "Klik tombol SETUJU (manual keypress)" },
+    { key: "requestKoreksi", label: "KOREKSI / Verif Ulang", desc: "Klik tombol VERIFIKASI ULANG / KOREKSI" },
+    { key: "confirmAction", label: "KONFIRM", desc: "Klik tombol konfirmasi di modal" },
+    { key: "exitOverlay", label: "Tutup Mode 2 PDF", desc: "Kembali ke halaman asli dari Mode 2 PDF" },
+    { key: "unlockSupervisi", label: "Buka Kunci Supervisi", desc: "Keluar dari halaman detail normal" },
+  ];
+  const SUP_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const SUP_LIST_URL_RE = /\/portal\/verification\/supervisor\/[^/?#]+\/?(?:[?#].*)?$/i;
+
+  // --- Supervisi Daily Counter (local date, deduplicated per applicant, storage-synced only) ---
+  const SUP_DAILY_COUNTER_STORAGE_KEY = "dailySupProcessedCounter";
+  const SUP_DAILY_COUNTER_MAX_ITEMS = 2000;
+  const SUP_DAILY_LOG_MAX_RENDERED_ROWS = 200;
+  const SUP_DAILY_MONTHS_ID = [
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+    "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+  ];
+
+  function getSupDailyDateKey(dateObj = new Date()) {
+    const d =
+      dateObj && typeof dateObj.getTime === "function" && !Number.isNaN(dateObj.getTime())
+        ? dateObj
+        : new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function formatSupDailyDateLabel(dateKey) {
+    const m = String(dateKey || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return String(dateKey || "—");
+    const monthIdx = Math.max(0, Math.min(11, Number(m[2]) - 1));
+    return `${Number(m[3])} ${SUP_DAILY_MONTHS_ID[monthIdx]} ${m[1]}`;
+  }
+
+  function buildSupDailyApplicantKey({ applicantKey = "", nik = "", noRegister = "", nama = "" } = {}) {
+    const cleanKey = String(applicantKey || "").trim();
+    if (cleanKey) return cleanKey;
+    const cleanNik = String(nik || "").trim();
+    if (cleanNik) return cleanNik;
+    const cleanReg = String(noRegister || "").trim();
+    if (cleanReg) return `reg:${cleanReg}`;
+    const cleanNama = String(nama || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (cleanNama) return `nama:${cleanNama}`;
+    return "";
+  }
+
+  function formatSupDailyLogTime(ts) {
+    const num = Number(ts || 0);
+    if (!Number.isFinite(num) || num <= 0) return "—";
+    const d = new Date(num);
+    if (Number.isNaN(d.getTime())) return "—";
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  function escapeSupCsvCell(val) {
+    const raw = String(val ?? "");
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  }
+
+  function normalizeSupCounterStatus(val) {
+    const s = String(val || "").trim().toUpperCase();
+    if (s === "KOREKSI") return "KOREKSI";
+    if (s === "SETUJU") return "SETUJU";
+    return "";
+  }
+
+  function normalizeSupVerifStatus(val) {
+    const s = String(val || "").trim().toUpperCase();
+    return s === "MS" || s === "TMS" ? s : "";
+  }
+
+  let supDailyCounterState = {
+    date: getSupDailyDateKey(),
+    items: {},
+    yesterday: null,
+  };
+  let supDailyResetArmedTimer = null;
+  let supDailyLogOpen = false;
+  let supDailyLogFilter = "ALL";
+  let supDailyLogQuery = "";
+
+  function ensureSupDailyCurrentDate(now = new Date()) {
+    const today = getSupDailyDateKey(now);
+    if (supDailyCounterState.date === today) return false;
+    const prevTotal = Object.keys(supDailyCounterState.items || {}).length;
+    if (prevTotal > 0 && supDailyCounterState.date) {
+      supDailyCounterState.yesterday = {
+        date: supDailyCounterState.date,
+        total: prevTotal,
+      };
+    }
+    supDailyCounterState.date = today;
+    supDailyCounterState.items = {};
+    return true;
+  }
+
+  function saveSupDailyCounterState() {
+    try {
+      chrome.storage?.local?.set?.({
+        [SUP_DAILY_COUNTER_STORAGE_KEY]: {
+          date: supDailyCounterState.date,
+          items: supDailyCounterState.items,
+          yesterday: supDailyCounterState.yesterday,
+        },
+      });
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function pruneSupDailyCounterItems() {
+    const keys = Object.keys(supDailyCounterState.items || {});
+    if (keys.length <= SUP_DAILY_COUNTER_MAX_ITEMS) return;
+    const sorted = keys.sort(
+      (a, b) => Number(supDailyCounterState.items[a]?.at || 0) - Number(supDailyCounterState.items[b]?.at || 0)
+    );
+    const removeCount = sorted.length - SUP_DAILY_COUNTER_MAX_ITEMS;
+    for (let i = 0; i < removeCount; i += 1) {
+      delete supDailyCounterState.items[sorted[i]];
+    }
+  }
+
+  function getSupDailyLogEntries({ filter = "ALL", query = "" } = {}, now = new Date()) {
+    ensureSupDailyCurrentDate(now);
+    const normFilter = filter === "SETUJU" || filter === "KOREKSI" ? filter : "ALL";
+    const normQuery = String(query || "").trim().toLowerCase();
+    const rows = [];
+    for (const [key, entry] of Object.entries(supDailyCounterState.items || {})) {
+      if (!key || !entry || typeof entry !== "object") continue;
+      const status = normalizeSupCounterStatus(entry.status);
+      if (!status) continue;
+      const mode = entry.mode === "s1" ? "s1" : "slta";
+      const verifStatus = normalizeSupVerifStatus(entry.verifStatus);
+      const at = Number(entry.at || 0);
+      if (normFilter !== "ALL" && status !== normFilter) continue;
+      if (normQuery) {
+        const timeStr = formatSupDailyLogTime(at).toLowerCase();
+        const modeLabel = mode === "s1" ? "s-1 s1" : "slta";
+        const verifLabel = verifStatus ? `v:${verifStatus.toLowerCase()} ${verifStatus.toLowerCase()}` : "";
+        const hay = `${key.toLowerCase()} ${timeStr} ${status.toLowerCase()} ${verifLabel} ${modeLabel}`;
+        if (!hay.includes(normQuery)) continue;
+      }
+      rows.push({ key, status, mode, verifStatus, at });
+    }
+    rows.sort((a, b) => (b.at - a.at) || a.key.localeCompare(b.key));
+    return rows;
+  }
+
+  function buildSupDailyCounterCsv(entries = [], dateKey = supDailyCounterState.date) {
+    const lines = ["tanggal,jam,key,status,verifikator,mode"];
+    for (const row of entries) {
+      lines.push(
+        [
+          escapeSupCsvCell(dateKey),
+          escapeSupCsvCell(formatSupDailyLogTime(row.at)),
+          escapeSupCsvCell(row.key),
+          escapeSupCsvCell(row.status),
+          escapeSupCsvCell(row.verifStatus || ""),
+          escapeSupCsvCell(row.mode === "s1" ? "S-1" : "SLTA"),
+        ].join(",")
+      );
+    }
+    return lines.join("\r\n");
+  }
+
+  function renderSupDailyCounterLog(now = new Date()) {
+    const panelEl = $("supDailyCounterLogPanel");
+    const toggleBtn = $("supBtnToggleDailyLog");
+    if (toggleBtn) {
+      toggleBtn.setAttribute?.("aria-expanded", supDailyLogOpen ? "true" : "false");
+      toggleBtn.textContent = supDailyLogOpen ? "Tutup Log" : "Log";
+    }
+    if (panelEl) {
+      panelEl.classList.toggle("hidden", !supDailyLogOpen);
+    }
+    const filterBtns =
+      typeof document?.querySelectorAll === "function"
+        ? document.querySelectorAll(".sup-daily-log-filter")
+        : [];
+    for (const btn of filterBtns) {
+      const val = btn.dataset?.supFilter || "ALL";
+      btn.classList?.toggle?.("active", val === supDailyLogFilter);
+    }
+    if (!supDailyLogOpen) return [];
+
+    const allEntries = getSupDailyLogEntries({ filter: "ALL", query: "" }, now);
+    const filtered = getSupDailyLogEntries({ filter: supDailyLogFilter, query: supDailyLogQuery }, now);
+    const countEl = $("supDailyLogCount");
+    const listEl = $("supDailyLogList");
+
+    if (countEl) {
+      if (allEntries.length === 0) {
+        countEl.textContent = "Belum ada keputusan supervisi hari ini.";
+      } else if (supDailyLogFilter !== "ALL" || String(supDailyLogQuery || "").trim()) {
+        countEl.textContent = `Menampilkan ${filtered.length} dari ${allEntries.length} entri (terbaru di atas)`;
+      } else {
+        countEl.textContent = `${allEntries.length} entri hari ini (terbaru di atas) • klik NIK untuk salin`;
+      }
+    }
+
+    if (listEl && typeof document?.createElement === "function") {
+      listEl.textContent = "";
+      if (filtered.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "daily-log-empty";
+        empty.textContent =
+          allEntries.length === 0
+            ? "Belum ada pelamar yang disupervisi hari ini."
+            : "Tidak ada entri yang cocok dengan filter/pencarian.";
+        listEl.appendChild(empty);
+        return filtered;
+      }
+
+      const slice = filtered.slice(0, SUP_DAILY_LOG_MAX_RENDERED_ROWS);
+      for (const item of slice) {
+        const row = document.createElement("div");
+        row.className = "daily-log-row";
+        row.setAttribute?.("role", "listitem");
+
+        const keyEl = document.createElement("span");
+        keyEl.className = "daily-log-key";
+        keyEl.textContent = item.key;
+        keyEl.title = `Klik untuk salin: ${item.key}`;
+        keyEl.addEventListener?.("click", () => {
+          try {
+            if (typeof navigator?.clipboard?.writeText === "function") {
+              Promise.resolve(navigator.clipboard.writeText(item.key))
+                .then(() => {
+                  if (typeof showToast === "function") showToast(`Disalin: ${item.key}`);
+                })
+                .catch(() => {});
+            }
+          } catch {
+            // ignore clipboard errors
+          }
+        });
+
+        const right = document.createElement("span");
+        right.className = "daily-log-meta-right";
+
+        const modeEl = document.createElement("span");
+        modeEl.className = "daily-log-mode";
+        modeEl.textContent = item.mode === "s1" ? "S-1" : "SLTA";
+        right.appendChild(modeEl);
+
+        if (item.verifStatus) {
+          const verifEl = document.createElement("span");
+          verifEl.className = `daily-log-verif ${item.verifStatus === "TMS" ? "is-tms" : "is-ms"}`;
+          verifEl.textContent = `V:${item.verifStatus}`;
+          verifEl.title = `Keputusan Verifikator sebelumnya: ${item.verifStatus}`;
+          right.appendChild(verifEl);
+        }
+
+        const badgeEl = document.createElement("span");
+        badgeEl.className = `daily-log-badge ${item.status === "KOREKSI" ? "is-tms" : "is-ms"}`;
+        badgeEl.textContent = item.status;
+
+        const timeEl = document.createElement("span");
+        timeEl.className = "daily-log-time";
+        timeEl.textContent = formatSupDailyLogTime(item.at);
+
+        right.appendChild(badgeEl);
+        right.appendChild(timeEl);
+        row.appendChild(keyEl);
+        row.appendChild(right);
+        listEl.appendChild(row);
+      }
+
+      if (filtered.length > slice.length) {
+        const more = document.createElement("div");
+        more.className = "daily-log-more";
+        more.textContent = `…dan ${filtered.length - slice.length} entri lainnya. Gunakan pencarian atau export CSV.`;
+        listEl.appendChild(more);
+      }
+    }
+    return filtered;
+  }
+
+  function setSupDailyLogOpen(open, now = new Date()) {
+    supDailyLogOpen = Boolean(open);
+    return renderSupDailyCounterLog(now);
+  }
+
+  function exportSupDailyCounterCsv(now = new Date()) {
+    ensureSupDailyCurrentDate(now);
+    const entries = getSupDailyLogEntries({ filter: supDailyLogFilter, query: supDailyLogQuery }, now);
+    if (entries.length === 0) {
+      if (typeof showToast === "function") showToast("Tidak ada data log supervisi untuk diexport.");
+      return false;
+    }
+    const csv = `\uFEFF${buildSupDailyCounterCsv(entries, supDailyCounterState.date)}`;
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `verdok-supervisi-counter-log-${supDailyCounterState.date}.csv`;
+    document.body?.appendChild?.(a);
+    a.click?.();
+    a.remove?.();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (typeof showToast === "function") {
+      showToast(`Export CSV Supervisi (${entries.length} entri) selesai.`);
+    }
+    return true;
+  }
+
+  function getSupDailyCounterStats(now = new Date()) {
+    ensureSupDailyCurrentDate(now);
+    let total = 0;
+    let setuju = 0;
+    let koreksi = 0;
+    let slta = 0;
+    let s1 = 0;
+    for (const entry of Object.values(supDailyCounterState.items || {})) {
+      if (!entry || typeof entry !== "object") continue;
+      const status = normalizeSupCounterStatus(entry.status);
+      if (!status) continue;
+      total += 1;
+      if (status === "KOREKSI") koreksi += 1;
+      else setuju += 1;
+      if (entry.mode === "s1") s1 += 1;
+      else slta += 1;
+    }
+    return {
+      date: supDailyCounterState.date,
+      total,
+      setuju,
+      koreksi,
+      slta,
+      s1,
+      yesterday: supDailyCounterState.yesterday,
+    };
+  }
+
+  function renderSupDailyCounter(now = new Date()) {
+    const stats = getSupDailyCounterStats(now);
+    const dateEl = $("supDailyCounterDate");
+    const totalEl = $("supDailyCounterTotal");
+    const setujuEl = $("supDailyCounterSetuju");
+    const koreksiEl = $("supDailyCounterKoreksi");
+    const metaEl = $("supDailyCounterMeta");
+    const resetBtn = $("supBtnResetDailyCounter");
+
+    if (dateEl) dateEl.textContent = formatSupDailyDateLabel(stats.date);
+    if (totalEl) totalEl.textContent = String(stats.total);
+    if (setujuEl) setujuEl.textContent = `${stats.setuju} SETUJU`;
+    if (koreksiEl) koreksiEl.textContent = `${stats.koreksi} KOREKSI`;
+    if (resetBtn) {
+      resetBtn.classList.toggle("hidden", stats.total === 0);
+    }
+    if (metaEl) {
+      const parts = [];
+      if (stats.slta > 0 || stats.s1 > 0) {
+        parts.push(`SLTA: ${stats.slta} • S-1: ${stats.s1}`);
+      }
+      if (stats.yesterday?.total > 0) {
+        parts.push(`Kemarin: ${stats.yesterday.total}`);
+      }
+      if (parts.length > 0) {
+        metaEl.textContent = parts.join("  |  ");
+        metaEl.classList.remove("hidden");
+      } else {
+        metaEl.textContent = "";
+        metaEl.classList.add("hidden");
+      }
+    }
+    renderSupDailyCounterLog(now);
+    return stats;
+  }
+
+  function recordSupDailyProcessed(payload = {}, now = new Date()) {
+    const rolledOver = ensureSupDailyCurrentDate(now);
+    const key = buildSupDailyApplicantKey(payload);
+    const status = normalizeSupCounterStatus(payload.status);
+    if (!key || !status) {
+      if (rolledOver) saveSupDailyCounterState();
+      return renderSupDailyCounter(now);
+    }
+    const mode = payload.mode === "s1" ? "s1" : "slta";
+    const prev = supDailyCounterState.items[key];
+    const verifStatus =
+      normalizeSupVerifStatus(payload.verifStatus) ||
+      normalizeSupVerifStatus(prev?.verifStatus) ||
+      "";
+    const ts =
+      now && typeof now.getTime === "function" && !Number.isNaN(now.getTime())
+        ? now.getTime()
+        : Date.now();
+    supDailyCounterState.items[key] = {
+      status,
+      mode,
+      ...(verifStatus ? { verifStatus } : {}),
+      at: ts,
+      source: "submit",
+    };
+    pruneSupDailyCounterItems();
+    saveSupDailyCounterState();
+    return renderSupDailyCounter(now);
+  }
+
+  function resetSupDailyCounter(now = new Date()) {
+    ensureSupDailyCurrentDate(now);
+    supDailyCounterState.items = {};
+    saveSupDailyCounterState();
+    return renderSupDailyCounter(now);
+  }
+
+  function loadSupDailyCounterFromStorage(raw, now = new Date()) {
+    const today = getSupDailyDateKey(now);
+    const rawDate = typeof raw?.date === "string" ? raw.date.trim() : "";
+    const rawItems =
+      raw?.items && typeof raw.items === "object" && !Array.isArray(raw.items) ? raw.items : {};
+    const rawYesterday =
+      raw?.yesterday && typeof raw.yesterday === "object" && Number(raw.yesterday.total) > 0
+        ? { date: String(raw.yesterday.date || ""), total: Number(raw.yesterday.total) }
+        : null;
+
+    if (rawDate === today) {
+      const cleanItems = {};
+      for (const [k, v] of Object.entries(rawItems)) {
+        if (!k || !v || typeof v !== "object") continue;
+        const status = normalizeSupCounterStatus(v.status);
+        if (!status) continue;
+        const verifStatus = normalizeSupVerifStatus(v.verifStatus);
+        cleanItems[k] = {
+          status,
+          mode: v.mode === "s1" ? "s1" : "slta",
+          ...(verifStatus ? { verifStatus } : {}),
+          at: Number(v.at || 0),
+        };
+      }
+      supDailyCounterState = { date: today, items: cleanItems, yesterday: rawYesterday };
+      pruneSupDailyCounterItems();
+    } else {
+      const prevTotal = Object.keys(rawItems).filter((k) => {
+        const v = rawItems[k];
+        return v && typeof v === "object" && Boolean(normalizeSupCounterStatus(v.status));
+      }).length;
+      const yesterday =
+        prevTotal > 0 && rawDate ? { date: rawDate, total: prevTotal } : rawYesterday;
+      supDailyCounterState = { date: today, items: {}, yesterday };
+      saveSupDailyCounterState();
+    }
+    return renderSupDailyCounter(now);
+  }
+
+  const SUP_OPENING_GUARD_MS = 6000;
+  let supMode = "slta"; // "slta" | "s1"
+  let supS1Jabatan = "ALL_S1";
+  let supStatusFilter = "ALL"; // "ALL" | "FINISH_MS" | "FINISH_TMS"
+  let supPickOrder = "random"; // "random" | "top" | "bottom"
+  let supStartUrl = "";
+  let supAutoEnabled = false;
+  let supAutoTimer = null;
+  let supAutoBusy = false;
+  let supScanBusy = false;
+  let supApiDirectEnabled = false;
+  let supMultiTabEnabled = false;
+  let supStandbyCount = 4;
+  let supPreBookEnabled = false;
+  let supPreBookCount = 3;
+  let supOcrKtp = true;
+  let supOcrTranskrip = true;
+  let supOcrLamaran = true;
+  let supAutoHighlight = true;
+  let supSkipClosed = true;
+  let supNotifSound = true;
+  let supHandledDetailKey = "";
+  let supLastActiveTabId = null;
+  let supLastVerifStatus = "";
+  let supLastFindings = [];
+  let supLastConclusion = null;
+  let supFilterApplyCooldownUntil = 0;
+  let supLastFilterSig = "";
+
+  // API Direct & Pre-Book Booking State (isolated from Tab 1!)
+  let supFilterReq = null; // { url, bodyText, contentType, capturedAt }
+  let supApiBase = "";
+  let supFilterResponseTemplate = "[]";
+  let supPreBookInFlight = false;
+  let supPreBookFreeBusy = false;
+  let supPreBookRestoreBusy = false;
+  let supPreBookCooldownUntil = 0;
+  let supHandoffSeq = 0;
+  const supPreBookQueue = [];
+  let supNikImportList = [];
+  let supNikImportBusy = false;
+  let supNikImportCooldownUntil = 0;
+  let supNikImportDetailLines = [];
+
+  const supSkippedNiks = new Set();
+  const supSkippedRegs = new Set();
+  const supTabPool = new Map();
+  const supTabResultsCache = new Map();
+  const supOcrQueue = [];
+  let supOcrQueueRunning = false;
+  let supActiveRoamTabId = null;
+  let supStandbyWindowId = null;
+  let supStandbyListUrl = "";
+  let supSpawningTabPromise = null;
+  let supSessionEpoch = 0;
+  let supShortcuts = { ...SUP_SHORTCUT_DEFAULTS };
+  let supRecordingField = null;
+
+  function supUpdateApiDirectBadge() {
+    const badge = $("supApiDirectBadge");
+    if (!badge) return;
+    if (!supApiDirectEnabled) {
+      badge.classList.add("hidden");
+      badge.textContent = "";
+      return;
+    }
+    badge.textContent = supFilterReq ? "siap" : "tunggu filter";
+    badge.classList.remove("hidden");
+  }
+
+  function supGetItemVerifStatus(item) {
+    const w = item?.winningItem || item || {};
+    const raw = [
+      w.statusVerifikasi,
+      w.statusVerif,
+      w.hasilVerifikasi,
+      w.status,
+      w.verifikasiStatus,
+      w.status_verifikasi,
+    ]
+      .filter((v) => v !== null && v !== undefined)
+      .map((v) => (typeof v === "object" ? String(v.nama || v.label || v.code || "") : String(v)))
+      .join(" ")
+      .replace(/\u00a0/g, " ")
+      .toUpperCase();
+    if (/FINISH_TMS|\bTMS\b|TIDAK\s+MEMENUHI\s+SYARAT|TIDAK\s+LULUS/.test(raw)) return "TMS";
+    if (/FINISH_MS|\bMS\b|MEMENUHI\s+SYARAT|\bLULUS\b/.test(raw)) return "MS";
+    return "";
+  }
+
+  function supQueueItemMatchesCurrentMode(item) {
+    if (!item || !item.id || !item.responseText) return false;
+    if (item.nik && supSkippedNiks.has(item.nik)) return false;
+    if (item.noRegister && supSkippedRegs.has(item.noRegister)) return false;
+    for (const entry of supTabPool.values()) {
+      if (item.nik && entry?.nik === item.nik) return false;
+      if (item.noRegister && entry?.noRegister === item.noRegister) return false;
+    }
+    if (item.manualNikImport) return true;
+    const itemMode = item.mode === "s1" ? "s1" : "slta";
+    if (itemMode !== supMode) return false;
+    if (supStatusFilter !== "ALL") {
+      const iSt = String(item.statusFilter || "ALL").toUpperCase();
+      if (iSt === "FINISH_MS" && supStatusFilter !== "FINISH_MS") return false;
+      if (iSt === "FINISH_TMS" && supStatusFilter !== "FINISH_TMS") return false;
+      if (iSt === "ALL") {
+        const vSt = supGetItemVerifStatus(item);
+        if (supStatusFilter === "FINISH_MS" && vSt && vSt !== "MS") return false;
+        if (supStatusFilter === "FINISH_TMS" && vSt && vSt !== "TMS") return false;
+      }
+    }
+    if (supMode === "s1" && supS1Jabatan && supS1Jabatan !== "ALL_S1") {
+      const itemJab = String(
+        item.targetJabatan ||
+          item.winningItem?.jabatanNama ||
+          item.winningItem?.jabatan ||
+          item.winningItem?.formasiJabatan ||
+          ""
+      ).trim();
+      if (itemJab && itemJab !== "ALL_S1" && itemJab.toLowerCase() !== supS1Jabatan.toLowerCase()) {
+        if (!itemJab.toLowerCase().includes(supS1Jabatan.toLowerCase())) return false;
+      }
+    }
+    return true;
+  }
+
+  function supCountMatchingQueue() {
+    let count = 0;
+    for (const item of supPreBookQueue) {
+      if (supQueueItemMatchesCurrentMode(item)) count += 1;
+    }
+    return count;
+  }
+
+  function supCountManualNikQueue() {
+    let count = 0;
+    for (const item of supPreBookQueue) {
+      if (item?.manualNikImport && supQueueItemMatchesCurrentMode(item)) count += 1;
+    }
+    return count;
+  }
+
+  function supPopNextMatchingQueueItem() {
+    let idx = supPreBookQueue.findIndex((it) => it?.manualNikImport && supQueueItemMatchesCurrentMode(it));
+    if (idx < 0) {
+      idx = supPreBookQueue.findIndex((it) => supQueueItemMatchesCurrentMode(it));
+    }
+    if (idx < 0) return null;
+    const [item] = supPreBookQueue.splice(idx, 1);
+    supPersistPreBookQueue();
+    supUpdatePreBookUi();
+    return item;
+  }
+
+  function supPushPreBookItem(raw) {
+    if (!raw || typeof raw !== "object") return false;
+    const id = String(raw.id || "").trim();
+    const responseText = typeof raw.responseText === "string" ? raw.responseText : "";
+    const winningItem = raw.winningItem && typeof raw.winningItem === "object" ? raw.winningItem : null;
+    if (!id || !responseText || !winningItem) return false;
+    const nik = String(raw.nik || "").trim();
+    const noRegister = String(raw.noRegister || "").trim();
+    const existingIdx = supPreBookQueue.findIndex(
+      (x) => x.id === id || (nik && x.nik === nik) || (noRegister && x.noRegister === noRegister)
+    );
+    const entry = {
+      id,
+      nik,
+      noRegister,
+      nama: String(raw.nama || "").trim(),
+      winningItem,
+      responseText,
+      filterResponseTemplate: String(raw.filterResponseTemplate || supFilterResponseTemplate || "[]"),
+      filterReq: raw.filterReq || supFilterReq || null,
+      apiBase: String(raw.apiBase || supApiBase || ""),
+      bookedAt: Number(raw.bookedAt) > 0 ? Number(raw.bookedAt) : Date.now(),
+      mode: raw.mode === "s1" ? "s1" : raw.mode === "slta" ? "slta" : supMode,
+      targetJabatan:
+        raw.mode === "s1" || (!raw.mode && supMode === "s1")
+          ? String(raw.targetJabatan || supS1Jabatan || "ALL_S1")
+          : "",
+      statusFilter: String(raw.statusFilter || supStatusFilter || "ALL").toUpperCase(),
+      ...(raw.manualNikImport ? { manualNikImport: true } : {}),
+      isSupervisor: true,
+    };
+    if (existingIdx >= 0) {
+      supPreBookQueue[existingIdx] = entry;
+    } else {
+      supPreBookQueue.push(entry);
+    }
+    supPreBookQueue.sort(
+      (a, b) =>
+        (b.manualNikImport ? 1 : 0) - (a.manualNikImport ? 1 : 0) ||
+        (Number(a.bookedAt) || 0) - (Number(b.bookedAt) || 0)
+    );
+    supPersistPreBookQueue();
+    supUpdatePreBookUi();
+    return true;
+  }
+
+  function supPersistPreBookQueue() {
+    try {
+      chrome.storage?.local?.set?.({ [SUP_PREBOOK_QUEUE_KEY]: supPreBookQueue.slice() });
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function supPersistNikImportList() {
+    try {
+      chrome.storage?.local?.set?.({ [SUP_NIK_IMPORT_LIST_KEY]: supNikImportList.slice() });
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function supSetNikImportDetail(lines = []) {
+    supNikImportDetailLines = Array.isArray(lines) ? lines.filter(Boolean) : [];
+    const el = $("supNikImportDetail");
+    if (!el) return;
+    if (supNikImportDetailLines.length === 0) {
+      el.classList.add("hidden");
+      el.textContent = "";
+      return;
+    }
+    el.textContent = supNikImportDetailLines.join("\n");
+    el.classList.remove("hidden");
+  }
+
+  function supSetNikImportInfo(text, tone = "", title = "") {
+    const el = $("supNikImportInfo");
+    if (!el) return;
+    el.textContent = String(text || "");
+    el.classList.remove("is-ok", "is-error");
+    if (tone === "ok") el.classList.add("is-ok");
+    else if (tone === "error") el.classList.add("is-error");
+    if (title) el.title = String(title);
+    else el.title = String(text || "");
+  }
+
+  function supSplitCsvLine(line, delimiter = ",") {
+    const cols = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delimiter && !inQuotes) {
+        cols.push(cur);
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    cols.push(cur);
+    return cols;
+  }
+
+  function supNormalizeNikToken(raw) {
+    let s = String(raw ?? "").trim();
+    if (!s) return "";
+    // Strip Excel/Calc safe text wrappers like ="3272...", =3272..., or '3272...
+    s = s.replace(/^=\s*"?(.*?)"?\s*$/, "$1").replace(/^'+/, "").replace(/^"(.*)"$/, "$1").trim();
+    const digits = s.replace(/\s+/g, "");
+    if (/^\d{16}$/.test(digits)) return digits;
+    return "";
+  }
+
+  function supParseNikListText(text) {
+    const cleaned = String(text || "").replace(/^\uFEFF/, "").trim();
+    if (!cleaned) return { niks: [], duplicateCount: 0, invalidCount: 0 };
+    const seen = new Set();
+    const niks = [];
+    let duplicateCount = 0;
+    let invalidCount = 0;
+    const pushCandidate = (rawVal, countInvalid = true) => {
+      const nik = supNormalizeNikToken(rawVal);
+      if (!nik) {
+        if (countInvalid && String(rawVal ?? "").trim()) invalidCount += 1;
+        return;
+      }
+      if (seen.has(nik)) {
+        duplicateCount += 1;
+        return;
+      }
+      seen.add(nik);
+      niks.push(nik);
+    };
+
+    if (cleaned.startsWith("[") || cleaned.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(cleaned);
+        let arr = null;
+        if (Array.isArray(parsed)) arr = parsed;
+        else if (parsed && typeof parsed === "object") {
+          if (Array.isArray(parsed.niks)) arr = parsed.niks;
+          else if (Array.isArray(parsed.items)) arr = parsed.items;
+          else if (Array.isArray(parsed.data)) arr = parsed.data;
+        }
+        if (arr) {
+          for (const row of arr) {
+            if (typeof row === "string" || typeof row === "number") {
+              pushCandidate(row, true);
+            } else if (row && typeof row === "object") {
+              pushCandidate(row.nik ?? row.NIK ?? row.pendaftarId?.nik ?? row.pendaftar?.nik ?? "", true);
+            } else {
+              invalidCount += 1;
+            }
+          }
+          return { niks, duplicateCount, invalidCount };
+        }
+      } catch {
+        // Fall through to plain text/CSV parser
+      }
+    }
+
+    const lines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) return { niks: [], duplicateCount: 0, invalidCount: 0 };
+
+    const first = lines[0];
+    const delim = first.includes("\t") ? "\t" : first.includes(";") ? ";" : ",";
+    const headerCols = supSplitCsvLine(first, delim).map((c) => c.trim().replace(/^"(.*)"$/, "$1").toLowerCase());
+    const nikColIdx = headerCols.findIndex((c) => c === "nik" || c === "no_nik" || c === "nik_pendaftar");
+    if (nikColIdx >= 0 && headerCols.length >= 1) {
+      for (let i = 1; i < lines.length; i += 1) {
+        const cols = supSplitCsvLine(lines[i], delim);
+        pushCandidate(cols[nikColIdx] ?? "", true);
+      }
+      return { niks, duplicateCount, invalidCount };
+    }
+
+    for (const line of lines) {
+      const tokens = line.split(/[,\s;|]+/).map((t) => t.trim()).filter(Boolean);
+      const foundOnLine = [];
+      for (const tok of tokens) {
+        const nik = supNormalizeNikToken(tok);
+        if (nik) foundOnLine.push(nik);
+      }
+      if (foundOnLine.length > 0) {
+        for (const nik of foundOnLine) pushCandidate(nik, false);
+      } else if (!/^(nik|nomor|no\.?\s*nik|pendaftar|nama)$/i.test(line)) {
+        invalidCount += 1;
+      }
+    }
+    return { niks, duplicateCount, invalidCount };
+  }
+
+  function supIsNikAlreadyActive(nik) {
+    const clean = String(nik || "").trim();
+    if (!clean) return false;
+    if (supSkippedNiks.has(clean)) return true;
+    for (const entry of supTabPool.values()) {
+      if (entry?.nik === clean) return true;
+    }
+    for (const q of supPreBookQueue) {
+      if (q?.nik === clean) return true;
+    }
+    return false;
+  }
+
+  function supGetPendingNikItems() {
+    return supNikImportList.filter(
+      (it) => it && it.status === "pending" && it.nik && !supIsNikAlreadyActive(it.nik)
+    );
+  }
+
+  function supCountPendingNiks() {
+    return supGetPendingNikItems().length;
+  }
+
+  function supUpdateNikImportUi() {
+    const btnRun = $("supBtnRunNikImport");
+    const btnClear = $("supBtnClearNikList");
+    const total = supNikImportList.length;
+    if (btnRun) btnRun.classList.toggle("hidden", total === 0 || supCountPendingNiks() === 0);
+    if (btnClear) btnClear.classList.toggle("hidden", total === 0);
+    if (btnRun) btnRun.disabled = supNikImportBusy;
+    if (total === 0) {
+      supSetNikImportInfo("List NIK: belum ada");
+      return;
+    }
+    const pending = supCountPendingNiks();
+    const booked = supNikImportList.filter((it) => it.status === "booked").length;
+    const missing = supNikImportList.filter((it) => it.status === "not_found").length;
+    const locked = supNikImportList.filter((it) => it.status === "locked").length;
+    const failed = supNikImportList.filter((it) => it.status === "failed").length;
+    const parts = [];
+    if (pending > 0) parts.push(`${pending} siap`);
+    if (booked > 0) parts.push(`${booked} booked`);
+    if (missing > 0) parts.push(`${missing} tdk ada`);
+    if (locked > 0) parts.push(`${locked} terkunci`);
+    if (failed > 0) parts.push(`${failed} gagal`);
+    const tone = booked > 0 || pending > 0 ? "ok" : "error";
+    supSetNikImportInfo(`List NIK (${total}): ${parts.join(", ")}`, tone);
+  }
+
+  async function supLoadNikFile(file) {
+    if (!file) return { ok: false, count: 0 };
+    let text = "";
+    try {
+      if (typeof file.text === "function") {
+        text = await file.text();
+      } else if (typeof FileReader === "function") {
+        text = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(reader.error || new Error("gagal membaca file"));
+          reader.readAsText(file);
+        });
+      } else {
+        throw new Error("Browser tidak mendukung baca file");
+      }
+    } catch (err) {
+      supSetNikImportInfo(`Gagal baca file NIK: ${err?.message || err}`, "error");
+      return { ok: false, count: 0, error: String(err?.message || err) };
+    }
+    const parsed = supParseNikListText(text);
+    supSetNikImportDetail([]);
+    if (parsed.niks.length === 0) {
+      supSetNikImportInfo("Tidak ada NIK 16 digit valid di file.", "error");
+      return { ok: false, count: 0, invalidCount: parsed.invalidCount };
+    }
+    supNikImportList = parsed.niks.map((nik) => ({ nik, status: "pending", id: "", nama: "", message: "" }));
+    supNikImportCooldownUntil = 0;
+    supPersistNikImportList();
+    supUpdateNikImportUi();
+    const extra = [];
+    if (parsed.duplicateCount > 0) extra.push(`${parsed.duplicateCount} duplikat`);
+    if (parsed.invalidCount > 0) extra.push(`${parsed.invalidCount} invalid`);
+    const suffix = extra.length > 0 ? ` (${extra.join(", ")})` : "";
+    supSetNikImportInfo(`List NIK siap: ${parsed.niks.length} NIK${suffix}`, "ok");
+    // Langsung booking data dari list NIK yang baru di-upload!
+    void supProcessNikImportBatch({ source: "manual" });
+    return {
+      ok: true,
+      count: parsed.niks.length,
+      duplicateCount: parsed.duplicateCount,
+      invalidCount: parsed.invalidCount,
+    };
+  }
+
+  async function supProcessNikImportBatch({ limit = Infinity, source = "manual", hostTabIdOverride = null } = {}) {
+    if (supNikImportBusy) return { ok: false, booked: 0, reason: "busy" };
+    if (source !== "manual" && Date.now() < supNikImportCooldownUntil) {
+      return { ok: false, booked: 0, reason: "cooldown" };
+    }
+    // Skip items already active in pool/queue/skipped
+    let skippedActive = 0;
+    for (const it of supNikImportList) {
+      if (it.status === "pending" && supIsNikAlreadyActive(it.nik)) {
+        const inQueue = supPreBookQueue.some((q) => q?.nik === it.nik);
+        it.status = inQueue ? "booked" : "skipped";
+        skippedActive += 1;
+      }
+    }
+    const pending = supGetPendingNikItems();
+    const targets = Number.isFinite(limit) ? pending.slice(0, Math.max(0, limit)) : pending.slice();
+    if (targets.length === 0) {
+      if (skippedActive > 0) {
+        supPersistNikImportList();
+        supUpdateNikImportUi();
+      }
+      return { ok: false, booked: 0, reason: "empty" };
+    }
+
+    const hostTabId = hostTabIdOverride || (await supFindAnySupervisorListTabId()) || supLastActiveTabId;
+    if (!hostTabId) {
+      supSetNikImportInfo("Buka tab Supervisor SSCASN dulu untuk proses NIK.", "error");
+      return { ok: false, booked: 0, reason: "no_host_tab" };
+    }
+
+    supNikImportBusy = true;
+    supUpdateNikImportUi();
+    const CHUNK_SIZE = source === "manual" ? 10 : Math.min(5, targets.length);
+    let bookedCount = 0;
+    let processed = 0;
+    let fatalError = "";
+    const detailLines = source === "manual" ? [] : supNikImportDetailLines.slice();
+    const byNikObj = new Map(supNikImportList.map((it) => [it.nik, it]));
+
+    try {
+      const ready = await supEnsureContentScript(hostTabId);
+      if (!ready) {
+        fatalError = "Tab Supervisor belum siap (tekan F5).";
+        return { ok: false, booked: 0, error: fatalError };
+      }
+      for (let offset = 0; offset < targets.length; offset += CHUNK_SIZE) {
+        const chunk = targets.slice(offset, offset + CHUNK_SIZE);
+        const chunkNiks = chunk.map((it) => it.nik);
+        supSetNikImportInfo(`🎯 Mencari NIK ${processed + 1}-${processed + chunk.length}/${targets.length}...`, "ok");
+
+        const lookupRes = await supSendTabMsg(hostTabId, {
+          type: "SUP_LOOKUP_BY_NIK",
+          isSupervisor: true,
+          apiBase: supApiBase || "",
+          filterReq: supFilterReq || null,
+          concurrency: 2,
+          timeoutMs: 25000,
+          niks: chunkNiks,
+        }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+
+        if (!lookupRes?.ok || !Array.isArray(lookupRes.results)) {
+          fatalError = lookupRes?.code === "no_auth"
+            ? "Token SSCASN belum siap (refresh tab Supervisor)."
+            : String(lookupRes?.error || "gagal lookup byNik");
+          supNikImportCooldownUntil = Date.now() + 8000;
+          break;
+        }
+
+        const lookupByNik = new Map();
+        for (const r of lookupRes.results) {
+          if (r?.nik) lookupByNik.set(String(r.nik), r);
+        }
+
+        const toLock = [];
+        for (const row of chunk) {
+          const entry = byNikObj.get(row.nik);
+          const lr = lookupByNik.get(row.nik);
+          if (lr?.isFatal) {
+            fatalError = lr.status ? `HTTP ${lr.status} dari SSCASN` : String(lr.message || "akses ditolak");
+            supNikImportCooldownUntil = Date.now() + 15000;
+            continue;
+          }
+          if (!lr?.ok || !lr.found || !lr.id) {
+            if (entry) {
+              entry.status = "not_found";
+              entry.message = String(lr?.message || "tidak ditemukan");
+            }
+            detailLines.push(`• ${row.nik}: ${String(lr?.message || "tidak ditemukan")}`);
+            processed += 1;
+            continue;
+          }
+          if (entry) {
+            entry.id = lr.id;
+            entry.nama = lr.nama || "";
+          }
+          toLock.push({ lr, entry });
+        }
+
+        if (toLock.length > 0 && !fatalError) {
+          const reclaimRes = await supSendTabMsg(hostTabId, {
+            type: "RECLAIM_PREBOOK_APPLICANTS",
+            isSupervisor: true,
+            apiBase: supApiBase || "",
+            concurrency: 2,
+            timeoutMs: 25000,
+            items: toLock.map(({ lr }) => ({
+              id: lr.id,
+              winningItem: lr.winningItem,
+              apiBase: supApiBase || "",
+              isSupervisor: true,
+              skipUnlock: true,
+            })),
+          }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+
+          if (!reclaimRes?.ok || !Array.isArray(reclaimRes.results)) {
+            fatalError = String(reclaimRes?.error || "gagal supervisi-take-detail");
+            supNikImportCooldownUntil = Date.now() + 8000;
+            break;
+          }
+
+          const lockById = new Map();
+          for (const r of reclaimRes.results) {
+            if (r?.id) lockById.set(String(r.id), r);
+          }
+
+          for (const { lr, entry } of toLock) {
+            processed += 1;
+            const r = lockById.get(String(lr.id));
+            const label = lr.nama ? `${lr.nik} (${lr.nama})` : lr.nik;
+            if (r?.ok && r.text) {
+              const formasiTxt = String(lr.formasi || "").toUpperCase();
+              const inferredMode = /AHLI\s+PERTAMA|ANALIS\s+HUKUM|PERANCANG|PENYULUH|PRANATA\s+KOMPUTER|PENATA\s+KELOLA|PENELAAH/.test(formasiTxt)
+                ? "s1"
+                : "slta";
+              supPushPreBookItem({
+                id: lr.id,
+                nik: lr.nik,
+                noRegister: lr.noRegister || "",
+                nama: lr.nama || "",
+                winningItem: lr.winningItem,
+                responseText: String(r.text),
+                filterResponseTemplate: supFilterResponseTemplate || "[]",
+                filterReq: supFilterReq || null,
+                apiBase: supApiBase || "",
+                bookedAt: Date.now(),
+                mode: inferredMode,
+                targetJabatan: inferredMode === "s1" ? supS1Jabatan : "",
+                statusFilter: supStatusFilter || "ALL",
+                manualNikImport: true,
+                isSupervisor: true,
+              });
+              if (entry) {
+                entry.status = "booked";
+                entry.message = "";
+              }
+              bookedCount += 1;
+            } else if (r?.isFatal) {
+              fatalError = r.status ? `HTTP ${r.status} dari SSCASN` : String(r.message || "akses ditolak");
+              supNikImportCooldownUntil = Date.now() + 15000;
+            } else if (r?.isLocked) {
+              const msg = String(r.message || "terkunci supervisor lain").replace(/\s+/g, " ").trim();
+              if (entry) {
+                entry.status = "locked";
+                entry.message = msg;
+              }
+              detailLines.push(`• ${label}: ${msg}`);
+            } else {
+              const msg = String(r?.message || `HTTP ${r?.status || 0}`).replace(/\s+/g, " ").trim();
+              if (entry) {
+                entry.status = "failed";
+                entry.message = msg;
+              }
+              detailLines.push(`• ${label}: ${msg}`);
+            }
+          }
+        }
+        if (fatalError) break;
+      }
+
+      supPersistNikImportList();
+      supSetNikImportDetail(detailLines.slice(-40));
+      supUpdateNikImportUi();
+      if (fatalError) {
+        supSetNikImportInfo(`⚠️ Stop NIK: ${fatalError}`, "error");
+        return { ok: bookedCount > 0, booked: bookedCount, error: fatalError };
+      }
+      if (bookedCount > 0 && source === "manual") {
+        showToast(`Prioritas NIK: ${bookedCount} pelamar berhasil di-booking!`);
+      }
+      return { ok: bookedCount > 0, booked: bookedCount, processed };
+    } finally {
+      supNikImportBusy = false;
+      supUpdateNikImportUi();
+    }
+  }
+
+  function supUpdatePreBookUi() {
+    const badge = $("supPreBookBadge");
+    const info = $("supPreBookBackupInfo");
+    const matched = supCountMatchingQueue();
+    const total = supPreBookQueue.length;
+    if (badge) {
+      if (!supPreBookEnabled && total === 0) {
+        badge.classList.add("hidden");
+        badge.textContent = "";
+      } else {
+        badge.textContent = supPreBookEnabled
+          ? `${matched}/${supPreBookCount} cadangan`
+          : `${total} cadangan`;
+        badge.classList.remove("hidden");
+      }
+    }
+    if (info) {
+      const modeLbl = supMode === "s1" ? "S-1" : "SLTA";
+      const sltaN = supPreBookQueue.filter((x) => (x.mode === "s1" ? "s1" : "slta") === "slta").length;
+      const s1N = supPreBookQueue.filter((x) => x.mode === "s1").length;
+      if (total === 0) {
+        info.textContent = `Booking ${modeLbl}: 0 cadangan`;
+        info.classList.remove("is-ok", "is-error");
+      } else {
+        info.textContent = `Booking: ${total} total (SLTA:${sltaN} • S-1:${s1N})`;
+        info.classList.add("is-ok");
+        info.classList.remove("is-error");
+      }
+    }
+  }
+
+  function supGetEffectiveLockTarget() {
+    return supPreBookEnabled ? supStandbyCount + supPreBookCount : supStandbyCount;
+  }
+
+  function supUpdateMultiTabBadge() {
+    const badge = $("supMultiTabBadge");
+    if (!badge) return;
+    if (!supMultiTabEnabled || (!supAutoEnabled && supTabPool.size === 0)) {
+      badge.classList.add("hidden");
+      badge.textContent = "";
+      return;
+    }
+    badge.textContent = `${supTabPool.size}/${supStandbyCount}`;
+    badge.classList.remove("hidden");
+  }
+
+  function supGetExcludedLists() {
+    const niks = new Set(supSkippedNiks);
+    const regs = new Set(supSkippedRegs);
+    for (const entry of supTabPool.values()) {
+      if (entry?.nik) niks.add(entry.nik);
+      if (entry?.noRegister) regs.add(entry.noRegister);
+    }
+    for (const booked of supPreBookQueue) {
+      if (booked?.nik) niks.add(booked.nik);
+      if (booked?.noRegister) regs.add(booked.noRegister);
+    }
+    return {
+      excludeNiks: Array.from(niks),
+      excludeRegs: Array.from(regs),
+    };
+  }
+
+  function supResetPoolEntryToList(tabId) {
+    const prev = supTabPool.get(tabId);
+    if (!supSkipClosed && prev) {
+      if (prev.nik) supSkippedNiks.delete(prev.nik);
+      if (prev.noRegister) supSkippedRegs.delete(prev.noRegister);
+    }
+    supTabResultsCache.delete(tabId);
+    supTabPool.set(tabId, {
+      tabId,
+      role: "list",
+      stage: "roaming",
+      nik: "",
+      noRegister: "",
+      nama: "",
+      applicantKey: "",
+      clickedAt: 0,
+      filterSig: "",
+      filterCooldownUntil: 0,
+      apiLoopTriggeredAt: 0,
+    });
+  }
+
+  function supHydrateFromCache(tabId) {
+    const cached = supTabResultsCache.get(tabId);
+    if (!cached) return false;
+    supRenderResults(cached.findings, cached.meta, cached.conclusion || null);
+    if (cached.statusMsg) supSetStatus(cached.statusMsg);
+    return true;
+  }
+
+  async function supFindAnySupervisorListTabId() {
+    for (const [tid, entry] of supTabPool.entries()) {
+      if (entry && entry.role === "list") return tid;
+    }
+    try {
+      const tabs = (await chrome.tabs?.query?.({ url: "https://*.bkn.go.id/*" })) || [];
+      const listTab = tabs.find((t) => SUP_LIST_URL_RE.test(String(t?.url || "")));
+      if (listTab?.id) return listTab.id;
+      const supTab = tabs.find((t) => /\/portal\/verification\/supervisor\//i.test(String(t?.url || "")));
+      if (supTab?.id) return supTab.id;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  async function supInjectPreBookIntoTab(tabId, bookedItem) {
+    if (!tabId || !bookedItem) return false;
+    const handoffId = `sup_ho_${Date.now()}_${++supHandoffSeq}`;
+    try {
+      const ready = await supEnsureContentScript(tabId);
+      if (!ready) return false;
+      const resp = await supSendTabMsg(tabId, {
+        type: "INSTALL_PRELOCK_PAYLOAD",
+        payload: {
+          ...bookedItem,
+          isSupervisor: true,
+          handoffId,
+        },
+      });
+      return Boolean(resp?.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  async function supSyncAndStartApiDirectOnTab(tabId, { forceRestart = false } = {}) {
+    if (!tabId || !supApiDirectEnabled) return false;
+    const excl = supGetExcludedLists();
+    const maxExtraWins = supMultiTabEnabled
+      ? Math.max(0, supGetEffectiveLockTarget() - Math.max(1, supTabPool.size) - supCountMatchingQueue())
+      : 0;
+    await supSendTabMsg(tabId, {
+      type: "SUP_API_DIRECT_SYNC_CONFIG",
+      enabled: true,
+      mode: supMode,
+      targetJabatan: supS1Jabatan,
+      statusFilter: supStatusFilter,
+      pickOrder: supPickOrder,
+      allowAutoRefresh: true,
+      excludeNiks: excl.excludeNiks,
+      excludeRegs: excl.excludeRegs,
+      maxExtraWins,
+      sharedFilterReq: supFilterReq,
+      sharedApiBase: supApiBase,
+      sharedFilterResponseTemplate: supFilterResponseTemplate,
+    }).catch(() => null);
+    await supSendTabMsg(tabId, {
+      type: "SUP_API_DIRECT_START_LOOP",
+      forceRestart,
+    }).catch(() => null);
+    return true;
+  }
+
+  async function supEnsurePreBookPump() {
+    if (supPreBookInFlight || Date.now() < supPreBookCooldownUntil) {
+      return false;
+    }
+    if (!supAutoEnabled || !supMultiTabEnabled) return false;
+    const pendingNikCount = supCountPendingNiks();
+    if (pendingNikCount > 0) {
+      const neededNik = supPreBookEnabled
+        ? Math.max(0, supPreBookCount - supCountManualNikQueue())
+        : Math.max(1, supStandbyCount - supTabPool.size);
+      if (neededNik <= 0 && !supPreBookEnabled) return false;
+      const batchLimit = Math.min(Math.max(neededNik, 1), 5);
+      const hostTabId = (await supFindAnySupervisorListTabId()) || supLastActiveTabId;
+      if (!hostTabId) return false;
+      const res = await supProcessNikImportBatch({
+        limit: batchLimit,
+        source: "pump",
+        hostTabIdOverride: hostTabId,
+      });
+      if (res?.booked > 0) {
+        supSetStatus(
+          `🎯 [Prioritas NIK] Booking +${res.booked} (${supCountPendingNiks()} NIK tersisa di list)!`
+        );
+        return true;
+      }
+      return false;
+    }
+    if (
+      !supPreBookEnabled ||
+      !supApiDirectEnabled ||
+      !supFilterReq
+    ) {
+      return false;
+    }
+    const needed = Math.max(0, supPreBookCount - supCountMatchingQueue());
+    if (needed <= 0) return false;
+    const hostTabId = (await supFindAnySupervisorListTabId()) || supLastActiveTabId;
+    if (!hostTabId) return false;
+
+    const epoch = supSessionEpoch;
+    const modeSnap = supMode;
+    const jabSnap = supS1Jabatan;
+    const statusSnap = supStatusFilter;
+    supPreBookInFlight = true;
+    const excl = supGetExcludedLists();
+    try {
+      const ready = await supEnsureContentScript(hostTabId);
+      if (!ready || epoch !== supSessionEpoch) return false;
+      const res = await supSendTabMsg(hostTabId, {
+        type: "PRELOCK_ONE_SLTA_APPLICANT",
+        isSupervisor: true,
+        mode: modeSnap,
+        targetJabatan: jabSnap,
+        statusFilter: statusSnap,
+        pickOrder: supPickOrder,
+        filterReq: supFilterReq,
+        apiBase: supApiBase,
+        excludeNiks: excl.excludeNiks,
+        excludeRegs: excl.excludeRegs,
+        maxSweeps: 12,
+        maxWins: Math.min(needed, 5),
+        pollDelayMs: 120,
+        timeoutMs: 30000,
+      }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+      if (epoch !== supSessionEpoch) return false;
+      if (res?.ok) {
+        const list = Array.isArray(res.wins) && res.wins.length > 0 ? res.wins : [res];
+        let added = 0;
+        for (const w of list) {
+          if (
+            supPushPreBookItem({
+              ...w,
+              mode: w.mode || modeSnap,
+              targetJabatan: w.targetJabatan || (modeSnap === "s1" ? jabSnap : ""),
+              statusFilter: w.statusFilter || statusSnap,
+              isSupervisor: true,
+            })
+          ) {
+            added += 1;
+          }
+        }
+        if (added > 0) {
+          supSetStatus(
+            `📦 Booking ${modeSnap === "s1" ? "S-1" : "SLTA"} +${added} (${supCountMatchingQueue()}/${supPreBookCount} cadangan siap)!`
+          );
+        }
+        return added > 0;
+      }
+      if (res?.fatal) {
+        supPreBookCooldownUntil = Date.now() + 15000;
+        supSetStatus(`⚠️ Booking Supervisi pause (${res.error || res.status})`);
+      } else {
+        supPreBookCooldownUntil = Date.now() + 3000;
+      }
+      return false;
+    } finally {
+      supPreBookInFlight = false;
+    }
+  }
+
+  async function supFreeAllPreBook() {
+    if (supPreBookFreeBusy) return;
+    const count = supPreBookQueue.length;
+    if (count === 0) {
+      showToast("Antrean booking Supervisi sudah kosong.");
+      return;
+    }
+    supPreBookFreeBusy = true;
+    const hostTabId = (await supFindAnySupervisorListTabId()) || supLastActiveTabId;
+    let freed = 0;
+    const snapshot = supPreBookQueue.slice();
+    try {
+      if (hostTabId) {
+        await supEnsureContentScript(hostTabId);
+        for (const item of snapshot) {
+          try {
+            const resp = await supSendTabMsg(hostTabId, {
+              type: "SUP_API_UNLOCK_ONE",
+              id: item.id,
+              apiBase: item.apiBase || supApiBase || "",
+            });
+            if (resp?.ok) freed += 1;
+          } catch {
+            // keep going
+          }
+        }
+      }
+      supPreBookQueue.length = 0;
+      supPersistPreBookQueue();
+      supUpdatePreBookUi();
+      showToast(
+        hostTabId
+          ? `Lepas booking Supervisi: ${freed}/${snapshot.length} berhasil (free-supervisi).`
+          : `Antrean booking (${snapshot.length}) dikosongkan (tidak ada tab Supervisor untuk free-supervisi).`
+      );
+    } finally {
+      supPreBookFreeBusy = false;
+    }
+  }
+
+  async function supBackupPreBook() {
+    try {
+      await chrome.storage?.local?.set?.({
+        [SUP_PREBOOK_BACKUP_KEY]: {
+          v: 1,
+          savedAt: Date.now(),
+          items: supPreBookQueue.slice(),
+        },
+      });
+      showToast(`Backup booking Supervisi disimpan (${supPreBookQueue.length} item).`);
+    } catch (err) {
+      showToast(`Gagal backup: ${err?.message || err}`);
+    }
+  }
+
+  async function supRestorePreBook() {
+    if (supPreBookRestoreBusy) return;
+    supPreBookRestoreBusy = true;
+    try {
+      const res = await new Promise((resolve) =>
+        chrome.storage?.local?.get?.([SUP_PREBOOK_BACKUP_KEY], (r) => resolve(r || {}))
+      );
+      const backup = res?.[SUP_PREBOOK_BACKUP_KEY];
+      const items = Array.isArray(backup?.items) ? backup.items : [];
+      if (items.length === 0) {
+        showToast("Belum ada backup booking Supervisi tersimpan.");
+        return;
+      }
+      const hostTabId = (await supFindAnySupervisorListTabId()) || supLastActiveTabId;
+      if (!hostTabId) {
+        for (const it of items) supPushPreBookItem(it);
+        showToast(`Memuat ${items.length} booking ke antrean (buka tab Supervisor untuk re-claim).`);
+        return;
+      }
+      await supEnsureContentScript(hostTabId);
+      const reclaimRes = await supSendTabMsg(hostTabId, {
+        type: "RECLAIM_PREBOOK_APPLICANTS",
+        isSupervisor: true,
+        apiBase: supApiBase || "",
+        concurrency: 2,
+        items: items.map((it) => ({
+          id: it.id,
+          winningItem: it.winningItem,
+          apiBase: it.apiBase || supApiBase || "",
+          isSupervisor: true,
+          skipUnlock: true,
+        })),
+      }).catch(() => null);
+      if (!reclaimRes?.ok || !Array.isArray(reclaimRes.results)) {
+        showToast(`Gagal re-claim backup Supervisi: ${reclaimRes?.error || "tidak ada respons"}`);
+        return;
+      }
+      const byId = new Map(items.map((it) => [String(it.id), it]));
+      let okCount = 0;
+      for (const r of reclaimRes.results) {
+        if (!r?.ok) continue;
+        const orig = byId.get(String(r.id));
+        if (!orig) continue;
+        if (
+          supPushPreBookItem({
+            ...orig,
+            responseText: r.text || orig.responseText,
+            bookedAt: Date.now(),
+            isSupervisor: true,
+          })
+        ) {
+          okCount += 1;
+        }
+      }
+      showToast(`Restore Supervisi: ${okCount}/${items.length} berhasil di-lock ulang!`);
+    } finally {
+      supPreBookRestoreBusy = false;
+    }
+  }
+
+  async function supAnchorPoolFromActiveTab() {
+    const epoch = supSessionEpoch;
+    const [tab] = (await chrome.tabs?.query?.({ active: true, currentWindow: true })) || [];
+    if (epoch !== supSessionEpoch || !supAutoEnabled || !supMultiTabEnabled) return null;
+    if (!tab?.id || !/verifikasi-sscasn\.bkn\.go\.id/i.test(tab.url || "")) return null;
+    supLastActiveTabId = tab.id;
+    supStandbyWindowId = tab.windowId ?? null;
+    const curUrl = String(tab.url || "");
+    const isDetail = /\/detail(?:[/?#]|$)/i.test(curUrl);
+    if (isDetail) {
+      supStandbyListUrl = supStartUrl || curUrl.replace(/\/detail(?:[/?#].*)?$/i, "").replace(/\/+$/, "");
+      supTabPool.set(tab.id, {
+        tabId: tab.id,
+        role: "detail",
+        stage: "opening",
+        nik: "",
+        noRegister: "",
+        nama: "",
+        applicantKey: "",
+        clickedAt: 0,
+        filterSig: "",
+        filterCooldownUntil: 0,
+        apiLoopTriggeredAt: 0,
+      });
+    } else {
+      if (!supStartUrl && SUP_LIST_URL_RE.test(curUrl)) {
+        supStartUrl = curUrl.split(/[?#]/)[0];
+        if ($("supInStartUrl")) $("supInStartUrl").value = supStartUrl;
+      }
+      supStandbyListUrl = supStartUrl || curUrl.split(/[?#]/)[0];
+      supTabPool.set(tab.id, {
+        tabId: tab.id,
+        role: "list",
+        stage: "roaming",
+        nik: "",
+        noRegister: "",
+        nama: "",
+        applicantKey: "",
+        clickedAt: 0,
+        filterSig: "",
+        filterCooldownUntil: 0,
+        apiLoopTriggeredAt: 0,
+      });
+    }
+    supActiveRoamTabId = tab.id;
+    supUpdateMultiTabBadge();
+    return tab;
+  }
+
+  async function supSpawnNextStandbyTab() {
+    if (supSpawningTabPromise) return await supSpawningTabPromise;
+    if (!supAutoEnabled || !supMultiTabEnabled) return null;
+    const spawnUrl = supStandbyListUrl || supStartUrl;
+    if (!spawnUrl || supTabPool.size >= supStandbyCount || supActiveRoamTabId !== null) return null;
+    const epoch = supSessionEpoch;
+    const run = async () => {
+      if (epoch !== supSessionEpoch || !supAutoEnabled || !supMultiTabEnabled) return null;
+      if (supTabPool.size >= supStandbyCount || supActiveRoamTabId !== null) return null;
+      const bookedItem = supPreBookEnabled || supPreBookQueue.length > 0 ? supPopNextMatchingQueueItem() : null;
+      const createOpts = { url: spawnUrl, active: false };
+      if (supStandbyWindowId !== null && supStandbyWindowId !== undefined) {
+        createOpts.windowId = supStandbyWindowId;
+      }
+      let newTab = null;
+      try {
+        newTab = await chrome.tabs?.create?.(createOpts);
+      } catch {
+        if (bookedItem) supPushPreBookItem(bookedItem);
+        return null;
+      }
+      if (!newTab?.id) {
+        if (bookedItem) supPushPreBookItem(bookedItem);
+        return null;
+      }
+      if (
+        epoch !== supSessionEpoch ||
+        !supAutoEnabled ||
+        !supMultiTabEnabled ||
+        supActiveRoamTabId !== null ||
+        supTabPool.size >= supStandbyCount
+      ) {
+        if (bookedItem) supPushPreBookItem(bookedItem);
+        try {
+          chrome.tabs?.remove?.(newTab.id)?.catch?.(() => {});
+        } catch {
+          // ignore
+        }
+        return null;
+      }
+      supTabPool.set(newTab.id, {
+        tabId: newTab.id,
+        role: "list",
+        stage: bookedItem ? "opening" : "roaming",
+        nik: bookedItem?.nik || "",
+        noRegister: bookedItem?.noRegister || "",
+        nama: bookedItem?.nama || "",
+        applicantKey: "",
+        clickedAt: bookedItem ? Date.now() : 0,
+        filterSig: "",
+        filterCooldownUntil: 0,
+        apiLoopTriggeredAt: 0,
+      });
+      supActiveRoamTabId = newTab.id;
+      supUpdateMultiTabBadge();
+      if (bookedItem) {
+        const handedOff = await supInjectPreBookIntoTab(newTab.id, bookedItem);
+        if (!handedOff) {
+          supPushPreBookItem(bookedItem);
+          const pe = supTabPool.get(newTab.id);
+          if (pe) {
+            pe.stage = "roaming";
+            pe.clickedAt = 0;
+          }
+        }
+      }
+      return newTab.id;
+    };
+    supSpawningTabPromise = run().finally(() => {
+      supSpawningTabPromise = null;
+    });
+    return await supSpawningTabPromise;
+  }
+
+  function supEnqueueScanTab(tabId) {
+    if (!tabId) return;
+    if (!supOcrQueue.includes(tabId)) supOcrQueue.push(tabId);
+    if (!supOcrQueueRunning) {
+      void supDrainOcrQueue();
+    }
+  }
+
+  async function supDrainOcrQueue() {
+    if (supOcrQueueRunning) return;
+    supOcrQueueRunning = true;
+    try {
+      while (supOcrQueue.length > 0) {
+        const nextTabId = supOcrQueue.shift();
+        if (!nextTabId) continue;
+        if (supMultiTabEnabled && !supTabPool.has(nextTabId)) continue;
+        await supScanTab(nextTabId);
+      }
+    } finally {
+      supOcrQueueRunning = false;
+    }
+  }
+
+  async function supReconcileReturnedDetailTabs() {
+    if (!supMultiTabEnabled || supTabPool.size === 0) return;
+    for (const [tid, entry] of Array.from(supTabPool.entries())) {
+      if (!entry || entry.role !== "detail") continue;
+      if (entry.stage !== "detail_ready" && entry.stage !== "scanned") continue;
+      try {
+        const t = await chrome.tabs?.get?.(tid);
+        if (!t) continue;
+        const url = String(t.url || "");
+        if (!/verifikasi-sscasn\.bkn\.go\.id/i.test(url) || /\/detail(?:[/?#]|$)/i.test(url)) {
+          continue;
+        }
+        const stResp = await supSendTabMsg(tid, {
+          type: "SUP_GET_PAGE_STATE",
+          mode: supMode,
+          targetJabatan: supS1Jabatan,
+          statusFilter: supStatusFilter,
+        }).catch(() => null);
+        if (!supAutoEnabled || !supMultiTabEnabled) return;
+        const currentEntry = supTabPool.get(tid);
+        if (!currentEntry || currentEntry.role !== "detail") continue;
+        if (!stResp?.ok || stResp.state?.pageType !== "supervisor_list") {
+          continue;
+        }
+        supTabResultsCache.delete(tid);
+        if (supTabPool.size > 1) {
+          if (!supSkipClosed) {
+            if (currentEntry.nik) supSkippedNiks.delete(currentEntry.nik);
+            if (currentEntry.noRegister) supSkippedRegs.delete(currentEntry.noRegister);
+          }
+          supTabPool.delete(tid);
+          if (supActiveRoamTabId === tid) supActiveRoamTabId = null;
+          supUpdateMultiTabBadge();
+          try {
+            await chrome.tabs?.remove?.(tid);
+          } catch {
+            // ignore
+          }
+        } else {
+          supResetPoolEntryToList(tid);
+          if (supActiveRoamTabId === null) supActiveRoamTabId = tid;
+          supUpdateMultiTabBadge();
+        }
+      } catch {
+        // Tab closed or inaccessible; onRemoved handles cleanup
+      }
+    }
+  }
+
+  function supHandleTabRemoved(tabId, removeInfo = null) {
+    if (!tabId) return;
+    if (
+      removeInfo?.windowId !== undefined &&
+      supStandbyWindowId !== null &&
+      supStandbyWindowId !== undefined &&
+      removeInfo.windowId !== supStandbyWindowId
+    ) {
+      return;
+    }
+    const prev = supTabPool.get(tabId);
+    supTabPool.delete(tabId);
+    supTabResultsCache.delete(tabId);
+    const qIdx = supOcrQueue.indexOf(tabId);
+    if (qIdx >= 0) supOcrQueue.splice(qIdx, 1);
+    if (!supSkipClosed && prev) {
+      if (prev.nik) supSkippedNiks.delete(prev.nik);
+      if (prev.noRegister) supSkippedRegs.delete(prev.noRegister);
+    }
+    if (supActiveRoamTabId === tabId) supActiveRoamTabId = null;
+    if (supLastActiveTabId === tabId) supLastActiveTabId = null;
+    supUpdateMultiTabBadge();
+  }
+
+  function supHandleTabActivated(activeInfo) {
+    const tabId = activeInfo?.tabId;
+    if (!tabId) return;
+    if (
+      activeInfo?.windowId !== undefined &&
+      supStandbyWindowId !== null &&
+      supStandbyWindowId !== undefined &&
+      activeInfo.windowId !== supStandbyWindowId
+    ) {
+      return;
+    }
+    supLastActiveTabId = tabId;
+    supHydrateFromCache(tabId);
+  }
+
+  function supSetStatus(msg) {
+    const el = $("supAutoStatus");
+    if (!el) return;
+    const safe = String(msg ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/&lt;(\/?(?:b|code))&gt;/gi, "<$1>");
+    el.innerHTML = safe;
+  }
+
+  function supNormKey(raw) {
+    if (typeof raw !== "string") return "";
+    if (raw === " ") return " ";
+    const t = raw.trim().toLowerCase();
+    if (!t) return "";
+    if (t === "space" || t === "spacebar" || t === "spasi") return " ";
+    if (t === "esc") return "escape";
+    return t;
+  }
+
+  function supKeyLabel(key) {
+    const n = supNormKey(key);
+    if (!n) return "";
+    if (n === " ") return "Space";
+    if (n === "escape") return "Esc";
+    if (n.length === 1 || /^f\d+$/i.test(n)) return n.toUpperCase();
+    return n.charAt(0).toUpperCase() + n.slice(1);
+  }
+
+  function supNormStartUrl(raw) {
+    const t = String(raw || "").trim();
+    if (!t) return { ok: true, url: "" };
+    if (SUP_UUID_RE.test(t)) {
+      return { ok: true, url: `https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/${t}` };
+    }
+    try {
+      const u = new URL(/^https?:\/\//i.test(t) ? t : `https://${t}`);
+      if (!/(?:^|\.)bkn\.go\.id$/i.test(u.hostname)) {
+        return { ok: false, error: "Host harus domain resmi *.bkn.go.id" };
+      }
+      const cleanPath = u.pathname.replace(/\/detail(?:[/?#].*)?$/i, "").replace(/\/+$/, "");
+      return { ok: true, url: `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}${cleanPath}` };
+    } catch {
+      return { ok: false, error: "URL Supervisor tidak valid." };
+    }
+  }
+
+  function supUpdateModeUi() {
+    const isS1 = supMode === "s1";
+    $("supBtnModeSlta")?.classList.toggle("active", !isS1);
+    $("supBtnModeS1")?.classList.toggle("active", isS1);
+    $("supWrapS1Jabatan")?.classList.toggle("hidden", !isS1);
+    // Booking Cadangan stays VISIBLE for BOTH SLTA and S-1 in main version!
+    $("supWrapPreBook")?.classList.remove("hidden");
+    $("supWrapPreBookBackup")?.classList.remove("hidden");
+    const titleEl = $("supAutoTitle");
+    if (titleEl) {
+      titleEl.innerHTML = isS1
+        ? `🛡️ Auto Supervisi S-1 <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small>`
+        : `🛡️ Auto Supervisi SLTA <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small>`;
+    }
+    const btn = $("supBtnToggleAuto");
+    if (btn) {
+      if (supAutoEnabled) {
+        btn.className = "btn btn-auto-on";
+        btn.textContent = isS1 ? "■ Stop Auto S-1" : "■ Stop Auto SLTA";
+      } else {
+        btn.className = "btn btn-auto-off";
+        btn.textContent = isS1 ? "▶ Mulai Auto S-1" : "▶ Mulai Auto SLTA";
+      }
+    }
+    supUpdateApiDirectBadge();
+    supUpdatePreBookUi();
+  }
+
+  function supPopulateS1Jabatan() {
+    const sel = $("supInAutoS1Jabatan");
+    if (!sel) return;
+    if (!RULES?.jabatan) {
+      setTimeout(supPopulateS1Jabatan, 350);
+      return;
+    }
+    if (sel.options && sel.options.length > 1) return;
+    sel.innerHTML = `<option value="ALL_S1">Semua Jabatan S-1 (Filter Umum saja)</option>`;
+    for (const j of RULES.jabatan) {
+      if (/PENGADMINISTRASI\s+PERKANTORAN/i.test(j.jabatan)) continue;
+      const opt = document.createElement("option");
+      opt.value = j.jabatan;
+      opt.textContent = j.jabatan;
+      sel.appendChild(opt);
+    }
+    sel.value = supS1Jabatan;
+  }
+
+  function supRenderShortcuts() {
+    const list = $("supShortcutList");
+    const badge = $("supShortcutBadge");
+    if (!list) return;
+    list.textContent = "";
+    let activeCount = 0;
+    for (const item of SUP_SHORTCUT_ITEMS) {
+      const val = supShortcuts[item.key] || "";
+      if (val) activeCount += 1;
+      const row = document.createElement("div");
+      row.className = "shortcut-row";
+      const meta = document.createElement("div");
+      meta.className = "shortcut-meta";
+      const lbl = document.createElement("div");
+      lbl.className = "shortcut-label";
+      lbl.textContent = item.label;
+      const desc = document.createElement("div");
+      desc.className = "shortcut-desc";
+      desc.textContent = item.desc;
+      meta.appendChild(lbl);
+      meta.appendChild(desc);
+
+      const controls = document.createElement("div");
+      controls.className = "shortcut-controls";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `shortcut-key-btn${supRecordingField === item.key ? " is-recording" : ""}${!val ? " is-empty" : ""}`;
+      btn.textContent = supRecordingField === item.key ? "Tekan..." : val ? supKeyLabel(val) : "Off";
+      btn.addEventListener("click", () => {
+        supRecordingField = supRecordingField === item.key ? null : item.key;
+        supRenderShortcuts();
+      });
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "shortcut-clear-btn";
+      clearBtn.textContent = "×";
+      clearBtn.title = `Nonaktifkan ${item.label}`;
+      clearBtn.addEventListener("click", () => {
+        supShortcuts[item.key] = "";
+        supRecordingField = null;
+        supSaveShortcuts();
+      });
+      controls.appendChild(btn);
+      controls.appendChild(clearBtn);
+      row.appendChild(meta);
+      row.appendChild(controls);
+      list.appendChild(row);
+    }
+    if (badge) badge.textContent = `${activeCount} aktif`;
+  }
+
+  function supSaveShortcuts() {
+    chrome.storage?.local?.set({ [SUP_SHORTCUTS_KEY]: { ...supShortcuts } });
+    supRenderShortcuts();
+    chrome.tabs?.query?.({ url: "https://*.bkn.go.id/*" }, (tabs) => {
+      for (const t of tabs || []) {
+        if (t?.id) {
+          chrome.tabs.sendMessage(t.id, { type: "SUP_SET_ACTION_SHORTCUTS", shortcuts: { ...supShortcuts } }).catch?.(() => {});
+        }
+      }
+    });
+  }
+
+  document.addEventListener?.("keydown", (ev) => {
+    if (!supRecordingField) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const raw = ev.key === "" && ev.code === "Space" ? " " : ev.key;
+    const key = supNormKey(raw);
+    if (!key || ["control", "shift", "alt", "meta", "capslock", "dead", "unidentified"].includes(key)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    supShortcuts[supRecordingField] = key;
+    supRecordingField = null;
+    supSaveShortcuts();
+  }, true);
+
+  function supBuildCorrectionNote() {
+    if (supLastConclusion?.recommendedNote) {
+      return String(supLastConclusion.recommendedNote).slice(0, 360);
+    }
+    const tmsTexts = supFindingsToNoteLines(supLastFindings);
+    if (tmsTexts.length) {
+      return `Mohon verifikasi ulang: ${tmsTexts.slice(0, 3).join("; ")}`.slice(0, 320);
+    }
+    if (supLastVerifStatus === "MS") return "Mohon cek ulang kesesuaian dokumen persyaratan pelamar sesuai Juknis 2026.";
+    if (supLastVerifStatus === "TMS") return "Hasil review Supervisor: alasan TMS perlu ditinjau kembali sesuai Juknis 2026.";
+    return "Mohon verifikasi ulang dokumen pelamar sesuai Juknis 2026.";
+  }
+
+  function supFindingsToNoteLines(findings) {
+    return (Array.isArray(findings) ? findings : [])
+      .filter((f) => f && (f.level === "TMS" || f.level === "WARN"))
+      .map((f) => `${f.title || ""}${f.detail ? `: ${f.detail}` : ""}`.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+  }
+
+  async function supEnsureContentScript(tabId) {
+    if (!tabId) return false;
+    try {
+      const ping = await chrome.tabs.sendMessage(tabId, {
+        type: "SUP_GET_PAGE_STATE",
+        mode: supMode,
+        targetJabatan: supS1Jabatan,
+        statusFilter: supStatusFilter,
+      });
+      if (ping && typeof ping === "object") return true;
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      if (!/receiving end does not exist|could not establish connection/i.test(msg)) {
+        return false;
+      }
+    }
+    try {
+      if (chrome.scripting?.executeScript) {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          files: ["content.js"],
+        });
+        await new Promise((r) => setTimeout(r, 150));
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  async function supSendTabMsg(tabId, msg) {
+    if (!tabId) return null;
+    try {
+      return await chrome.tabs.sendMessage(tabId, msg);
+    } catch (err) {
+      const errMsg = String(err?.message || err || "");
+      if (/receiving end does not exist|could not establish connection/i.test(errMsg) && chrome.scripting?.executeScript) {
+        await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+        await new Promise((r) => setTimeout(r, 120));
+        return await chrome.tabs.sendMessage(tabId, msg);
+      }
+      throw err;
+    }
+  }
+
+  function supPlayChime(kind = "detail_ready") {
+    if (!supNotifSound) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = kind === "tms_found" ? 520 : 880;
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.19);
+    } catch {
+      // ignore audio error
+    }
+  }
+
+  async function supFillOrCopyNote() {
+    const note = supBuildCorrectionNote();
+    const tabId = supLastActiveTabId;
+    if (tabId) {
+      try {
+        const resp = await supSendTabMsg(tabId, { type: "SUP_FILL_NOTE", text: note });
+        if (resp?.ok) {
+          showToast("Catatan Koreksi diisikan ke kotak SSCASN!");
+          return;
+        }
+      } catch {
+        // fallback clipboard
+      }
+    }
+    await copyText(note);
+    showToast("Catatan Koreksi disalin ke clipboard!");
+  }
+
+  function supRenderConclusion(conclusion) {
+    const box = $("supVerdictBox");
+    const badge = $("supVerdictBadge");
+    const headline = $("supVerdictHeadline");
+    const summary = $("supVerdictSummary");
+    const list = $("supVerdictList");
+    if (!box) return;
+    box.classList.remove("is-ok", "is-koreksi", "is-warn", "hidden");
+    if (!conclusion || !conclusion.headline) {
+      box.classList.add("hidden");
+      return;
+    }
+    const toneCls = conclusion.tone === "ok" ? "is-ok" : conclusion.tone === "koreksi" ? "is-koreksi" : "is-warn";
+    box.classList.add(toneCls);
+    if (badge) {
+      badge.textContent =
+        conclusion.action === "SETUJU"
+          ? "✓ SETUJU"
+          : conclusion.action === "KOREKSI"
+            ? "⛔ KOREKSI"
+            : "⚠ CEK MANUAL";
+    }
+    if (headline) headline.textContent = conclusion.headline;
+    if (summary) summary.textContent = conclusion.summary || "";
+    if (list) {
+      list.textContent = "";
+      const details = Array.isArray(conclusion.details) ? conclusion.details : [];
+      if (details.length > 0) {
+        list.classList.remove("hidden");
+        for (const item of details) {
+          const li = document.createElement("li");
+          const st = String(item.status || "unverified");
+          li.className = `is-${st}`;
+          const icon =
+            st === "match" || st === "ok"
+              ? "✓ "
+              : st === "contradict" || st === "extra_tms"
+                ? "✕ "
+                : "? ";
+          const labelTxt = item.label || "";
+          const reasonTxt = item.reason && item.reason !== labelTxt ? ` — ${item.reason}` : "";
+          li.textContent = `${icon}${labelTxt}${reasonTxt}`;
+          list.appendChild(li);
+        }
+      } else {
+        list.classList.add("hidden");
+      }
+    }
+  }
+
+  function supRenderResults(findings, meta = {}, conclusion = null) {
+    const box = $("supResults");
+    if (!box) return;
+    box.textContent = "";
+    supLastFindings = Array.isArray(findings) ? findings.slice() : [];
+    supLastConclusion = conclusion || null;
+    const cardEl = $("supCompareCard");
+    const stEl = $("supVerifStatusVal");
+    const actEl = $("supVerifActorVal");
+    const alasanEl = $("supVerifAlasanVal");
+    const st = String(meta.verifikator_status || "").toUpperCase();
+    const waktu = String(meta.verifikator_waktu || "").trim();
+    const alasan = String(meta.verifikator_alasan || meta.koreksi_info?.alasan_verif_sebelumnya || "").trim();
+    const docReasons = Array.isArray(meta.verifikator_doc_reasons)
+      ? meta.verifikator_doc_reasons.map((r) => String(r || "").trim()).filter(Boolean)
+      : [];
+    const normAlasan = alasan.toLowerCase();
+    const extraDocReasons = docReasons.filter((r) => !normAlasan || !normAlasan.includes(r.toLowerCase()));
+    const combinedAlasan = [alasan, ...extraDocReasons].filter(Boolean).join("\n");
+    if (cardEl) {
+      cardEl.classList.remove("is-ms", "is-tms");
+      if (st === "MS") cardEl.classList.add("is-ms");
+      else if (st === "TMS") cardEl.classList.add("is-tms");
+    }
+    if (stEl) {
+      supLastVerifStatus = st;
+      stEl.textContent = st === "MS" ? "SELESAI - MS" : st === "TMS" ? "SELESAI - TMS" : "Belum terdeteksi";
+      stEl.style.color = st === "MS" ? "#145c32" : st === "TMS" ? "#9b1c1c" : "#475569";
+    }
+    if (actEl) {
+      if (meta.verifikator_nama) {
+        actEl.textContent = waktu
+          ? `Verifikator: ${meta.verifikator_nama} · ${waktu}`
+          : `Verifikator: ${meta.verifikator_nama}`;
+      } else {
+        actEl.textContent = "";
+      }
+    }
+    if (alasanEl) {
+      if (st === "TMS" || combinedAlasan) {
+        alasanEl.classList.remove("hidden");
+        if (combinedAlasan) {
+          alasanEl.classList.remove("is-empty");
+          alasanEl.textContent = `Pesan TMS: ${combinedAlasan}`;
+        } else {
+          alasanEl.classList.add("is-empty");
+          alasanEl.textContent = "Pesan alasan TMS tidak tertulis / belum terbaca dari halaman.";
+        }
+      } else {
+        alasanEl.classList.add("hidden");
+        alasanEl.classList.remove("is-empty");
+        alasanEl.textContent = "";
+      }
+    }
+    supRenderConclusion(conclusion);
+    if (!findings?.length) {
+      const div = document.createElement("div");
+      div.className = "result-item status-ok";
+      div.textContent = "Tidak ada temuan otomatis. Cek manual dokumen lalu tekan S (Setuju) / K (Koreksi).";
+      box.appendChild(div);
+      return;
+    }
+    for (const f of findings) {
+      const el = document.createElement("div");
+      const cls = f.level === "TMS" ? "status-tms" : f.level === "WARN" ? "status-warn" : f.level === "INFO" ? "status-info" : "status-ok";
+      el.className = `result-item ${cls}`;
+      const title = document.createElement("div");
+      title.className = "result-title";
+      title.textContent = `[${f.level || "INFO"}] ${f.title || ""}`;
+      el.appendChild(title);
+      if (f.detail) {
+        const body = document.createElement("div");
+        body.className = "result-detail";
+        body.textContent = f.detail;
+        el.appendChild(body);
+      }
+      box.appendChild(el);
+    }
+  }
+
+  async function supScanTab(tabId) {
+    if (supScanBusy || !tabId) return;
+    supScanBusy = true;
+    const isActiveView = () => !supMultiTabEnabled || supLastActiveTabId === null || tabId === supLastActiveTabId;
+    if (isActiveView()) supLastActiveTabId = tabId;
+    const loader = $("supLoader");
+    const loaderText = $("supLoaderText");
+    if (isActiveView()) {
+      loader?.classList.remove("hidden");
+      if (loaderText) loaderText.textContent = "Membaca data pelamar Supervisor...";
+    }
+    try {
+      await supEnsureContentScript(tabId);
+      const extResp = await supSendTabMsg(tabId, { type: "EXTRACT_SSCASN_DATA" });
+      if (!extResp?.ok || !extResp.data) {
+        if (isActiveView()) {
+          supSetStatus(`Gagal membaca halaman: ${extResp?.error || "pastikan tab berada di /Supervisor/.../detail"}`);
+        }
+        return;
+      }
+      const d = extResp.data;
+      const docs = Array.isArray(d.docs) ? d.docs : [];
+      const refObj = {
+        nik: d.nik || "",
+        nama: d.nama || "",
+        tempat_lahir: d.tempat_lahir_ktp || "",
+        tgl_lahir: d.tgl_lahir_ktp || "",
+        prodi: d.prodi || "",
+        perguruan_tinggi: d.perguruan_tinggi || "",
+        jabatan: d.jabatan || "",
+        tgl_lulus: d.tgl_ijazah_doc || "",
+        tahun_lulus: d.tahun_lulus || "",
+      };
+      if (d.formasi && d.formasi !== "Umum") {
+        const rejFindings = [{
+          level: "TMS",
+          title: `BUKAN FORMASI UMUM (${d.formasi})`,
+          detail: `Pelamar ini berjenis formasi ${d.formasi}. Mode Supervisi saat ini hanya untuk Formasi UMUM.`,
+        }];
+        const rejStatus = `⛔ Ditolak: ${d.nama || d.nik} adalah formasi ${d.formasi} (bukan UMUM)!`;
+        supTabResultsCache.set(tabId, { findings: rejFindings, meta: d, statusMsg: rejStatus });
+        const pe = supTabPool.get(tabId);
+        if (pe) pe.stage = "scanned";
+        if (isActiveView()) {
+          supRenderResults(rejFindings, d);
+          supSetStatus(rejStatus);
+        }
+        supPlayChime("tms_found");
+        return;
+      }
+      const isSltaApplicant = /pengadministrasi\s+perkantoran/i.test(d.jabatan || "") || supMode === "slta";
+      const effJenjang = isSltaApplicant
+        ? "SLTA"
+        : window.VerdokRulesEngine?.isS1Jabatan?.(RULES, d.jabatan || "")
+          ? d.jenjang || "S-1"
+          : d.jenjang || "S-1";
+
+      const docStates = {
+        ktp: { status: supOcrKtp ? "missing" : "skipped", label: "e-KTP", ocrData: null, error: "" },
+        transkrip: { status: supOcrTranskrip ? "missing" : "skipped", label: "Transkrip / Daftar Nilai", ocrData: null, error: "" },
+        surat_lamaran: { status: supOcrLamaran ? "missing" : "skipped", label: "Surat Lamaran", ocrData: null, error: "" },
+      };
+
+      const targets = [];
+      let ktpDoc = docs.find((x) => x.docType === "ktp");
+      if (supOcrKtp) {
+        if (!ktpDoc) {
+          const exp = await supSendTabMsg(tabId, { type: "EXPAND_KTP_SECTION", waitForImg: true }).catch(() => null);
+          if (exp?.ktpImgUrl) {
+            ktpDoc = { url: exp.ktpImgUrl, kind: "image", docType: "ktp", mode: "direct" };
+          }
+        }
+        if (ktpDoc) targets.push({ doc: ktpDoc, type: "ktp", key: "ktp", label: "e-KTP" });
+      }
+      if (supOcrTranskrip) {
+        const trDoc = docs.find((x) => x.docType === "transkrip");
+        if (trDoc) {
+          targets.push({ doc: trDoc, type: isSltaApplicant ? "transkrip_slta" : "transkrip", key: "transkrip", label: "Transkrip / Daftar Nilai" });
+        }
+      }
+      if (supOcrLamaran) {
+        const slDoc = docs.find((x) => x.docType === "surat_lamaran");
+        if (slDoc) targets.push({ doc: slDoc, type: "surat_lamaran", key: "surat_lamaran", label: "Surat Lamaran" });
+      }
+
+      const findings = [];
+      const fiDocs = {};
+      const ocrOk = targets.length > 0 ? await checkOcrHealth() : false;
+      const ocrOffline = targets.length > 0 && !ocrOk;
+      if (!targets.length) {
+        findings.push({
+          level: "WARN",
+          title: "Tidak ada dokumen dipilih untuk OCR",
+          detail: "Aktifkan minimal 1 checkbox (e-KTP / Transkrip / Surat Lamaran) bila ingin scan OCR.",
+        });
+      } else if (ocrOffline) {
+        findings.push({
+          level: "WARN",
+          title: "Local OCR Server offline",
+          detail: "Jalankan ./start.sh atau start.bat (127.0.0.1:8765) untuk menjalankan OCR.",
+        });
+      } else {
+        if (isActiveView() && loaderText) {
+          loaderText.textContent = `⚡ Scan OCR: ${targets.map((t) => t.label).join(", ")}...`;
+        }
+        const hlJobs = [];
+        let activeRef = { ...refObj };
+        for (const t of targets) {
+          const msg =
+            t.doc.mode === "modal_button"
+              ? { type: "OPEN_AND_FETCH_DOC_BUTTON", buttonText: t.doc.buttonText, autoClose: false }
+              : { type: "FETCH_DOC_BLOB", url: t.doc.url };
+          const blobResp = await supSendTabMsg(tabId, msg).catch(() => null);
+          if (!blobResp?.ok) {
+            const errTxt = blobResp?.error || "Tidak bisa membaca dokumen.";
+            docStates[t.key] = { ...docStates[t.key], status: "failed", error: errTxt };
+            findings.push({ level: "WARN", title: `${t.label} gagal diambil`, detail: errTxt });
+            continue;
+          }
+          const ext = (blobResp.contentType || "").includes("pdf") ? "pdf" : "png";
+          const file = await base64ToFile(blobResp.base64, blobResp.contentType, `sup_${t.type}.${ext}`);
+          const fd = new FormData();
+          fd.append("file", file);
+          fd.append("doc_type", t.type);
+          fd.append("formasi", "Umum");
+          fd.append("reference_json", JSON.stringify(activeRef));
+          const ocrResp = await fetch(`${OCR_SERVER}/analyze`, { method: "POST", body: fd });
+          if (!ocrResp.ok) {
+            const errTxt = `HTTP ${ocrResp.status}`;
+            docStates[t.key] = { ...docStates[t.key], status: "failed", error: errTxt };
+            findings.push({ level: "WARN", title: `OCR ${t.label} ${errTxt}`, detail: "" });
+            continue;
+          }
+          const ocrData = await ocrResp.json();
+          docStates[t.key] = { ...docStates[t.key], status: "ok", ocrData };
+          if (t.key === "ktp" && ocrData?.identity) {
+            activeRef = {
+              ...activeRef,
+              nik: ocrData.identity.nik || activeRef.nik,
+              nama: ocrData.identity.nama || activeRef.nama,
+              tempat_lahir: ocrData.identity.tempat_lahir || activeRef.tempat_lahir,
+              tgl_lahir: ocrData.identity.tgl_lahir || activeRef.tgl_lahir,
+            };
+          }
+          const docFindings = [];
+          for (const it of ocrData?.findings || []) {
+            const rawSev = String(it.severity || it.status || "INFO").toUpperCase();
+            const level = rawSev === "TMS" ? "TMS" : rawSev === "WARN" ? "WARN" : rawSev === "MS" || rawSev === "OK" ? "OK" : "INFO";
+            const mapped = {
+              level,
+              severity: rawSev,
+              title: `${t.label}: ${it.title || it.label || it.code || "Temuan"}`,
+              detail: it.detail || it.message || "",
+              tms_id: it.tms_id || "",
+            };
+            findings.push(mapped);
+            docFindings.push({
+              severity: rawSev,
+              title: it.title || it.label || it.code || "Temuan",
+              detail: it.detail || it.message || "",
+              tms_id: it.tms_id || "",
+            });
+          }
+          const fiKey = t.type === "transkrip_slta" ? "transkrip" : t.type;
+          fiDocs[fiKey] = {
+            docType: t.type,
+            findings: docFindings,
+          };
+          if (supAutoHighlight) {
+            if (t.type === "ktp") {
+              hlJobs.push({ kind: "ktp", ocrData, ktpImgUrl: t.doc.url || "" });
+            } else {
+              hlJobs.push({
+                kind: "pdf",
+                docType: t.type,
+                ocrData,
+                buttonText: t.doc.buttonText || "",
+                sourceUrl: blobResp.sourceUrl || "",
+              });
+            }
+          }
+        }
+        if (supAutoHighlight && hlJobs.length) {
+          void applyVisualHighlightsAsync({ tabId, jobs: hlJobs, forceEnabled: true });
+        }
+      }
+
+      const ktpOcrId = docStates.ktp.ocrData?.identity || {};
+      const effDobKtp = ktpOcrId.tgl_lahir || d.tgl_lahir_ktp || "";
+      const effDobIjazah = d.tgl_ijazah_doc || "";
+      const usiaChecks =
+        window.VerdokRulesEngine?.checkUsia && RULES
+          ? window.VerdokRulesEngine.checkUsia(effDobKtp, effDobIjazah, effJenjang, RULES)
+          : [];
+      const prodiCheck =
+        !isSltaApplicant && window.VerdokRulesEngine?.checkProdi && RULES && d.jabatan && d.prodi
+          ? window.VerdokRulesEngine.checkProdi(d.jabatan, d.prodi, effJenjang, RULES)
+          : null;
+      const ipkCheck =
+        !isSltaApplicant && window.VerdokRulesEngine?.checkIpk && d.ipk
+          ? window.VerdokRulesEngine.checkIpk(d.ipk, effJenjang)
+          : null;
+      const identityChecks = [];
+      for (const [docKey, label] of [
+        ["transkrip", "Transkrip / Daftar Nilai"],
+        ["surat_lamaran", "Surat Lamaran"],
+      ]) {
+        const ccFields = docStates[docKey].ocrData?.cross_check?.fields;
+        if (!ccFields) continue;
+        for (const fKey of ["nama", "tgl_lahir", "nik"]) {
+          const entry = ccFields[fKey];
+          if (entry?.status === "mismatch") {
+            const fLabel = fKey === "tgl_lahir" ? "Tgl Lahir" : fKey === "nik" ? "NIK" : "Nama";
+            identityChecks.push({
+              severity: "WARN",
+              title: `Beda ${fLabel} (${label} vs e-KTP)`,
+              detail: entry.detail || `Nilai "${entry.doc_value || "-"}" vs "${entry.ref_value || "-"}"`,
+              tms_id: fKey === "nama" && docKey === "transkrip" ? "3j" : "",
+            });
+          }
+        }
+      }
+      const biodataFindings = [];
+      for (const u of usiaChecks) {
+        if (!u) continue;
+        biodataFindings.push(u);
+        findings.unshift({
+          level: u.severity === "TMS" ? "TMS" : u.severity === "WARN" ? "WARN" : u.severity === "MS" ? "OK" : "INFO",
+          severity: u.severity,
+          title: u.title,
+          detail: u.detail || "",
+          tms_id: u.tms_id || "",
+        });
+      }
+      if (prodiCheck) {
+        biodataFindings.push(prodiCheck);
+        findings.push({
+          level: prodiCheck.severity === "TMS" ? "TMS" : prodiCheck.severity === "WARN" ? "WARN" : "OK",
+          severity: prodiCheck.severity,
+          title: prodiCheck.title,
+          detail: prodiCheck.detail || "",
+          tms_id: prodiCheck.tms_id || "",
+        });
+      }
+      if (ipkCheck) {
+        biodataFindings.push(ipkCheck);
+        findings.push({
+          level: ipkCheck.severity === "TMS" ? "TMS" : ipkCheck.severity === "WARN" ? "WARN" : "OK",
+          severity: ipkCheck.severity,
+          title: ipkCheck.title,
+          detail: ipkCheck.detail || "",
+          tms_id: ipkCheck.tms_id || "",
+        });
+      }
+      for (const ic of identityChecks) {
+        biodataFindings.push(ic);
+        findings.push({
+          level: "WARN",
+          severity: "WARN",
+          title: ic.title,
+          detail: ic.detail || "",
+          tms_id: ic.tms_id || "",
+        });
+      }
+
+      const verifAlasan = String(d.verifikator_alasan || d.koreksi_info?.alasan_verif_sebelumnya || "").trim();
+      const verifDocReasons = Array.isArray(d.verifikator_doc_reasons) ? d.verifikator_doc_reasons : [];
+      const conclusion = window.VerdokRulesEngine?.evaluateSupervisiConclusion
+        ? window.VerdokRulesEngine.evaluateSupervisiConclusion({
+            verifikatorStatus: d.verifikator_status || "",
+            verifikatorAlasan: verifAlasan,
+            verifikatorDocReasons: verifDocReasons,
+            alasanSupervisi: d.koreksi_info?.alasan_supervisi || "",
+            jenjang: effJenjang,
+            formasi: "Umum",
+            usiaChecks,
+            prodiCheck,
+            ipkCheck,
+            identityChecks,
+            docs: docStates,
+            findings,
+            ocrOffline,
+          })
+        : null;
+
+      const hasVerifMeta = Boolean(
+        d.verifikator_status || d.verifikator_nama || verifAlasan || verifDocReasons.length > 0 || d.koreksi_info?.alasan_supervisi || conclusion
+      );
+      if (Object.keys(fiDocs).length > 0 || hasVerifMeta) {
+        void supSendTabMsg(tabId, {
+          type: "UPDATE_FLOATING_INSPECTOR",
+          applicantKey: d.nik || d.no_register || "",
+          applicantNama: d.nama || "",
+          applicantTglLahir: effDobKtp,
+          jenjang: effJenjang,
+          formasi: "Umum",
+          verifikatorStatus: d.verifikator_status || "",
+          verifikatorNama: d.verifikator_nama || "",
+          verifikatorWaktu: d.verifikator_waktu || "",
+          verifikatorAlasan: verifAlasan,
+          verifikatorDocReasons: verifDocReasons,
+          alasanSupervisi: d.koreksi_info?.alasan_supervisi || "",
+          supervisiConclusion: conclusion,
+          biodataFindings,
+          mode: "replace",
+          ...(Object.keys(fiDocs).length > 0 ? { docs: fiDocs } : {}),
+        }).catch(() => {});
+      }
+      const tmsCount = findings.filter((f) => f.level === "TMS").length;
+      const warnCount = findings.filter((f) => f.level === "WARN").length;
+      const verdictTag = conclusion?.action === "SETUJU" ? "✓ SETUJU" : conclusion?.action === "KOREKSI" ? "⛔ KOREKSI" : "⚠ CEK MANUAL";
+      const doneStatus = `${verdictTag} • ${d.nama || d.nik || "pelamar"} • ${tmsCount} TMS • ${warnCount} WARN`;
+      supTabResultsCache.set(tabId, { findings, meta: d, conclusion, statusMsg: doneStatus });
+      const peDone = supTabPool.get(tabId);
+      if (peDone) peDone.stage = "scanned";
+      if (isActiveView()) {
+        supRenderResults(findings, d, conclusion);
+        supSetStatus(doneStatus);
+      }
+      if ($("supChkSideBySide")?.checked) {
+        void supSendTabMsg(tabId, { type: "SET_SLTA_SIDE_BY_SIDE", enabled: true }).catch(() => {});
+      }
+      supPlayChime(conclusion?.action === "KOREKSI" || tmsCount > 0 ? "tms_found" : "detail_ready");
+      return { ok: true, conclusion };
+    } catch (err) {
+      if (isActiveView()) supSetStatus(`Error scan Supervisi: ${err?.message || err}`);
+    } finally {
+      if (isActiveView()) loader?.classList.add("hidden");
+      supScanBusy = false;
+    }
+  }
+
+  async function supAutoTick() {
+    if (!supAutoEnabled || supAutoBusy) return;
+    supAutoBusy = true;
+    try {
+      let targetTabId = null;
+      let entry = null;
+
+      if (supMultiTabEnabled) {
+        if (supTabPool.size === 0 && supActiveRoamTabId === null) {
+          await supAnchorPoolFromActiveTab();
+          if (!supAutoEnabled || !supMultiTabEnabled) return;
+        }
+        await supReconcileReturnedDetailTabs();
+        if (!supAutoEnabled || !supMultiTabEnabled) return;
+        if (supActiveRoamTabId === null) {
+          if (supTabPool.size === 0) {
+            supUpdateMultiTabBadge();
+            supSetStatus("Buka tab portal <code>/portal/verification/Supervisor/...</code> terlebih dahulu.");
+            return;
+          }
+          if (supTabPool.size < supStandbyCount) {
+            const spawned = await supSpawnNextStandbyTab();
+            supUpdateMultiTabBadge();
+            if (spawned) {
+              supSetStatus(`⚡ Membuka tab standby ke-${supTabPool.size}/${supStandbyCount} di background...`);
+            } else {
+              supSetStatus(`Menunggu tab standby (${supTabPool.size}/${supStandbyCount} tab)...`);
+            }
+            return;
+          }
+          // Pool is FULL — prioritize uploaded NIK list booking, then background Pre-Book Booking Cadangan!
+          if (supCountPendingNiks() > 0 || (supPreBookEnabled && supApiDirectEnabled && supFilterReq)) {
+            void supEnsurePreBookPump();
+          }
+          supUpdateMultiTabBadge();
+          const nikInfo = supCountPendingNiks() > 0 ? ` · NIK ${supCountPendingNiks()} antre` : "";
+          const bookInfo = supPreBookEnabled
+            ? ` · Booking ${supCountMatchingQueue()}/${supPreBookCount}`
+            : "";
+          supSetStatus(`✅ Pool standby penuh (${supTabPool.size}/${supStandbyCount} tab${bookInfo}${nikInfo}) — menunggu keputusan manual.`);
+          return;
+        }
+        targetTabId = supActiveRoamTabId;
+        entry = supTabPool.get(targetTabId) || null;
+        if (!entry) {
+          supActiveRoamTabId = null;
+          supUpdateMultiTabBadge();
+          return;
+        }
+      } else {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!activeTab?.id) return;
+        supLastActiveTabId = activeTab.id;
+        if (!/verifikasi-sscasn\.bkn\.go\.id/i.test(activeTab.url || "")) {
+          supSetStatus("Buka tab portal <code>/portal/verification/Supervisor/...</code> terlebih dahulu.");
+          return;
+        }
+        targetTabId = activeTab.id;
+      }
+
+      const ready = await supEnsureContentScript(targetTabId);
+      if (!supAutoEnabled) return;
+      if (!ready) {
+        supSetStatus("⚠️ Tidak bisa terhubung ke halaman SSCASN. Coba tekan <b>F5</b> di tab SSCASN lalu klik Mulai lagi.");
+        return;
+      }
+      const { excludeNiks, excludeRegs } = supGetExcludedLists();
+      const stateResp = await supSendTabMsg(targetTabId, {
+        type: "SUP_GET_PAGE_STATE",
+        mode: supMode,
+        targetJabatan: supS1Jabatan,
+        statusFilter: supStatusFilter,
+        excludeNiks,
+        excludeRegs,
+      }).catch(() => null);
+      if (!supAutoEnabled) return;
+      if (!stateResp?.ok || !stateResp.state) {
+        supSetStatus("Menunggu halaman /portal/verification/Supervisor/...");
+        return;
+      }
+      const st = stateResp.state;
+      if (st.pageType === "supervisor_list") {
+        if (!supMultiTabEnabled) supHandledDetailKey = "";
+        if (supMultiTabEnabled && entry && entry.role === "detail") {
+          supResetPoolEntryToList(targetTabId);
+          entry = supTabPool.get(targetTabId);
+        }
+        if (st.url && SUP_LIST_URL_RE.test(st.url)) {
+          const cleanListUrl = st.url.split(/[?#]/)[0];
+          if (!supStartUrl) {
+            supStartUrl = cleanListUrl;
+            if ($("supInStartUrl")) $("supInStartUrl").value = supStartUrl;
+          }
+          if (supMultiTabEnabled && !supStandbyListUrl) {
+            supStandbyListUrl = supStartUrl || cleanListUrl;
+          }
+        }
+        const filterSig = `${supMode}|${supS1Jabatan}|${supStatusFilter}`;
+        const curFilterSig = supMultiTabEnabled && entry ? entry.filterSig : supLastFilterSig;
+        const curCooldownUntil = supMultiTabEnabled && entry ? entry.filterCooldownUntil : supFilterApplyCooldownUntil;
+        const setCooldown = (sig, until) => {
+          if (supMultiTabEnabled && entry) {
+            entry.filterSig = sig;
+            entry.filterCooldownUntil = until;
+          } else {
+            supLastFilterSig = sig;
+            supFilterApplyCooldownUntil = until;
+          }
+        };
+        if (!st.filterActive) {
+          if (supCountPendingNiks() > 0 && !supNikImportBusy && Date.now() >= supNikImportCooldownUntil) {
+            const batchLim = supMultiTabEnabled
+              ? Math.max(1, Math.min(supGetEffectiveLockTarget() - supTabPool.size, 5))
+              : 1;
+            void supProcessNikImportBatch({
+              limit: batchLim,
+              source: "auto",
+              hostTabIdOverride: targetTabId,
+            });
+          }
+          if (supCountManualNikQueue() > 0 && st.rowCount > 0) {
+            // Rows already visible — skip waiting for UI filter so priority NIK opens in 0ms!
+          } else {
+          if (curFilterSig === filterSig && Date.now() < curCooldownUntil) {
+            supSetStatus("Menunggu tabel hasil filter Supervisi selesai dimuat...");
+            return;
+          }
+          setCooldown(filterSig, Date.now() + 4500);
+          const stLbl =
+            supStatusFilter === "FINISH_MS"
+              ? "SELESAI - MS"
+              : supStatusFilter === "FINISH_TMS"
+              ? "SELESAI - TMS"
+              : "SELESAI - SEMUA";
+          supSetStatus(`Memasang filter ${supMode === "s1" ? "S-1" : "SLTA"} (${stLbl} + UMUM)...`);
+          const applyRes = await supSendTabMsg(targetTabId, {
+            type: "SUP_APPLY_FILTER",
+            mode: supMode,
+            targetJabatan: supS1Jabatan,
+            statusFilter: supStatusFilter,
+          }).catch(() => null);
+          if (!supAutoEnabled) return;
+          if (applyRes?.ok) {
+            setCooldown(filterSig, Date.now() + 2500);
+            supSetStatus(`Filter aktif (${applyRes.message}). Memuat tabel...`);
+            const preList = Array.isArray(applyRes.preNiks) ? applyRes.preNiks : [];
+            if (preList.length > 0 && preList.join(",") === (st.allVisibleNiks || []).join(",")) {
+              return;
+            }
+          } else {
+            setCooldown(filterSig, Date.now() + 2000);
+            supSetStatus(`Menunggu panel filter siap: ${applyRes?.message || applyRes?.error || "coba ulang"}`);
+          }
+          return;
+          }
+        }
+        setCooldown(filterSig, curCooldownUntil);
+        if (supMultiTabEnabled && entry && entry.stage === "opening") {
+          if (Date.now() - entry.clickedAt < SUP_OPENING_GUARD_MS) {
+            supSetStatus(`Menunggu detail pelamar ${entry.nama || entry.nik || ""} terbuka sebelum membuka tab berikutnya...`);
+            return;
+          }
+          entry.stage = "roaming";
+          entry.clickedAt = 0;
+        }
+
+        // MAIN VERSION: Instant handoff from priority NIK import queue OR Booking queue (SLTA & S-1) before hitting API/DOM!
+        if ((supApiDirectEnabled && supCountMatchingQueue() > 0) || supCountManualNikQueue() > 0) {
+          const booked = supPopNextMatchingQueueItem();
+          if (booked) {
+            const ok = await supInjectPreBookIntoTab(targetTabId, booked);
+            if (ok) {
+              if (booked.nik) supSkippedNiks.add(booked.nik);
+              if (booked.noRegister) supSkippedRegs.add(booked.noRegister);
+              if (supMultiTabEnabled && entry) {
+                entry.stage = "opening";
+                entry.nik = booked.nik || "";
+                entry.noRegister = booked.noRegister || "";
+                entry.nama = booked.nama || "";
+                entry.clickedAt = Date.now();
+              }
+              const tag = booked.manualNikImport ? "🎯 [Prioritas NIK 0ms]" : "📦 [Booking 0ms]";
+              supSetStatus(`${tag} Membuka ${booked.nama || booked.nik || booked.id}...`);
+              return;
+            }
+            supPushPreBookItem(booked);
+          }
+        }
+
+        // Priority NIK List: if uploaded NIKs remain pending, resolve via byNik + take-detail BEFORE normal filter hunt!
+        if (supCountPendingNiks() > 0) {
+          if (!supNikImportBusy && Date.now() >= supNikImportCooldownUntil) {
+            const neededForTabs = supMultiTabEnabled
+              ? Math.max(1, Math.min(supGetEffectiveLockTarget() - supTabPool.size, 5))
+              : 1;
+            const nikRes = await supProcessNikImportBatch({
+              limit: neededForTabs,
+              source: "auto",
+              hostTabIdOverride: targetTabId,
+            });
+            if (nikRes?.booked > 0) {
+              supSetStatus(
+                `🎯 [Prioritas NIK] ${nikRes.booked} di-booking (${supCountPendingNiks()} tersisa) — membuka tab...`
+              );
+              return;
+            }
+          } else {
+            supSetStatus(`🎯 [Prioritas NIK] Mencari & booking (${supCountPendingNiks()} NIK tersisa)...`);
+            return;
+          }
+          if (supCountPendingNiks() > 0) return;
+        }
+
+        // MAIN VERSION: Direct API Mode (POST /supervisor/filter + GET /supervisi-take-detail/{id})
+        if (supApiDirectEnabled) {
+          const lastTrig = entry ? entry.apiLoopTriggeredAt || 0 : 0;
+          if (Date.now() - lastTrig >= 1600) {
+            if (entry) entry.apiLoopTriggeredAt = Date.now();
+            await supSyncAndStartApiDirectOnTab(targetTabId, { forceRestart: false });
+            const modeTag = supMode === "s1" ? "S-1" : "SLTA";
+            supSetStatus(
+              supFilterReq
+                ? `⚡ [API Supervisi ${modeTag}] Memburu supervisi-take-detail...`
+                : `⚡ [API Supervisi ${modeTag}] Menangkap payload /supervisor/filter...`
+            );
+          }
+          return;
+        }
+
+        // DOM Fallback Mode (standard behavior)
+        if (st.rowCount > 0) {
+          if (Date.now() < curCooldownUntil) {
+            supSetStatus("Menunggu tabel hasil filter benar-benar selesai dimuat...");
+            return;
+          }
+          const exclNow = supGetExcludedLists();
+          const clickRes = await supSendTabMsg(targetTabId, {
+            type: "SUP_CLICK_TOP_CEK_ULANG",
+            mode: supMode,
+            targetJabatan: supS1Jabatan,
+            statusFilter: supStatusFilter,
+            excludeNiks: exclNow.excludeNiks,
+            excludeRegs: exclNow.excludeRegs,
+          }).catch(() => null);
+          if (!supAutoEnabled) return;
+          if (clickRes?.ok) {
+            if (clickRes.nik) supSkippedNiks.add(clickRes.nik);
+            if (clickRes.noRegister) supSkippedRegs.add(clickRes.noRegister);
+            if (supMultiTabEnabled && entry) {
+              entry.stage = "opening";
+              entry.nik = clickRes.nik || "";
+              entry.noRegister = clickRes.noRegister || "";
+              entry.nama = clickRes.nama || "";
+              entry.clickedAt = Date.now();
+              supSetStatus(
+                `Membuka CEK ULANG ${clickRes.nama || clickRes.nik || ""} (menunggu pelamar siap sebelum buka tab ke-${Math.min(supTabPool.size + 1, supStandbyCount)})...`
+              );
+            } else {
+              supSetStatus(`Membuka CEK ULANG ${clickRes.nama || clickRes.nik || ""}...`);
+            }
+          }
+        } else if (st.pagination?.hasNextPage) {
+          const nextRes = await supSendTabMsg(targetTabId, { type: "SUP_CLICK_NEXT_PAGE" }).catch(() => null);
+          if (nextRes?.ok) {
+            supSetStatus(`⏭️ Pindah ke halaman ${nextRes.targetPage}/${nextRes.totalPages}...`);
+          }
+        } else {
+          supSetStatus("Tidak ada baris BELUM supervisi yang cocok di halaman ini.");
+        }
+      } else if (st.pageType === "supervisor_detail") {
+        if (st.detailReady && st.applicantKey) {
+          const detNik = st.pageData?.nik || "";
+          const detReg = st.pageData?.no_register || "";
+          if (supMultiTabEnabled && entry) {
+            if (entry.role !== "detail" || entry.applicantKey !== st.applicantKey) {
+              entry.role = "detail";
+              entry.stage = "detail_ready";
+              entry.applicantKey = st.applicantKey;
+              if (detNik) {
+                entry.nik = detNik;
+                supSkippedNiks.add(detNik);
+              }
+              if (detReg) {
+                entry.noRegister = detReg;
+                supSkippedRegs.add(detReg);
+              }
+              entry.clickedAt = 0;
+              if (supActiveRoamTabId === targetTabId) {
+                supActiveRoamTabId = null;
+              }
+              supUpdateMultiTabBadge();
+              supEnqueueScanTab(targetTabId);
+              if (supTabPool.size < supStandbyCount) {
+                const spawned = await supSpawnNextStandbyTab();
+                if (spawned) {
+                  supSetStatus(
+                    `✅ Pelamar ditemukan di tab sebelumnya — membuka tab standby ke-${supTabPool.size}/${supStandbyCount}...`
+                  );
+                }
+              } else if (supCountPendingNiks() > 0 || (supPreBookEnabled && supApiDirectEnabled && supFilterReq)) {
+                void supEnsurePreBookPump();
+              }
+            }
+          } else if (st.applicantKey !== supHandledDetailKey) {
+            supHandledDetailKey = st.applicantKey;
+            if (detNik) supSkippedNiks.add(detNik);
+            if (detReg) supSkippedRegs.add(detReg);
+            await supScanTab(targetTabId);
+          }
+        }
+      } else {
+        supSetStatus("Tab aktif bukan halaman <code>/portal/verification/Supervisor/...</code>.");
+      }
+    } catch (err) {
+      supSetStatus(`⚠️ Error Auto Supervisi: ${err?.message || err}`);
+    } finally {
+      supAutoBusy = false;
+    }
+  }
+
+  function supToggleAuto() {
+    supAutoEnabled = !supAutoEnabled;
+    supSessionEpoch += 1;
+    if (supAutoEnabled) {
+      supTabPool.clear();
+      supOcrQueue.length = 0;
+      supActiveRoamTabId = null;
+      supStandbyWindowId = null;
+      supStandbyListUrl = "";
+      supSpawningTabPromise = null;
+      supPreBookCooldownUntil = 0;
+      supUpdateMultiTabBadge();
+      supSetStatus(
+        supApiDirectEnabled
+          ? `Auto Supervisi (${supMode === "s1" ? "S-1" : "SLTA"}) aktif — Mode API Langsung.`
+          : "Auto Supervisi aktif. Mencari baris BELUM supervisi & klik <b>CEK ULANG</b>..."
+      );
+      clearInterval(supAutoTimer);
+      supAutoTimer = setInterval(() => void supAutoTick(), 900);
+      void supAutoTick();
+    } else {
+      clearInterval(supAutoTimer);
+      supAutoTimer = null;
+      supActiveRoamTabId = null;
+      supOcrQueue.length = 0;
+      supTabPool.clear();
+      supUpdateMultiTabBadge();
+      // Cancel any active API direct loop on Supervisor tabs (does NOT free already-booked queue items!)
+      chrome.tabs?.query?.({ url: "https://*.bkn.go.id/*" }, (tabs) => {
+        for (const t of tabs || []) {
+          if (t?.id && /\/portal\/verification\/supervisor\//i.test(String(t?.url || ""))) {
+            chrome.tabs.sendMessage(t.id, { type: "SUP_API_DIRECT_CANCEL" }).catch?.(() => {});
+            chrome.tabs.sendMessage(t.id, { type: "CANCEL_PRELOCK_API" }).catch?.(() => {});
+          }
+        }
+      });
+      supSetStatus("Auto Supervisi dijeda.");
+    }
+    supUpdateModeUi();
+  }
+
+  // Load saved Supervisi prefs & persisted Booking queue
+  chrome.storage?.local?.get(
+    [
+      "supMode",
+      "supS1Jabatan",
+      "supStatusFilter",
+      "supPickOrder",
+      "supStartUrl",
+      "supOcrKtp",
+      "supOcrTranskrip",
+      "supOcrLamaran",
+      "supAutoHighlight",
+      "supSkipClosed",
+      "supNotifSound",
+      "supApiDirect",
+      "supMultiTab",
+      "supStandbyCount",
+      "supPreBook",
+      "supPreBookCount",
+      "autoPdfMagnifier",
+      "sltaSideBySidePdf",
+      SUP_PREBOOK_QUEUE_KEY,
+      SUP_NIK_IMPORT_LIST_KEY,
+      SUP_SHORTCUTS_KEY,
+      SUP_DAILY_COUNTER_STORAGE_KEY,
+    ],
+    (res) => {
+      if (res?.supMode === "s1" || res?.supMode === "slta") supMode = res.supMode;
+      if (typeof res?.supS1Jabatan === "string" && res.supS1Jabatan) supS1Jabatan = res.supS1Jabatan;
+      if (["ALL", "FINISH_MS", "FINISH_TMS"].includes(res?.supStatusFilter)) supStatusFilter = res.supStatusFilter;
+      if (["random", "top", "bottom"].includes(res?.supPickOrder)) supPickOrder = res.supPickOrder;
+      if (typeof res?.supStartUrl === "string") supStartUrl = res.supStartUrl;
+      supOcrKtp = typeof res?.supOcrKtp === "boolean" ? res.supOcrKtp : true;
+      supOcrTranskrip = typeof res?.supOcrTranskrip === "boolean" ? res.supOcrTranskrip : true;
+      supOcrLamaran = typeof res?.supOcrLamaran === "boolean" ? res.supOcrLamaran : true;
+      supAutoHighlight = typeof res?.supAutoHighlight === "boolean" ? res.supAutoHighlight : true;
+      supSkipClosed = typeof res?.supSkipClosed === "boolean" ? res.supSkipClosed : true;
+      supNotifSound = typeof res?.supNotifSound === "boolean" ? res.supNotifSound : true;
+      supApiDirectEnabled = Boolean(res?.supApiDirect);
+      supMultiTabEnabled = Boolean(res?.supMultiTab);
+      supStandbyCount = Math.min(10, Math.max(2, Number(res?.supStandbyCount) || 4));
+      supPreBookEnabled = Boolean(res?.supPreBook);
+      supPreBookCount = Math.min(20, Math.max(1, Number(res?.supPreBookCount) || 3));
+      if (Array.isArray(res?.[SUP_PREBOOK_QUEUE_KEY])) {
+        for (const it of res[SUP_PREBOOK_QUEUE_KEY]) {
+          if (it && it.id && it.responseText && it.winningItem) {
+            supPreBookQueue.push(it);
+          }
+        }
+      }
+      if (Array.isArray(res?.[SUP_NIK_IMPORT_LIST_KEY])) {
+        supNikImportList = res[SUP_NIK_IMPORT_LIST_KEY].filter((it) => it && /^\d{16}$/.test(String(it.nik || "")));
+      }
+      if (res?.[SUP_SHORTCUTS_KEY] && typeof res[SUP_SHORTCUTS_KEY] === "object") {
+        supShortcuts = { ...SUP_SHORTCUT_DEFAULTS, ...res[SUP_SHORTCUTS_KEY] };
+      }
+
+      if ($("supSelStatusFilter")) $("supSelStatusFilter").value = supStatusFilter;
+      if ($("supInPickOrder")) $("supInPickOrder").value = supPickOrder;
+      if ($("supInStartUrl")) $("supInStartUrl").value = supStartUrl;
+      if ($("supChkOcrKtp")) $("supChkOcrKtp").checked = supOcrKtp;
+      if ($("supChkOcrTranskrip")) $("supChkOcrTranskrip").checked = supOcrTranskrip;
+      if ($("supChkOcrLamaran")) $("supChkOcrLamaran").checked = supOcrLamaran;
+      if ($("supChkAutoHighlight")) $("supChkAutoHighlight").checked = supAutoHighlight;
+      if ($("supChkAutoMagnifier")) $("supChkAutoMagnifier").checked = typeof res?.autoPdfMagnifier === "boolean" ? res.autoPdfMagnifier : true;
+      if ($("supChkSideBySide")) $("supChkSideBySide").checked = Boolean(res?.sltaSideBySidePdf);
+      if ($("supChkSkipClosed")) $("supChkSkipClosed").checked = supSkipClosed;
+      if ($("supChkNotifSound")) $("supChkNotifSound").checked = supNotifSound;
+      if ($("supChkApiDirect")) $("supChkApiDirect").checked = supApiDirectEnabled;
+      if ($("supChkMultiTab")) $("supChkMultiTab").checked = supMultiTabEnabled;
+      if ($("supInStandbyCount")) $("supInStandbyCount").value = String(supStandbyCount);
+      if ($("supChkPreBook")) $("supChkPreBook").checked = supPreBookEnabled;
+      if ($("supInPreBookCount")) $("supInPreBookCount").value = String(supPreBookCount);
+
+      supPopulateS1Jabatan();
+      supUpdateModeUi();
+      supUpdateNikImportUi();
+      supRenderShortcuts();
+      loadSupDailyCounterFromStorage(res?.[SUP_DAILY_COUNTER_STORAGE_KEY]);
+    }
+  );
+
+  // Event bindings
+  $("supBtnModeSlta")?.addEventListener("click", () => {
+    supMode = "slta";
+    chrome.storage?.local?.set({ supMode });
+    supUpdateModeUi();
+  });
+  $("supBtnModeS1")?.addEventListener("click", () => {
+    supMode = "s1";
+    chrome.storage?.local?.set({ supMode });
+    supPopulateS1Jabatan();
+    supUpdateModeUi();
+  });
+  $("supInAutoS1Jabatan")?.addEventListener("focus", supPopulateS1Jabatan);
+  $("supInAutoS1Jabatan")?.addEventListener("change", (e) => {
+    supS1Jabatan = String(e.target?.value || "ALL_S1");
+    chrome.storage?.local?.set({ supS1Jabatan });
+    supUpdatePreBookUi();
+  });
+  $("supSelStatusFilter")?.addEventListener("change", (e) => {
+    supStatusFilter = String(e.target?.value || "ALL");
+    chrome.storage?.local?.set({ supStatusFilter });
+    supUpdatePreBookUi();
+  });
+  $("supInPickOrder")?.addEventListener("change", (e) => {
+    const val = String(e.target?.value || "random");
+    supPickOrder = ["random", "top", "bottom"].includes(val) ? val : "random";
+    chrome.storage?.local?.set({ supPickOrder });
+  });
+  $("supBtnGrabStartUrl")?.addEventListener("click", async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const norm = supNormStartUrl(tab?.url || "");
+    if (!norm.ok || !norm.url || !SUP_LIST_URL_RE.test(norm.url)) {
+      showToast("Buka halaman tabel /portal/verification/Supervisor/... dulu!");
+      return;
+    }
+    supStartUrl = norm.url;
+    if ($("supInStartUrl")) $("supInStartUrl").value = supStartUrl;
+    chrome.storage?.local?.set({ supStartUrl });
+    showToast("URL Supervisor tersimpan!");
+  });
+  $("supBtnOpenStartUrl")?.addEventListener("click", async () => {
+    if (!supStartUrl) {
+      showToast("Isi & simpan URL Supervisor terlebih dahulu.");
+      return;
+    }
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) chrome.tabs.update(tab.id, { url: supStartUrl });
+  });
+  $("supStartUrlForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const norm = supNormStartUrl($("supInStartUrl")?.value || "");
+    if (!norm.ok) {
+      showToast(norm.error);
+      return;
+    }
+    supStartUrl = norm.url;
+    chrome.storage?.local?.set({ supStartUrl });
+    showToast("URL Start Supervisor disimpan!");
+  });
+  $("supBtnToggleAuto")?.addEventListener("click", supToggleAuto);
+  $("supBtnScanNow")?.addEventListener("click", async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) await supScanTab(tab.id);
+  });
+  $("supBtnFillNote")?.addEventListener("click", () => void supFillOrCopyNote());
+  $("supChkOcrKtp")?.addEventListener("change", (e) => {
+    supOcrKtp = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supOcrKtp });
+  });
+  $("supChkOcrTranskrip")?.addEventListener("change", (e) => {
+    supOcrTranskrip = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supOcrTranskrip });
+  });
+  $("supChkOcrLamaran")?.addEventListener("change", (e) => {
+    supOcrLamaran = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supOcrLamaran });
+  });
+  $("supChkAutoHighlight")?.addEventListener("change", (e) => {
+    supAutoHighlight = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supAutoHighlight });
+  });
+  $("supChkAutoMagnifier")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ autoPdfMagnifier: enabled });
+    if ($("chkAutoPdfMagnifier")) $("chkAutoPdfMagnifier").checked = enabled;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) supSendTabMsg(tab.id, { type: "SET_AUTO_PDF_MAGNIFIER", enabled }).catch(() => {});
+  });
+  $("supChkSideBySide")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ sltaSideBySidePdf: enabled });
+    if ($("chkSltaSideBySide")) $("chkSltaSideBySide").checked = enabled;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id) supSendTabMsg(tab.id, { type: "SET_SLTA_SIDE_BY_SIDE", enabled }).catch(() => {});
+  });
+  $("supChkSkipClosed")?.addEventListener("change", (e) => {
+    supSkipClosed = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supSkipClosed });
+  });
+  $("supBtnResetSkipped")?.addEventListener("click", () => {
+    supSkippedNiks.clear();
+    supSkippedRegs.clear();
+    showToast("Daftar pelamar Supervisi yang dilewati direset!");
+  });
+  $("supChkNotifSound")?.addEventListener("change", (e) => {
+    supNotifSound = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supNotifSound });
+  });
+  $("supChkApiDirect")?.addEventListener("change", (e) => {
+    supApiDirectEnabled = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supApiDirect: supApiDirectEnabled });
+    supUpdateApiDirectBadge();
+    if (!supApiDirectEnabled) {
+      chrome.tabs?.query?.({ url: "https://*.bkn.go.id/*" }, (tabs) => {
+        for (const t of tabs || []) {
+          if (t?.id && /\/portal\/verification\/supervisor\//i.test(String(t?.url || ""))) {
+            chrome.tabs.sendMessage(t.id, { type: "SUP_API_DIRECT_CANCEL" }).catch?.(() => {});
+          }
+        }
+      });
+    }
+  });
+  $("supChkMultiTab")?.addEventListener("change", (e) => {
+    supMultiTabEnabled = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supMultiTab: supMultiTabEnabled });
+    if (!supMultiTabEnabled) {
+      supActiveRoamTabId = null;
+      supTabPool.clear();
+    }
+    supUpdateMultiTabBadge();
+  });
+  $("supInStandbyCount")?.addEventListener("change", (e) => {
+    supStandbyCount = Math.min(10, Math.max(2, Number(e.target?.value) || 4));
+    chrome.storage?.local?.set({ supStandbyCount });
+    supUpdateMultiTabBadge();
+  });
+  $("supChkPreBook")?.addEventListener("change", (e) => {
+    supPreBookEnabled = Boolean(e.target?.checked);
+    chrome.storage?.local?.set({ supPreBook: supPreBookEnabled });
+    supUpdatePreBookUi();
+    if (supPreBookEnabled && supAutoEnabled && supMultiTabEnabled && supApiDirectEnabled && supFilterReq) {
+      void supEnsurePreBookPump();
+    }
+  });
+  $("supInPreBookCount")?.addEventListener("change", (e) => {
+    supPreBookCount = Math.min(20, Math.max(1, Number(e.target?.value) || 3));
+    chrome.storage?.local?.set({ supPreBookCount });
+    supUpdatePreBookUi();
+  });
+  $("supBtnBackupPreBook")?.addEventListener("click", () => void supBackupPreBook());
+  $("supBtnRestorePreBook")?.addEventListener("click", () => void supRestorePreBook());
+  $("supBtnFreePreBook")?.addEventListener("click", () => void supFreeAllPreBook());
+  $("supBtnUploadNikFile")?.addEventListener("click", () => {
+    const inp = $("supNikFileInput");
+    if (!inp) return;
+    inp.value = "";
+    inp.click();
+  });
+  $("supNikFileInput")?.addEventListener("change", (e) => {
+    const file = e.target?.files?.[0] || null;
+    if (file) void supLoadNikFile(file);
+  });
+  $("supBtnRunNikImport")?.addEventListener("click", () => void supProcessNikImportBatch({ source: "manual" }));
+  $("supBtnClearNikList")?.addEventListener("click", () => {
+    supNikImportList = [];
+    supNikImportCooldownUntil = 0;
+    supSetNikImportDetail([]);
+    supPersistNikImportList();
+    supUpdateNikImportUi();
+    showToast("Daftar NIK Supervisi dihapus.");
+  });
+  $("supBtnResetShortcuts")?.addEventListener("click", () => {
+    supShortcuts = { ...SUP_SHORTCUT_DEFAULTS };
+    supRecordingField = null;
+    supSaveShortcuts();
+    showToast("Shortcut Supervisi dikembalikan ke default!");
+  });
+
+  renderSupDailyCounter();
+
+  if (typeof chrome?.storage?.onChanged?.addListener === "function") {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName && areaName !== "local") return;
+      if (changes?.[SUP_DAILY_COUNTER_STORAGE_KEY]) {
+        loadSupDailyCounterFromStorage(changes[SUP_DAILY_COUNTER_STORAGE_KEY].newValue);
+      }
+    });
+  }
+
+  $("supBtnToggleDailyLog")?.addEventListener("click", () => {
+    setSupDailyLogOpen(!supDailyLogOpen);
+  });
+  $("supDailyLogSearch")?.addEventListener("input", (e) => {
+    supDailyLogQuery = String(e.target?.value || "");
+    renderSupDailyCounterLog();
+  });
+  if (typeof document?.querySelectorAll === "function") {
+    for (const btn of document.querySelectorAll(".sup-daily-log-filter")) {
+      btn.addEventListener("click", () => {
+        supDailyLogFilter = btn.dataset?.supFilter || "ALL";
+        renderSupDailyCounterLog();
+      });
+    }
+  }
+  $("supBtnExportDailyLog")?.addEventListener("click", () => {
+    exportSupDailyCounterCsv();
+  });
+  $("supBtnResetDailyCounter")?.addEventListener("click", () => {
+    const btn = $("supBtnResetDailyCounter");
+    if (!btn) return;
+    if (btn.dataset.armed !== "1") {
+      btn.dataset.armed = "1";
+      btn.textContent = "Yakin?";
+      clearTimeout(supDailyResetArmedTimer);
+      supDailyResetArmedTimer = setTimeout(() => {
+        btn.dataset.armed = "";
+        btn.textContent = "Reset";
+      }, 3000);
+      return;
+    }
+    clearTimeout(supDailyResetArmedTimer);
+    btn.dataset.armed = "";
+    btn.textContent = "Reset";
+    resetSupDailyCounter();
+    showToast("Counter harian supervisi direset ke 0.");
+  });
+
+  chrome.tabs?.onRemoved?.addListener?.(supHandleTabRemoved);
+  chrome.tabs?.onActivated?.addListener?.(supHandleTabActivated);
+
+  if (typeof globalThis !== "undefined") {
+    globalThis.supTabPool = supTabPool;
+    globalThis.supTabResultsCache = supTabResultsCache;
+    globalThis.supPreBookQueue = supPreBookQueue;
+    globalThis.supSkippedNiks = supSkippedNiks;
+    globalThis.supSkippedRegs = supSkippedRegs;
+    globalThis.supAutoTick = supAutoTick;
+    globalThis.supToggleAuto = supToggleAuto;
+    globalThis.supHandleTabRemoved = supHandleTabRemoved;
+    globalThis.supHandleTabActivated = supHandleTabActivated;
+    globalThis.supGetExcludedLists = supGetExcludedLists;
+    globalThis.supScanTab = supScanTab;
+    globalThis.supPushPreBookItem = supPushPreBookItem;
+    globalThis.supPopNextMatchingQueueItem = supPopNextMatchingQueueItem;
+    globalThis.supEnsurePreBookPump = supEnsurePreBookPump;
+    globalThis.supFreeAllPreBook = supFreeAllPreBook;
+    globalThis.supSyncAndStartApiDirectOnTab = supSyncAndStartApiDirectOnTab;
+    globalThis.supParseNikListText = supParseNikListText;
+    globalThis.supLoadNikFile = supLoadNikFile;
+    globalThis.supProcessNikImportBatch = supProcessNikImportBatch;
+    globalThis.supGetNikImportList = () => supNikImportList;
+    globalThis.supCountPendingNiks = supCountPendingNiks;
+    globalThis.getSupDailyDateKey = getSupDailyDateKey;
+    globalThis.formatSupDailyDateLabel = formatSupDailyDateLabel;
+    globalThis.buildSupDailyApplicantKey = buildSupDailyApplicantKey;
+    globalThis.getSupDailyCounterStats = getSupDailyCounterStats;
+    globalThis.recordSupDailyProcessed = recordSupDailyProcessed;
+    globalThis.resetSupDailyCounter = resetSupDailyCounter;
+    globalThis.loadSupDailyCounterFromStorage = loadSupDailyCounterFromStorage;
+    globalThis.renderSupDailyCounter = renderSupDailyCounter;
+    globalThis.formatSupDailyLogTime = formatSupDailyLogTime;
+    globalThis.getSupDailyLogEntries = getSupDailyLogEntries;
+    globalThis.buildSupDailyCounterCsv = buildSupDailyCounterCsv;
+    globalThis.renderSupDailyCounterLog = renderSupDailyCounterLog;
+    globalThis.setSupDailyLogOpen = setSupDailyLogOpen;
+  }
+
+  chrome.runtime?.onMessage?.addListener?.((msg, sender) => {
+    if (msg?.type === "SUP_FILL_NOTE_SHORTCUT") {
+      void supFillOrCopyNote();
+      return;
+    }
+    if (msg?.type === "SUP_API_FILTER_CAPTURED" && msg.filterReq) {
+      supFilterReq = msg.filterReq;
+      if (msg.apiBase) supApiBase = String(msg.apiBase);
+      if (msg.filterResponseTemplate) supFilterResponseTemplate = String(msg.filterResponseTemplate);
+      supUpdateApiDirectBadge();
+      if (supAutoEnabled && supMultiTabEnabled && supPreBookEnabled && supApiDirectEnabled) {
+        void supEnsurePreBookPump();
+      }
+      return;
+    }
+    if (msg?.type === "SUP_API_LOCK_CLICKED") {
+      const tid = sender?.tab?.id;
+      if (msg.nik) supSkippedNiks.add(msg.nik);
+      if (msg.noRegister) supSkippedRegs.add(msg.noRegister);
+      if (tid && supTabPool.has(tid)) {
+        const pe = supTabPool.get(tid);
+        pe.stage = "opening";
+        pe.nik = msg.nik || "";
+        pe.noRegister = msg.noRegister || "";
+        pe.nama = msg.nama || "";
+        pe.clickedAt = Date.now();
+      }
+      supSetStatus(
+        msg.preLocked
+          ? `📦 [Booking 0ms] Membuka ${msg.nama || msg.nik || msg.id}...`
+          : `⚡ [API 0ms] Menang lock ${msg.nama || msg.nik || msg.id} — membuka detail...`
+      );
+      return;
+    }
+    if (msg?.type === "SSCASN_API_BONUS_LOCK_WON" && msg?.isSupervisor === true) {
+      // Zero orphaned Supervisor locks — save straight into supPreBookQueue (SLTA & S-1)!
+      supPushPreBookItem({
+        ...msg,
+        mode: msg.mode === "s1" ? "s1" : msg.mode === "slta" ? "slta" : supMode,
+        targetJabatan: msg.mode === "s1" ? msg.targetJabatan || supS1Jabatan : "",
+        statusFilter: msg.statusFilter || supStatusFilter,
+        isSupervisor: true,
+      });
+      supSetStatus(
+        `📦 [Bonus Lock] Disimpan ke antrean booking (${supCountMatchingQueue()}/${supPreBookCount} cadangan).`
+      );
+      return;
+    }
+  });
+})();

@@ -10385,6 +10385,449 @@ init();
   const SUP_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const SUP_LIST_URL_RE = /\/portal\/verification\/supervisor\/[^/?#]+\/?(?:[?#].*)?$/i;
 
+  // --- Supervisi Daily Counter (local date, deduplicated per applicant, storage-synced only) ---
+  const SUP_DAILY_COUNTER_STORAGE_KEY = "dailySupProcessedCounter";
+  const SUP_DAILY_COUNTER_MAX_ITEMS = 2000;
+  const SUP_DAILY_LOG_MAX_RENDERED_ROWS = 200;
+  const SUP_DAILY_MONTHS_ID = [
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+    "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+  ];
+
+  function getSupDailyDateKey(dateObj = new Date()) {
+    const d =
+      dateObj && typeof dateObj.getTime === "function" && !Number.isNaN(dateObj.getTime())
+        ? dateObj
+        : new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function formatSupDailyDateLabel(dateKey) {
+    const m = String(dateKey || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return String(dateKey || "—");
+    const monthIdx = Math.max(0, Math.min(11, Number(m[2]) - 1));
+    return `${Number(m[3])} ${SUP_DAILY_MONTHS_ID[monthIdx]} ${m[1]}`;
+  }
+
+  function buildSupDailyApplicantKey({ applicantKey = "", nik = "", noRegister = "", nama = "" } = {}) {
+    const cleanKey = String(applicantKey || "").trim();
+    if (cleanKey) return cleanKey;
+    const cleanNik = String(nik || "").trim();
+    if (cleanNik) return cleanNik;
+    const cleanReg = String(noRegister || "").trim();
+    if (cleanReg) return `reg:${cleanReg}`;
+    const cleanNama = String(nama || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (cleanNama) return `nama:${cleanNama}`;
+    return "";
+  }
+
+  function formatSupDailyLogTime(ts) {
+    const num = Number(ts || 0);
+    if (!Number.isFinite(num) || num <= 0) return "—";
+    const d = new Date(num);
+    if (Number.isNaN(d.getTime())) return "—";
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  function escapeSupCsvCell(val) {
+    const raw = String(val ?? "");
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  }
+
+  function normalizeSupCounterStatus(val) {
+    const s = String(val || "").trim().toUpperCase();
+    if (s === "KOREKSI") return "KOREKSI";
+    if (s === "SETUJU") return "SETUJU";
+    return "";
+  }
+
+  function normalizeSupVerifStatus(val) {
+    const s = String(val || "").trim().toUpperCase();
+    return s === "MS" || s === "TMS" ? s : "";
+  }
+
+  let supDailyCounterState = {
+    date: getSupDailyDateKey(),
+    items: {},
+    yesterday: null,
+  };
+  let supDailyResetArmedTimer = null;
+  let supDailyLogOpen = false;
+  let supDailyLogFilter = "ALL";
+  let supDailyLogQuery = "";
+
+  function ensureSupDailyCurrentDate(now = new Date()) {
+    const today = getSupDailyDateKey(now);
+    if (supDailyCounterState.date === today) return false;
+    const prevTotal = Object.keys(supDailyCounterState.items || {}).length;
+    if (prevTotal > 0 && supDailyCounterState.date) {
+      supDailyCounterState.yesterday = {
+        date: supDailyCounterState.date,
+        total: prevTotal,
+      };
+    }
+    supDailyCounterState.date = today;
+    supDailyCounterState.items = {};
+    return true;
+  }
+
+  function saveSupDailyCounterState() {
+    try {
+      chrome.storage?.local?.set?.({
+        [SUP_DAILY_COUNTER_STORAGE_KEY]: {
+          date: supDailyCounterState.date,
+          items: supDailyCounterState.items,
+          yesterday: supDailyCounterState.yesterday,
+        },
+      });
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function pruneSupDailyCounterItems() {
+    const keys = Object.keys(supDailyCounterState.items || {});
+    if (keys.length <= SUP_DAILY_COUNTER_MAX_ITEMS) return;
+    const sorted = keys.sort(
+      (a, b) => Number(supDailyCounterState.items[a]?.at || 0) - Number(supDailyCounterState.items[b]?.at || 0)
+    );
+    const removeCount = sorted.length - SUP_DAILY_COUNTER_MAX_ITEMS;
+    for (let i = 0; i < removeCount; i += 1) {
+      delete supDailyCounterState.items[sorted[i]];
+    }
+  }
+
+  function getSupDailyLogEntries({ filter = "ALL", query = "" } = {}, now = new Date()) {
+    ensureSupDailyCurrentDate(now);
+    const normFilter = filter === "SETUJU" || filter === "KOREKSI" ? filter : "ALL";
+    const normQuery = String(query || "").trim().toLowerCase();
+    const rows = [];
+    for (const [key, entry] of Object.entries(supDailyCounterState.items || {})) {
+      if (!key || !entry || typeof entry !== "object") continue;
+      const status = normalizeSupCounterStatus(entry.status);
+      if (!status) continue;
+      const mode = entry.mode === "s1" ? "s1" : "slta";
+      const verifStatus = normalizeSupVerifStatus(entry.verifStatus);
+      const at = Number(entry.at || 0);
+      if (normFilter !== "ALL" && status !== normFilter) continue;
+      if (normQuery) {
+        const timeStr = formatSupDailyLogTime(at).toLowerCase();
+        const modeLabel = mode === "s1" ? "s-1 s1" : "slta";
+        const verifLabel = verifStatus ? `v:${verifStatus.toLowerCase()} ${verifStatus.toLowerCase()}` : "";
+        const hay = `${key.toLowerCase()} ${timeStr} ${status.toLowerCase()} ${verifLabel} ${modeLabel}`;
+        if (!hay.includes(normQuery)) continue;
+      }
+      rows.push({ key, status, mode, verifStatus, at });
+    }
+    rows.sort((a, b) => (b.at - a.at) || a.key.localeCompare(b.key));
+    return rows;
+  }
+
+  function buildSupDailyCounterCsv(entries = [], dateKey = supDailyCounterState.date) {
+    const lines = ["tanggal,jam,key,status,verifikator,mode"];
+    for (const row of entries) {
+      lines.push(
+        [
+          escapeSupCsvCell(dateKey),
+          escapeSupCsvCell(formatSupDailyLogTime(row.at)),
+          escapeSupCsvCell(row.key),
+          escapeSupCsvCell(row.status),
+          escapeSupCsvCell(row.verifStatus || ""),
+          escapeSupCsvCell(row.mode === "s1" ? "S-1" : "SLTA"),
+        ].join(",")
+      );
+    }
+    return lines.join("\r\n");
+  }
+
+  function renderSupDailyCounterLog(now = new Date()) {
+    const panelEl = $("supDailyCounterLogPanel");
+    const toggleBtn = $("supBtnToggleDailyLog");
+    if (toggleBtn) {
+      toggleBtn.setAttribute?.("aria-expanded", supDailyLogOpen ? "true" : "false");
+      toggleBtn.textContent = supDailyLogOpen ? "Tutup Log" : "Log";
+    }
+    if (panelEl) {
+      panelEl.classList.toggle("hidden", !supDailyLogOpen);
+    }
+    const filterBtns =
+      typeof document?.querySelectorAll === "function"
+        ? document.querySelectorAll(".sup-daily-log-filter")
+        : [];
+    for (const btn of filterBtns) {
+      const val = btn.dataset?.supFilter || "ALL";
+      btn.classList?.toggle?.("active", val === supDailyLogFilter);
+    }
+    if (!supDailyLogOpen) return [];
+
+    const allEntries = getSupDailyLogEntries({ filter: "ALL", query: "" }, now);
+    const filtered = getSupDailyLogEntries({ filter: supDailyLogFilter, query: supDailyLogQuery }, now);
+    const countEl = $("supDailyLogCount");
+    const listEl = $("supDailyLogList");
+
+    if (countEl) {
+      if (allEntries.length === 0) {
+        countEl.textContent = "Belum ada keputusan supervisi hari ini.";
+      } else if (supDailyLogFilter !== "ALL" || String(supDailyLogQuery || "").trim()) {
+        countEl.textContent = `Menampilkan ${filtered.length} dari ${allEntries.length} entri (terbaru di atas)`;
+      } else {
+        countEl.textContent = `${allEntries.length} entri hari ini (terbaru di atas) • klik NIK untuk salin`;
+      }
+    }
+
+    if (listEl && typeof document?.createElement === "function") {
+      listEl.textContent = "";
+      if (filtered.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "daily-log-empty";
+        empty.textContent =
+          allEntries.length === 0
+            ? "Belum ada pelamar yang disupervisi hari ini."
+            : "Tidak ada entri yang cocok dengan filter/pencarian.";
+        listEl.appendChild(empty);
+        return filtered;
+      }
+
+      const slice = filtered.slice(0, SUP_DAILY_LOG_MAX_RENDERED_ROWS);
+      for (const item of slice) {
+        const row = document.createElement("div");
+        row.className = "daily-log-row";
+        row.setAttribute?.("role", "listitem");
+
+        const keyEl = document.createElement("span");
+        keyEl.className = "daily-log-key";
+        keyEl.textContent = item.key;
+        keyEl.title = `Klik untuk salin: ${item.key}`;
+        keyEl.addEventListener?.("click", () => {
+          try {
+            if (typeof navigator?.clipboard?.writeText === "function") {
+              Promise.resolve(navigator.clipboard.writeText(item.key))
+                .then(() => {
+                  if (typeof showToast === "function") showToast(`Disalin: ${item.key}`);
+                })
+                .catch(() => {});
+            }
+          } catch {
+            // ignore clipboard errors
+          }
+        });
+
+        const right = document.createElement("span");
+        right.className = "daily-log-meta-right";
+
+        const modeEl = document.createElement("span");
+        modeEl.className = "daily-log-mode";
+        modeEl.textContent = item.mode === "s1" ? "S-1" : "SLTA";
+        right.appendChild(modeEl);
+
+        if (item.verifStatus) {
+          const verifEl = document.createElement("span");
+          verifEl.className = `daily-log-verif ${item.verifStatus === "TMS" ? "is-tms" : "is-ms"}`;
+          verifEl.textContent = `V:${item.verifStatus}`;
+          verifEl.title = `Keputusan Verifikator sebelumnya: ${item.verifStatus}`;
+          right.appendChild(verifEl);
+        }
+
+        const badgeEl = document.createElement("span");
+        badgeEl.className = `daily-log-badge ${item.status === "KOREKSI" ? "is-tms" : "is-ms"}`;
+        badgeEl.textContent = item.status;
+
+        const timeEl = document.createElement("span");
+        timeEl.className = "daily-log-time";
+        timeEl.textContent = formatSupDailyLogTime(item.at);
+
+        right.appendChild(badgeEl);
+        right.appendChild(timeEl);
+        row.appendChild(keyEl);
+        row.appendChild(right);
+        listEl.appendChild(row);
+      }
+
+      if (filtered.length > slice.length) {
+        const more = document.createElement("div");
+        more.className = "daily-log-more";
+        more.textContent = `…dan ${filtered.length - slice.length} entri lainnya. Gunakan pencarian atau export CSV.`;
+        listEl.appendChild(more);
+      }
+    }
+    return filtered;
+  }
+
+  function setSupDailyLogOpen(open, now = new Date()) {
+    supDailyLogOpen = Boolean(open);
+    return renderSupDailyCounterLog(now);
+  }
+
+  function exportSupDailyCounterCsv(now = new Date()) {
+    ensureSupDailyCurrentDate(now);
+    const entries = getSupDailyLogEntries({ filter: supDailyLogFilter, query: supDailyLogQuery }, now);
+    if (entries.length === 0) {
+      if (typeof showToast === "function") showToast("Tidak ada data log supervisi untuk diexport.");
+      return false;
+    }
+    const csv = `\uFEFF${buildSupDailyCounterCsv(entries, supDailyCounterState.date)}`;
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `verdok-supervisi-counter-log-${supDailyCounterState.date}.csv`;
+    document.body?.appendChild?.(a);
+    a.click?.();
+    a.remove?.();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (typeof showToast === "function") {
+      showToast(`Export CSV Supervisi (${entries.length} entri) selesai.`);
+    }
+    return true;
+  }
+
+  function getSupDailyCounterStats(now = new Date()) {
+    ensureSupDailyCurrentDate(now);
+    let total = 0;
+    let setuju = 0;
+    let koreksi = 0;
+    let slta = 0;
+    let s1 = 0;
+    for (const entry of Object.values(supDailyCounterState.items || {})) {
+      if (!entry || typeof entry !== "object") continue;
+      const status = normalizeSupCounterStatus(entry.status);
+      if (!status) continue;
+      total += 1;
+      if (status === "KOREKSI") koreksi += 1;
+      else setuju += 1;
+      if (entry.mode === "s1") s1 += 1;
+      else slta += 1;
+    }
+    return {
+      date: supDailyCounterState.date,
+      total,
+      setuju,
+      koreksi,
+      slta,
+      s1,
+      yesterday: supDailyCounterState.yesterday,
+    };
+  }
+
+  function renderSupDailyCounter(now = new Date()) {
+    const stats = getSupDailyCounterStats(now);
+    const dateEl = $("supDailyCounterDate");
+    const totalEl = $("supDailyCounterTotal");
+    const setujuEl = $("supDailyCounterSetuju");
+    const koreksiEl = $("supDailyCounterKoreksi");
+    const metaEl = $("supDailyCounterMeta");
+    const resetBtn = $("supBtnResetDailyCounter");
+
+    if (dateEl) dateEl.textContent = formatSupDailyDateLabel(stats.date);
+    if (totalEl) totalEl.textContent = String(stats.total);
+    if (setujuEl) setujuEl.textContent = `${stats.setuju} SETUJU`;
+    if (koreksiEl) koreksiEl.textContent = `${stats.koreksi} KOREKSI`;
+    if (resetBtn) {
+      resetBtn.classList.toggle("hidden", stats.total === 0);
+    }
+    if (metaEl) {
+      const parts = [];
+      if (stats.slta > 0 || stats.s1 > 0) {
+        parts.push(`SLTA: ${stats.slta} • S-1: ${stats.s1}`);
+      }
+      if (stats.yesterday?.total > 0) {
+        parts.push(`Kemarin: ${stats.yesterday.total}`);
+      }
+      if (parts.length > 0) {
+        metaEl.textContent = parts.join("  |  ");
+        metaEl.classList.remove("hidden");
+      } else {
+        metaEl.textContent = "";
+        metaEl.classList.add("hidden");
+      }
+    }
+    renderSupDailyCounterLog(now);
+    return stats;
+  }
+
+  function recordSupDailyProcessed(payload = {}, now = new Date()) {
+    const rolledOver = ensureSupDailyCurrentDate(now);
+    const key = buildSupDailyApplicantKey(payload);
+    const status = normalizeSupCounterStatus(payload.status);
+    if (!key || !status) {
+      if (rolledOver) saveSupDailyCounterState();
+      return renderSupDailyCounter(now);
+    }
+    const mode = payload.mode === "s1" ? "s1" : "slta";
+    const prev = supDailyCounterState.items[key];
+    const verifStatus =
+      normalizeSupVerifStatus(payload.verifStatus) ||
+      normalizeSupVerifStatus(prev?.verifStatus) ||
+      "";
+    const ts =
+      now && typeof now.getTime === "function" && !Number.isNaN(now.getTime())
+        ? now.getTime()
+        : Date.now();
+    supDailyCounterState.items[key] = {
+      status,
+      mode,
+      ...(verifStatus ? { verifStatus } : {}),
+      at: ts,
+      source: "submit",
+    };
+    pruneSupDailyCounterItems();
+    saveSupDailyCounterState();
+    return renderSupDailyCounter(now);
+  }
+
+  function resetSupDailyCounter(now = new Date()) {
+    ensureSupDailyCurrentDate(now);
+    supDailyCounterState.items = {};
+    saveSupDailyCounterState();
+    return renderSupDailyCounter(now);
+  }
+
+  function loadSupDailyCounterFromStorage(raw, now = new Date()) {
+    const today = getSupDailyDateKey(now);
+    const rawDate = typeof raw?.date === "string" ? raw.date.trim() : "";
+    const rawItems =
+      raw?.items && typeof raw.items === "object" && !Array.isArray(raw.items) ? raw.items : {};
+    const rawYesterday =
+      raw?.yesterday && typeof raw.yesterday === "object" && Number(raw.yesterday.total) > 0
+        ? { date: String(raw.yesterday.date || ""), total: Number(raw.yesterday.total) }
+        : null;
+
+    if (rawDate === today) {
+      const cleanItems = {};
+      for (const [k, v] of Object.entries(rawItems)) {
+        if (!k || !v || typeof v !== "object") continue;
+        const status = normalizeSupCounterStatus(v.status);
+        if (!status) continue;
+        const verifStatus = normalizeSupVerifStatus(v.verifStatus);
+        cleanItems[k] = {
+          status,
+          mode: v.mode === "s1" ? "s1" : "slta",
+          ...(verifStatus ? { verifStatus } : {}),
+          at: Number(v.at || 0),
+        };
+      }
+      supDailyCounterState = { date: today, items: cleanItems, yesterday: rawYesterday };
+      pruneSupDailyCounterItems();
+    } else {
+      const prevTotal = Object.keys(rawItems).filter((k) => {
+        const v = rawItems[k];
+        return v && typeof v === "object" && Boolean(normalizeSupCounterStatus(v.status));
+      }).length;
+      const yesterday =
+        prevTotal > 0 && rawDate ? { date: rawDate, total: prevTotal } : rawYesterday;
+      supDailyCounterState = { date: today, items: {}, yesterday };
+      saveSupDailyCounterState();
+    }
+    return renderSupDailyCounter(now);
+  }
+
   const SUP_OPENING_GUARD_MS = 6000;
   let supMode = "slta"; // "slta" | "s1"
   let supS1Jabatan = "ALL_S1";
@@ -11702,6 +12145,7 @@ init();
       "autoPdfMagnifier",
       "sltaSideBySidePdf",
       SUP_SHORTCUTS_KEY,
+      SUP_DAILY_COUNTER_STORAGE_KEY,
     ],
     (res) => {
       if (res?.supMode === "s1" || res?.supMode === "slta") supMode = res.supMode;
@@ -11736,6 +12180,7 @@ init();
       supPopulateS1Jabatan();
       supUpdateModeUi();
       supRenderShortcuts();
+      loadSupDailyCounterFromStorage(res?.[SUP_DAILY_COUNTER_STORAGE_KEY]);
     }
   );
 
@@ -11861,6 +12306,55 @@ init();
     showToast("Shortcut Supervisi dikembalikan ke default!");
   });
 
+  renderSupDailyCounter();
+
+  if (typeof chrome?.storage?.onChanged?.addListener === "function") {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName && areaName !== "local") return;
+      if (changes?.[SUP_DAILY_COUNTER_STORAGE_KEY]) {
+        loadSupDailyCounterFromStorage(changes[SUP_DAILY_COUNTER_STORAGE_KEY].newValue);
+      }
+    });
+  }
+
+  $("supBtnToggleDailyLog")?.addEventListener("click", () => {
+    setSupDailyLogOpen(!supDailyLogOpen);
+  });
+  $("supDailyLogSearch")?.addEventListener("input", (e) => {
+    supDailyLogQuery = String(e.target?.value || "");
+    renderSupDailyCounterLog();
+  });
+  if (typeof document?.querySelectorAll === "function") {
+    for (const btn of document.querySelectorAll(".sup-daily-log-filter")) {
+      btn.addEventListener("click", () => {
+        supDailyLogFilter = btn.dataset?.supFilter || "ALL";
+        renderSupDailyCounterLog();
+      });
+    }
+  }
+  $("supBtnExportDailyLog")?.addEventListener("click", () => {
+    exportSupDailyCounterCsv();
+  });
+  $("supBtnResetDailyCounter")?.addEventListener("click", () => {
+    const btn = $("supBtnResetDailyCounter");
+    if (!btn) return;
+    if (btn.dataset.armed !== "1") {
+      btn.dataset.armed = "1";
+      btn.textContent = "Yakin?";
+      clearTimeout(supDailyResetArmedTimer);
+      supDailyResetArmedTimer = setTimeout(() => {
+        btn.dataset.armed = "";
+        btn.textContent = "Reset";
+      }, 3000);
+      return;
+    }
+    clearTimeout(supDailyResetArmedTimer);
+    btn.dataset.armed = "";
+    btn.textContent = "Reset";
+    resetSupDailyCounter();
+    showToast("Counter harian supervisi direset ke 0.");
+  });
+
   chrome.tabs?.onRemoved?.addListener?.(supHandleTabRemoved);
   chrome.tabs?.onActivated?.addListener?.(supHandleTabActivated);
 
@@ -11875,6 +12369,19 @@ init();
     globalThis.supHandleTabActivated = supHandleTabActivated;
     globalThis.supGetExcludedLists = supGetExcludedLists;
     globalThis.supScanTab = supScanTab;
+    globalThis.getSupDailyDateKey = getSupDailyDateKey;
+    globalThis.formatSupDailyDateLabel = formatSupDailyDateLabel;
+    globalThis.buildSupDailyApplicantKey = buildSupDailyApplicantKey;
+    globalThis.getSupDailyCounterStats = getSupDailyCounterStats;
+    globalThis.recordSupDailyProcessed = recordSupDailyProcessed;
+    globalThis.resetSupDailyCounter = resetSupDailyCounter;
+    globalThis.loadSupDailyCounterFromStorage = loadSupDailyCounterFromStorage;
+    globalThis.renderSupDailyCounter = renderSupDailyCounter;
+    globalThis.formatSupDailyLogTime = formatSupDailyLogTime;
+    globalThis.getSupDailyLogEntries = getSupDailyLogEntries;
+    globalThis.buildSupDailyCounterCsv = buildSupDailyCounterCsv;
+    globalThis.renderSupDailyCounterLog = renderSupDailyCounterLog;
+    globalThis.setSupDailyLogOpen = setSupDailyLogOpen;
   }
 
   chrome.runtime?.onMessage?.addListener?.((msg) => {

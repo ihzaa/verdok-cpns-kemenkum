@@ -339,6 +339,17 @@
   const DAILY_COUNTER_STORAGE_KEY = "dailyProcessedCounter";
   const DAILY_COUNTER_MAX_ITEMS = 2000;
   const PENDING_DETAIL_SUBMIT_KEY = "verdokPendingDetailSubmit";
+  const SUP_DAILY_COUNTER_STORAGE_KEY = "dailySupProcessedCounter";
+  const PENDING_SUP_SUBMIT_SESSION_KEY = "__verdokPendingSupSubmit";
+  const SUP_SUBMIT_PENDING_TTL_MS = 120000;
+  const SUP_MODAL_SUBMIT_GRACE_MS = 1800;
+  const SUP_SETUJU_LABEL_RE = /\bSETUJU\b/i;
+  const SUP_SETUJU_DENY_RE = /\b(?:tidak|belum|sudah|riwayat|status|batal)\s+setuju\b/i;
+  const SUP_KOREKSI_LABEL_RE = /\b(?:VERIFIKASI\s+ULANG|KOREKSI)\b/i;
+  const SUP_CANCEL_LABEL_RE =
+    /^(?:batal|tidak|cancel|no|tutup|close|kembali|tolak)(?:\b|$)/i;
+  const SUP_CONFIRM_SUBMIT_LABEL_RE =
+    /\b(?:ya|iya|yakin|yes|ok|oke|submit|kirim|konfirm|konfirmasi|lanjut|lanjutkan|simpan|setuju|setujui|selesai|koreksi|verifikasi\s+ulang)\b/i;
   const CONFIRM_SUBMIT_LABEL_RE =
     /\b(?:ya|iya|yakin|yes|ok|oke|submit|kirim|konfirmasi|lanjut|lanjutkan|simpan|setuju|selesai)\b/i;
   const CANCEL_SUBMIT_LABEL_RE =
@@ -347,6 +358,8 @@
   let pendingDetailClose = null;
   let pendingDetailSubmit = null;
   let pendingSubmitReconciling = false;
+  let pendingSupSubmit = null;
+  let supModalSubmitTimer = null;
   const FLOATING_INSPECTOR_ID = "verdok-pdf-inspector";
   const FLOATING_INSPECTOR_POS_KEY = "verdok_floating_inspector_pos";
   const floatingInspectorState = {
@@ -599,7 +612,387 @@
     return commitDailySubmitEntry(entry);
   }
 
+  function clearSupModalSubmitTimer() {
+    if (supModalSubmitTimer !== null) {
+      clearTimeout(supModalSubmitTimer);
+      supModalSubmitTimer = null;
+    }
+  }
+
+  function readPendingSupSubmitSession() {
+    try {
+      const raw = window?.sessionStorage?.getItem?.(PENDING_SUP_SUBMIT_SESSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writePendingSupSubmitSession(entry) {
+    try {
+      if (entry) {
+        window?.sessionStorage?.setItem?.(PENDING_SUP_SUBMIT_SESSION_KEY, JSON.stringify(entry));
+      } else {
+        window?.sessionStorage?.removeItem?.(PENDING_SUP_SUBMIT_SESSION_KEY);
+      }
+    } catch {
+      // ignore sessionStorage errors in restricted contexts/tests
+    }
+  }
+
+  function clearPendingSupSubmit() {
+    clearSupModalSubmitTimer();
+    pendingSupSubmit = null;
+    writePendingSupSubmitSession(null);
+  }
+
+  function inferSupervisorApplicantMode() {
+    const fj = String(floatingInspectorState?.jenjang || "").trim().toUpperCase();
+    if (fj === "S-1" || fj === "S1" || fj === "D-IV" || fj === "D4") return "s1";
+    if (fj === "SLTA" || fj === "SMA" || fj === "SMK") return "slta";
+    return inferApplicantModeFromPage();
+  }
+
+  function extractSupervisorVerifStatus() {
+    const st = String(floatingInspectorState?.verifikatorStatus || "").trim().toUpperCase();
+    if (st === "MS" || st === "TMS") return st;
+    const text = String(document.body?.innerText || "");
+    if (/SELESAI\s*[-–—]\s*TMS\b/i.test(text)) return "TMS";
+    if (/SELESAI\s*[-–—]\s*MS\b/i.test(text)) return "MS";
+    return "";
+  }
+
+  function extractSupervisorIdentity() {
+    const extracted = extractQuickDetailIdentity();
+    if (buildDailySubmitKey(extracted)) return extracted;
+    const bodyText = String(document.body?.innerText || "");
+    if (
+      lastDetailIdentity &&
+      lastDetailIdentity.applicantKey &&
+      bodyText.includes(lastDetailIdentity.applicantKey)
+    ) {
+      return { ...lastDetailIdentity };
+    }
+    const fiKey = String(floatingInspectorState?.applicantKey || "").trim();
+    const fiNama = String(floatingInspectorState?.applicantNama || "").trim();
+    if (fiKey && bodyText.includes(fiKey)) {
+      return {
+        nik: /^\d{16}$/.test(fiKey) ? fiKey : "",
+        noRegister: !/^\d{16}$/.test(fiKey) ? fiKey : "",
+        nama: fiNama,
+        applicantKey: fiKey,
+      };
+    }
+    return extracted;
+  }
+
+  function commitSupDailySubmitEntryDirect(entry, now = new Date()) {
+    if (!entry || typeof entry !== "object") return false;
+    const key = buildDailySubmitKey(entry);
+    const rawStatus = String(entry.status || "").trim().toUpperCase();
+    if (!key || (rawStatus !== "SETUJU" && rawStatus !== "KOREKSI")) return false;
+    const mode = entry.mode === "s1" ? "s1" : "slta";
+    const rawVerif = String(entry.verifStatus || "").trim().toUpperCase();
+    const verifStatus = rawVerif === "MS" || rawVerif === "TMS" ? rawVerif : "";
+    const today = getDailyCounterDateKeyLocal(now);
+    const ts = now instanceof Date ? now.getTime() : Date.now();
+    try {
+      chrome?.storage?.local?.get?.([SUP_DAILY_COUNTER_STORAGE_KEY], (res) => {
+        const raw = res?.[SUP_DAILY_COUNTER_STORAGE_KEY];
+        const rawDate = typeof raw?.date === "string" ? raw.date.trim() : "";
+        const rawItems =
+          raw?.items && typeof raw.items === "object" && !Array.isArray(raw.items) ? raw.items : {};
+        const rawYesterday =
+          raw?.yesterday && typeof raw.yesterday === "object" && Number(raw.yesterday.total) > 0
+            ? { date: String(raw.yesterday.date || ""), total: Number(raw.yesterday.total) }
+            : null;
+        let items = {};
+        let yesterday = rawYesterday;
+        if (rawDate === today) {
+          items = { ...rawItems };
+        } else {
+          const prevTotal = Object.keys(rawItems).filter((k) => {
+            const v = rawItems[k];
+            const st = String(v?.status || "").trim().toUpperCase();
+            return v && typeof v === "object" && (st === "SETUJU" || st === "KOREKSI");
+          }).length;
+          if (prevTotal > 0 && rawDate) {
+            yesterday = { date: rawDate, total: prevTotal };
+          }
+        }
+        const prev = items[key];
+        const prevVerif = String(prev?.verifStatus || "").trim().toUpperCase();
+        const finalVerif =
+          verifStatus || (prevVerif === "MS" || prevVerif === "TMS" ? prevVerif : "");
+        items[key] = {
+          status: rawStatus,
+          mode,
+          ...(finalVerif ? { verifStatus: finalVerif } : {}),
+          at: ts,
+          source: "submit",
+        };
+        const keys = Object.keys(items);
+        if (keys.length > DAILY_COUNTER_MAX_ITEMS) {
+          const sorted = keys.sort((a, b) => Number(items[a]?.at || 0) - Number(items[b]?.at || 0));
+          const removeCount = sorted.length - DAILY_COUNTER_MAX_ITEMS;
+          for (let i = 0; i < removeCount; i += 1) {
+            delete items[sorted[i]];
+          }
+        }
+        chrome?.storage?.local?.set?.({
+          [SUP_DAILY_COUNTER_STORAGE_KEY]: { date: today, items, yesterday },
+        });
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function commitSupDailySubmitEntry(entry, now = new Date()) {
+    if (!entry || typeof entry !== "object") return false;
+    const key = buildDailySubmitKey(entry);
+    const rawStatus = String(entry.status || "").trim().toUpperCase();
+    if (!key || (rawStatus !== "SETUJU" && rawStatus !== "KOREKSI")) return false;
+    const mode = entry.mode === "s1" ? "s1" : "slta";
+    const rawVerif = String(entry.verifStatus || "").trim().toUpperCase();
+    const verifStatus = rawVerif === "MS" || rawVerif === "TMS" ? rawVerif : "";
+    const payload = { ...entry, status: rawStatus, mode, verifStatus };
+    try {
+      if (typeof chrome?.runtime?.sendMessage === "function") {
+        Promise.resolve(
+          chrome.runtime.sendMessage({
+            type: "VERDOK_SUP_DAILY_SUBMIT_COMMIT",
+            entry: payload,
+          })
+        )
+          .then((resp) => {
+            if (!resp || resp.ok !== true) {
+              commitSupDailySubmitEntryDirect(payload, now);
+            }
+          })
+          .catch(() => {
+            commitSupDailySubmitEntryDirect(payload, now);
+          });
+        return true;
+      }
+    } catch {
+      // fall through to direct storage write
+    }
+    return commitSupDailySubmitEntryDirect(payload, now);
+  }
+
+  function commitPendingSupSubmitIfActive() {
+    const entry = pendingSupSubmit || readPendingSupSubmitSession();
+    if (!entry) return false;
+    clearPendingSupSubmit();
+    const isFresh = Date.now() - Number(entry.clickedAt || 0) <= SUP_SUBMIT_PENDING_TTL_MS;
+    if (!isFresh) return false;
+    return commitSupDailySubmitEntry(entry);
+  }
+
+  function reconcilePendingSupSubmitFromSession() {
+    if (!isSupervisorListUrl()) return false;
+    const stored = pendingSupSubmit || readPendingSupSubmitSession();
+    if (!stored || typeof stored !== "object") return false;
+    clearPendingSupSubmit();
+    const isFresh = Date.now() - Number(stored.clickedAt || 0) <= SUP_SUBMIT_PENDING_TTL_MS;
+    if (!isFresh) return false;
+    // Only commit when navigation happened after SETUJU click (modal-less SETUJU),
+    // after a valid Koreksi modal submit button click, or explicit modal confirmation.
+    // Never commit merely opening the KOREKSI modal (e.g. via "Tulis ke Keterangan").
+    const canCommit =
+      stored.confirmed === true ||
+      stored.stage === "awaiting_confirm" ||
+      stored.stage === "modal_submitted";
+    if (!canCommit) return false;
+    return commitSupDailySubmitEntry(stored);
+  }
+
+  function getSupDialogVisibleEditableTextarea(dialog) {
+    if (!dialog || typeof dialog.querySelectorAll !== "function") return null;
+    const tas = Array.from(dialog.querySelectorAll("textarea") || []);
+    for (const ta of tas) {
+      if (!ta || ta.disabled || ta.readOnly) continue;
+      if (ta.hidden || ta.hasAttribute?.("hidden") || ta.getAttribute?.("aria-hidden") === "true") continue;
+      if (ta.style?.display === "none" || ta.style?.visibility === "hidden") continue;
+      if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+        try {
+          const cs = window.getComputedStyle(ta);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden")) continue;
+        } catch {
+          // ignore
+        }
+      }
+      return ta;
+    }
+    return null;
+  }
+
+  function findVisibleSupervisorDialogs() {
+    if (typeof document?.querySelectorAll !== "function") return [];
+    const seen = new Set();
+    const raw = Array.from(
+      document.querySelectorAll(
+        '[role="dialog"], [role="alertdialog"], .modal.show, .mat-dialog-container, .mat-mdc-dialog-container, .swal2-popup, .swal-modal, .p-dialog, .p-confirmdialog, .cdk-overlay-pane'
+      ) || []
+    );
+    return raw.filter((el) => {
+      if (!el || seen.has(el)) return false;
+      seen.add(el);
+      if (isInsideVerdokOverlayOrUi(el)) return false;
+      const id = String(el.id || "");
+      const cls = String(el.className || "");
+      if (id.startsWith("verdok") || cls.includes("verdok-")) return false;
+      if (
+        cls.includes("mat-select-panel") ||
+        cls.includes("mat-mdc-select-panel") ||
+        el.getAttribute?.("role") === "listbox" ||
+        el.querySelector?.('.mat-select-panel, .mat-mdc-select-panel, [role="listbox"]')
+      ) {
+        return false;
+      }
+      if (
+        cls.includes("cdk-overlay-pane") &&
+        el.querySelector?.(
+          ".mat-tooltip, .mat-mdc-tooltip, .mat-snack-bar-container, .mat-mdc-snack-bar-container"
+        ) &&
+        !el.querySelector?.(
+          '.mat-dialog-container, .mat-mdc-dialog-container, [role="dialog"], [role="alertdialog"]'
+        )
+      ) {
+        return false;
+      }
+      if (!isElementVisibleForAction(el)) return false;
+      if (hasViewerMediaInside(el)) return false;
+      return true;
+    });
+  }
+
+  function scheduleSupModalSubmitCheck() {
+    clearSupModalSubmitTimer();
+    supModalSubmitTimer = setTimeout(() => {
+      supModalSubmitTimer = null;
+      const active = pendingSupSubmit || readPendingSupSubmitSession();
+      if (!active || active.stage !== "modal_submitted") return;
+      if (Date.now() - Number(active.clickedAt || 0) > SUP_SUBMIT_PENDING_TTL_MS) {
+        clearPendingSupSubmit();
+        return;
+      }
+      if (isSupervisorListUrl()) {
+        reconcilePendingSupSubmitFromSession();
+        return;
+      }
+      const openDialogs = findVisibleSupervisorDialogs();
+      // If a dialog with editable textarea is still open, form validation/server error likely blocked submission
+      if (openDialogs.some((d) => Boolean(getSupDialogVisibleEditableTextarea(d)))) {
+        pendingSupSubmit = { ...active, stage: "modal_open", clickedAt: Date.now() };
+        writePendingSupSubmitSession(pendingSupSubmit);
+        return;
+      }
+      // If a secondary confirmation dialog (without textarea) is open, wait for explicit Ya/Batal
+      if (openDialogs.length > 0) {
+        return;
+      }
+      // Form modal closed cleanly with no secondary confirmation modal -> committed!
+      commitPendingSupSubmitIfActive();
+    }, SUP_MODAL_SUBMIT_GRACE_MS);
+  }
+
+  function handleSupervisorSubmitInteraction(actionBtn, rawLabel, evt = null) {
+    if (!actionBtn || !isSupervisorPageUrl() || !isDetailPageUrl()) return;
+    if (isInsideVerdokOverlayOrUi(actionBtn)) return;
+
+    const activeDialog = findEnclosingConfirmDialog(actionBtn);
+    if (activeDialog && !hasViewerMediaInside(activeDialog)) {
+      const current = pendingSupSubmit || readPendingSupSubmitSession();
+      if (
+        !current ||
+        Date.now() - Number(current.clickedAt || 0) > SUP_SUBMIT_PENDING_TTL_MS
+      ) {
+        return;
+      }
+      if (SUP_CANCEL_LABEL_RE.test(rawLabel) || CONFIRM_DIALOG_DENY_RE.test(rawLabel)) {
+        clearPendingSupSubmit();
+        return;
+      }
+      if (
+        !evt?.defaultPrevented &&
+        !actionBtn.disabled &&
+        actionBtn.getAttribute?.("aria-disabled") !== "true" &&
+        SUP_CONFIRM_SUBMIT_LABEL_RE.test(rawLabel)
+      ) {
+        const modalTextarea = getSupDialogVisibleEditableTextarea(activeDialog);
+        if (modalTextarea) {
+          if (!String(modalTextarea.value || "").trim()) {
+            return;
+          }
+          pendingSupSubmit = {
+            ...current,
+            stage: "modal_submitted",
+            clickedAt: Date.now(),
+          };
+          writePendingSupSubmitSession(pendingSupSubmit);
+          scheduleSupModalSubmitCheck();
+          return;
+        }
+        // Non-textarea dialog (SETUJU confirmation or secondary Koreksi confirmation) -> commit immediately!
+        pendingSupSubmit = { ...current, confirmed: true, clickedAt: Date.now() };
+        commitPendingSupSubmitIfActive();
+      }
+      return;
+    }
+
+    if (evt?.defaultPrevented) return;
+    if (actionBtn.disabled || actionBtn.getAttribute?.("aria-disabled") === "true") return;
+
+    if (SUP_SETUJU_LABEL_RE.test(rawLabel) && !SUP_SETUJU_DENY_RE.test(rawLabel)) {
+      clearSupModalSubmitTimer();
+      clearPendingDetailClose({ notify: true });
+      const identity = extractSupervisorIdentity();
+      if (buildDailySubmitKey(identity)) {
+        pendingSupSubmit = {
+          ...identity,
+          status: "SETUJU",
+          verifStatus: extractSupervisorVerifStatus(),
+          mode: inferSupervisorApplicantMode(),
+          clickedAt: Date.now(),
+          url: window.location?.href || "",
+          stage: "awaiting_confirm",
+          confirmed: false,
+        };
+        writePendingSupSubmitSession(pendingSupSubmit);
+      }
+      return;
+    }
+
+    if (SUP_KOREKSI_LABEL_RE.test(rawLabel)) {
+      clearSupModalSubmitTimer();
+      clearPendingDetailClose({ notify: true });
+      const identity = extractSupervisorIdentity();
+      if (buildDailySubmitKey(identity)) {
+        pendingSupSubmit = {
+          ...identity,
+          status: "KOREKSI",
+          verifStatus: extractSupervisorVerifStatus(),
+          mode: inferSupervisorApplicantMode(),
+          clickedAt: Date.now(),
+          url: window.location?.href || "",
+          stage: "modal_open",
+          confirmed: false,
+        };
+        writePendingSupSubmitSession(pendingSupSubmit);
+      }
+    }
+  }
+
   function checkDetailCloseNavigation() {
+    if (isSupervisorListUrl()) {
+      reconcilePendingSupSubmitFromSession();
+      return;
+    }
     if (isListPageUrl()) {
       if (pendingDetailClose && !pendingDetailClose.confirmedExit && Date.now() - (pendingDetailClose.clickedAt || 0) <= DETAIL_CLOSE_PENDING_TTL_MS) {
         pendingDetailClose = { ...pendingDetailClose, confirmedExit: true };
@@ -5640,6 +6033,62 @@
       .replace(/\s+/g, " ")
       .trim();
 
+    if (isSupervisorPageUrl()) {
+      handleSupervisorSubmitInteraction(actionBtn, rawLabel, evt);
+      const supDialog = findEnclosingConfirmDialog(actionBtn);
+      if (supDialog) {
+        if (
+          pendingDetailClose &&
+          Date.now() - (pendingDetailClose.clickedAt || 0) <= DETAIL_CLOSE_PENDING_TTL_MS &&
+          !hasViewerMediaInside(supDialog)
+        ) {
+          if (/^(?:batal|tidak|cancel|no)$/i.test(rawLabel)) {
+            clearPendingDetailClose({ notify: true });
+          } else if (CONFIRM_EXIT_LABEL_RE.test(rawLabel)) {
+            pendingDetailClose = {
+              ...pendingDetailClose,
+              clickedAt: Date.now(),
+              confirmedByDialog: true,
+            };
+            persistPendingDetailClose(pendingDetailClose);
+            try {
+              Promise.resolve(
+                chrome?.runtime?.sendMessage?.({
+                  type: "SSCASN_DETAIL_CLOSE_CLICKED",
+                  ...pendingDetailClose,
+                })
+              ).catch(() => {});
+            } catch {
+              // ignore
+            }
+          }
+        }
+        return;
+      }
+      if (!isDetailPageUnlockButton(actionBtn) && !isDetailPageCloseButton(actionBtn)) return;
+      clearPendingSupSubmit();
+      const supIdentity = extractSupervisorIdentity();
+      if (!supIdentity.nik && !supIdentity.noRegister) return;
+      pendingDetailClose = {
+        ...supIdentity,
+        clickedAt: Date.now(),
+        confirmedExit: false,
+        url: window.location?.href || "",
+      };
+      persistPendingDetailClose(pendingDetailClose);
+      try {
+        Promise.resolve(
+          chrome?.runtime?.sendMessage?.({
+            type: "SSCASN_DETAIL_CLOSE_CLICKED",
+            ...pendingDetailClose,
+          })
+        ).catch(() => {});
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     if (/\bSUBMIT\s+VERIFIKASI\b/i.test(rawLabel)) {
       if (evt?.defaultPrevented) return;
       clearPendingDetailClose({ notify: true });
@@ -5756,6 +6205,14 @@
         if (e?.key === "Enter" || e?.key === " ") {
           handleAgeGuardInteraction(e, e?.target);
           handleDetailCloseInteraction(e?.target, e);
+        } else if (
+          e?.key === "Escape" &&
+          isSupervisorPageUrl() &&
+          isDetailPageUrl() &&
+          pendingSupSubmit?.stage === "awaiting_confirm" &&
+          findVisibleSupervisorDialogs().length > 0
+        ) {
+          clearPendingSupSubmit();
         }
       },
       true
@@ -15487,6 +15944,7 @@
     const isSupDetail = isDetailPageUrl(url) && isSupervisorPageUrl(url);
     const isSupList = isSupervisorListUrl(url);
     if (isSupList) {
+      reconcilePendingSupSubmitFromSession();
       const filterActive = isSupervisorFilterActive(opts);
       const allRows = findVisibleSupervisorRows(opts);
       const rows = filterCardsByExclusions(allRows, opts);
@@ -15527,5 +15985,10 @@
       detailReady: false,
       applicantKey: "",
     };
+  }
+
+  // Reconcile any pending Supervisor submit persisted in per-tab sessionStorage across full reload/redirect
+  if (isSupervisorListUrl()) {
+    reconcilePendingSupSubmitFromSession();
   }
 })();

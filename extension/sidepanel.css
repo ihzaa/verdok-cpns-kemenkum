@@ -1250,7 +1250,8 @@ input[type="text"], input[type="date"], select {
   background: #fff;
   flex-shrink: 0;
 }
-.daily-log-filter {
+.daily-log-filter,
+.sup-daily-log-filter {
   border: 0;
   background: transparent;
   color: #475569;
@@ -1259,7 +1260,8 @@ input[type="text"], input[type="date"], select {
   padding: 2px 6px;
   cursor: pointer;
 }
-.daily-log-filter + .daily-log-filter {
+.daily-log-filter + .daily-log-filter,
+.sup-daily-log-filter + .sup-daily-log-filter {
   border-left: 1px solid #e2e8f0;
 }
 .daily-log-filter.active {
@@ -1359,6 +1361,44 @@ input[type="text"], input[type="date"], select {
   font-size: 10px;
   color: var(--muted);
   background: #f8fafc;
+}
+.sup-daily-counter-card {
+  background: linear-gradient(135deg, #f3faf9 0%, #e6f4f2 100%);
+  border-color: #99d5cd;
+}
+.sup-daily-counter-card .daily-counter-title,
+.sup-daily-counter-card .daily-stat-num {
+  color: #0f766e;
+}
+.sup-daily-counter-card .daily-counter-date {
+  background: rgba(15, 118, 110, 0.1);
+}
+.sup-daily-counter-card .daily-counter-meta,
+.sup-daily-counter-card .daily-log-panel {
+  border-color: #b7e2dc;
+}
+.sup-daily-counter-card .sup-daily-log-filter.active {
+  background: #0f766e;
+  color: #fff;
+}
+.daily-log-verif {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid #cbd5e1;
+  color: #475569;
+  background: #f8fafc;
+}
+.daily-log-verif.is-ms {
+  color: #166534;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+.daily-log-verif.is-tms {
+  color: #991b1b;
+  border-color: #fecaca;
+  background: #fef2f2;
 }
 
 /* --- Keyboard Shortcut Settings Card --- */

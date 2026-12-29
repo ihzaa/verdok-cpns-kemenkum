@@ -419,6 +419,43 @@
 
   <!-- TAB 2: SUPERVISI -->
   <main id="tab-supervisi" class="tab-content">
+    <section id="supDailyCounterCard" class="card daily-counter-card sup-daily-counter-card" aria-label="Counter Harian Supervisi">
+      <div class="daily-counter-head">
+        <div class="daily-counter-title-wrap">
+          <span class="daily-counter-title">📊 Counter Harian Supervisi</span>
+          <span id="supDailyCounterDate" class="daily-counter-date">—</span>
+        </div>
+        <div class="daily-counter-actions">
+          <button id="supBtnToggleDailyLog" type="button" class="btn-link-log" aria-expanded="false" aria-controls="supDailyCounterLogPanel" title="Tampilkan atau sembunyikan log supervisi hari ini">Log</button>
+          <button id="supBtnResetDailyCounter" type="button" class="btn-link-reset" title="Reset hitungan counter supervisi hari ini ke 0">Reset</button>
+        </div>
+      </div>
+      <div class="daily-counter-stats">
+        <div class="daily-stat-total">
+          <span id="supDailyCounterTotal" class="daily-stat-num">0</span>
+          <span class="daily-stat-label">Disupervisi</span>
+        </div>
+        <div class="daily-stat-pills">
+          <span id="supDailyCounterSetuju" class="daily-pill daily-pill-ms" title="Jumlah pelamar yang disetujui (SETUJU)">0 SETUJU</span>
+          <span id="supDailyCounterKoreksi" class="daily-pill daily-pill-tms" title="Jumlah pelamar yang diminta koreksi / verifikasi ulang (KOREKSI)">0 KOREKSI</span>
+        </div>
+      </div>
+      <div id="supDailyCounterMeta" class="daily-counter-meta hidden"></div>
+      <div id="supDailyCounterLogPanel" class="daily-log-panel hidden">
+        <div class="daily-log-toolbar">
+          <input id="supDailyLogSearch" type="search" class="daily-log-search" placeholder="Cari NIK / No. Reg / Nama / jam..." autocomplete="off" />
+          <div class="daily-log-filters" role="group" aria-label="Filter status log supervisi">
+            <button type="button" class="sup-daily-log-filter active" data-sup-filter="ALL">Semua</button>
+            <button type="button" class="sup-daily-log-filter" data-sup-filter="SETUJU">SETUJU</button>
+            <button type="button" class="sup-daily-log-filter" data-sup-filter="KOREKSI">KOREKSI</button>
+          </div>
+          <button id="supBtnExportDailyLog" type="button" class="btn-link-export" title="Download log supervisi hari ini ke CSV">CSV</button>
+        </div>
+        <div id="supDailyLogCount" class="daily-log-count"></div>
+        <div id="supDailyLogList" class="daily-log-list" role="list"></div>
+      </div>
+    </section>
+
     <section id="supAutoCard" class="card auto-slta-card sup-auto-card">
       <div class="auto-slta-head">
         <span id="supAutoTitle" class="auto-slta-title">🛡️ Auto Supervisi SLTA <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small></span>

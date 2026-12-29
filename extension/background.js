@@ -893,6 +893,62 @@ chrome.tabs?.onRemoved?.addListener?.((removedTabId) => {
   })();
 });
 
+let supDailyCommitChain = Promise.resolve();
+
+function commitSupDailyCounterSerialized({ key, status, mode, verifStatus, today, ts }) {
+  const run = async () => {
+    const res = await chrome.storage.local.get(["dailySupProcessedCounter"]);
+    const raw = res?.dailySupProcessedCounter;
+    const rawDate = typeof raw?.date === "string" ? raw.date.trim() : "";
+    const rawItems =
+      raw?.items && typeof raw.items === "object" && !Array.isArray(raw.items) ? raw.items : {};
+    const rawYesterday =
+      raw?.yesterday && typeof raw.yesterday === "object" && Number(raw.yesterday.total) > 0
+        ? { date: String(raw.yesterday.date || ""), total: Number(raw.yesterday.total) }
+        : null;
+    let items = {};
+    let yesterday = rawYesterday;
+    if (rawDate === today) {
+      items = { ...rawItems };
+    } else {
+      const prevTotal = Object.keys(rawItems).filter((k) => {
+        const v = rawItems[k];
+        const st = String(v?.status || "").trim().toUpperCase();
+        return v && typeof v === "object" && (st === "SETUJU" || st === "KOREKSI");
+      }).length;
+      if (prevTotal > 0 && rawDate) {
+        yesterday = { date: rawDate, total: prevTotal };
+      }
+    }
+    const prev = items[key];
+    const prevVerif = String(prev?.verifStatus || "").trim().toUpperCase();
+    const finalVerif =
+      verifStatus || (prevVerif === "MS" || prevVerif === "TMS" ? prevVerif : "");
+    items[key] = {
+      status,
+      mode,
+      ...(finalVerif ? { verifStatus: finalVerif } : {}),
+      at: ts,
+      source: "submit",
+    };
+    const keys = Object.keys(items);
+    if (keys.length > 2000) {
+      const sorted = keys.sort((a, b) => Number(items[a]?.at || 0) - Number(items[b]?.at || 0));
+      const removeCount = sorted.length - 2000;
+      for (let i = 0; i < removeCount; i += 1) {
+        delete items[sorted[i]];
+      }
+    }
+    await chrome.storage.local.set({
+      dailySupProcessedCounter: { date: today, items, yesterday },
+    });
+    return { key, status, total: Object.keys(items).length };
+  };
+  const next = supDailyCommitChain.then(run, run);
+  supDailyCommitChain = next.catch(() => {});
+  return next;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "LOOKUP_PELAMAR") {
     fetch(`${LOCAL_SERVER}/pelamar/lookup`, {
@@ -1017,6 +1073,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await chrome.storage.local.remove("verdokPendingDetailSubmit");
       sendResponse({ ok: true, key, status, total: Object.keys(items).length });
     })().catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (msg?.type === "VERDOK_SUP_DAILY_SUBMIT_COMMIT") {
+    const entry = msg.entry || {};
+    const key =
+      String(entry.applicantKey || "").trim() ||
+      String(entry.nik || "").trim() ||
+      (String(entry.noRegister || "").trim() ? `reg:${String(entry.noRegister).trim()}` : "") ||
+      (String(entry.nama || "").trim()
+        ? `nama:${String(entry.nama).replace(/\s+/g, " ").trim().toLowerCase()}`
+        : "");
+    if (!key) {
+      sendResponse({ ok: false, reason: "empty_key" });
+      return false;
+    }
+    const rawStatus = String(entry.status || "").trim().toUpperCase();
+    if (rawStatus !== "SETUJU" && rawStatus !== "KOREKSI") {
+      sendResponse({ ok: false, reason: "invalid_status" });
+      return false;
+    }
+    const status = rawStatus;
+    const mode = entry.mode === "s1" ? "s1" : "slta";
+    const rawVerif = String(entry.verifStatus || "").trim().toUpperCase();
+    const verifStatus = rawVerif === "MS" || rawVerif === "TMS" ? rawVerif : "";
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+      now.getDate()
+    ).padStart(2, "0")}`;
+    const ts = now.getTime();
+    commitSupDailyCounterSerialized({ key, status, mode, verifStatus, today, ts })
+      .then((out) => sendResponse({ ok: true, ...out }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 

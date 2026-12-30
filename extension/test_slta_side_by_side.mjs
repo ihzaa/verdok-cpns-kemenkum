@@ -1653,3 +1653,134 @@ test("Floating inspector doc switcher pills default to Z and X shortcuts with li
   windowObj.dispatchKeydown("a");
   assert.ok(getPill("transkrip")?.classList.contains("is-active"), "Remapped A must switch to Daftar Nilai SLTA");
 });
+
+test("Supervisi Mode 2 PDF moves TMS message below PDFs and hides duplicate verifier boxes from Ringkasan", async () => {
+  const copiedTexts = [];
+  const { sandbox, document, body, windowObj, sendMessage } = makeSandbox({
+    url: "https://verifikasi-sscasn.bkn.go.id/Supervisor/verifikasi/detail/abc123",
+    storage: { sltaSideBySidePdf: false, autoPdfMagnifier: false },
+  });
+  sandbox.navigator = {
+    clipboard: {
+      writeText: async (txt) => {
+        copiedTexts.push(String(txt));
+      },
+    },
+  };
+  body.innerText = [
+    "SELESAI - TMS",
+    "Verifikasi oleh: MUHAMMAD FAIZ HIDAYATULLAH 26-12-2026 19:19",
+    "Alasan tidak lulus verifikasi: TRANSKRIP NILAI: IPK KURANG DARI 2,75",
+    "Alasan tidak lulus supervisi: Cek ulang transkrip hal 2",
+  ].join("\n");
+  buildSltaDetailDom(body, { openViewers: true });
+  body.appendChild(new StubElement("button", { innerText: "KOREKSI" }));
+  body.appendChild(new StubElement("button", { innerText: "SETUJU" }));
+
+  // Render inspector BEFORE enabling Mode 2 PDF -> normal mode shows Begalan & Keputusan Verifikator inside card
+  await sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    applicantKey: "3201010101010099",
+    applicantNama: "ADITYA ROHMATULLOH SALIM",
+    jenjang: "SLTA",
+    verifikatorStatus: "TMS",
+    verifikatorNama: "MUHAMMAD FAIZ HIDAYATULLAH",
+    verifikatorWaktu: "26-12-2026 19:19",
+    verifikatorAlasan: "TRANSKRIP NILAI: IPK KURANG DARI 2,75",
+    alasanSupervisi: "Cek ulang transkrip hal 2",
+    verifInfo: {
+      is_selesai: true,
+      hasil: "TMS",
+      oleh: "MUHAMMAD FAIZ HIDAYATULLAH",
+      waktu: "26-12-2026 19:19",
+      status_badge: "SELESAI - TMS",
+    },
+    supervisiConclusion: {
+      action: "KOREKSI",
+      tone: "koreksi",
+      headline: "Alasan TMS Keliru",
+    },
+    docs: {
+      transkrip: {
+        docType: "transkrip_slta",
+        findings: [{ status: "TMS", title: "IPK Rendah", detail: "IPK 2.59" }],
+      },
+    },
+  });
+
+  const beforeCard = document.getElementById("verdok-pdf-inspector");
+  assert.ok(beforeCard.querySelector('[data-verdok-fi-applicant-field="begalan_info"]'));
+  assert.ok(beforeCard.querySelector('[data-verdok-fi-verif="true"]'));
+
+  // Enable Mode 2 PDF -> duplicate boxes disappear from Ringkasan and TMS message appears in footer strip
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const overlay = document.getElementById("verdok-sbs-overlay");
+  assert.ok(overlay);
+
+  const dockedCard = document.getElementById("verdok-pdf-inspector");
+  assert.equal(dockedCard.classList.contains("is-sbs-docked"), true);
+  assert.equal(dockedCard.querySelector('[data-verdok-fi-applicant-field="begalan_info"]'), null);
+  assert.equal(dockedCard.querySelector('[data-verdok-fi-verif="true"]'), null);
+  assert.ok(dockedCard.querySelector('[data-verdok-fi-sup-verdict="true"]'), "Supervisi verdict stays in Ringkasan");
+
+  const verifStrip = overlay.querySelector('[data-verdok-sbs-verif-strip="1"]');
+  assert.ok(verifStrip);
+  assert.equal(verifStrip.classList.contains("is-hidden"), false);
+  assert.equal(
+    verifStrip.querySelector('[data-verdok-sbs-verif-field="alasan"]')?.textContent,
+    "TRANSKRIP NILAI: IPK KURANG DARI 2,75"
+  );
+  const collectText = (node) => {
+    if (!node) return "";
+    return [node.textContent || "", ...(node.children || []).map(collectText)].join(" ");
+  };
+  assert.ok(
+    collectText(verifStrip.querySelector('[data-verdok-sbs-verif-field="alasan_supervisi"]')).includes("Cek ulang transkrip hal 2")
+  );
+  assert.equal(
+    collectText(verifStrip).includes("MUHAMMAD FAIZ HIDAYATULLAH"),
+    false,
+    "Verifier name must not be duplicated in the TMS strip"
+  );
+
+  // Copy button inside bottom TMS strip works
+  verifStrip.querySelector('[data-verdok-sbs-action="copy-verif-reason"]').click();
+  await wait(20);
+  assert.equal(copiedTexts[0], "TRANSKRIP NILAI: IPK KURANG DARI 2,75");
+
+  // Footer summary pill holds status, verifier name, timestamp, and conclusion
+  const summaryPill = overlay.querySelector('[data-verdok-sbs-summary-pill="1"]');
+  assert.equal(
+    summaryPill.textContent,
+    "⚠ Verifikator: TMS • MUHAMMAD FAIZ HIDAYATULLAH · 26-12-2026 19:19 → ⛔ KOREKSI"
+  );
+
+  // Exiting Mode 2 PDF restores Begalan & Keputusan Verifikator inside the floating card
+  windowObj.dispatchKeydown("Escape");
+  assert.equal(document.getElementById("verdok-sbs-overlay"), null);
+  const restoredCard = document.getElementById("verdok-pdf-inspector");
+  assert.ok(restoredCard.querySelector('[data-verdok-fi-applicant-field="begalan_info"]'));
+  assert.ok(restoredCard.querySelector('[data-verdok-fi-verif="true"]'));
+
+  // Re-open with MS decision & no Catatan Supervisi -> footer strip stays hidden
+  await sendMessage({
+    type: "UPDATE_FLOATING_INSPECTOR",
+    mode: "replace",
+    applicantKey: "3201010101010100",
+    applicantNama: "SITI AMINAH",
+    jenjang: "SLTA",
+    verifikatorStatus: "MS",
+    verifikatorNama: "AHMAD FAUZI",
+    verifikatorWaktu: "27-12-2026 10:00",
+    docs: {
+      transkrip: {
+        docType: "transkrip_slta",
+        findings: [{ status: "OK", title: "Lengkap", detail: "Valid" }],
+      },
+    },
+  });
+  body.innerText = "SELESAI - MS\nVerifikasi oleh: AHMAD FAUZI 27-12-2026 10:00";
+  await sendMessage({ type: "SET_SLTA_SIDE_BY_SIDE", enabled: true });
+  const msOverlay = document.getElementById("verdok-sbs-overlay");
+  assert.equal(msOverlay.querySelector('[data-verdok-sbs-verif-strip="1"]').classList.contains("is-hidden"), true);
+});

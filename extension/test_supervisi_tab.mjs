@@ -422,7 +422,7 @@ test("Supervisor /detail ignores Floating Inspector doc pills and normalizes tra
   assert.equal(trPane.querySelector("iframe").dataset.verdokAnnotatedUrl, "blob:https://verifikasi-sscasn.bkn.go.id/ann-tr");
   assert.equal(slPane.querySelector("iframe").dataset.verdokOriginalUrl, "blob:https://verifikasi-sscasn.bkn.go.id/orig-sl");
   const pill = overlay.querySelector('[data-verdok-sbs-summary-pill="1"]');
-  assert.equal(pill.textContent, "✓ Verifikator: MS • NOVITA RUMAPEA");
+  assert.equal(pill.textContent, "✓ Verifikator: MS • NOVITA RUMAPEA · 21-12-2026 22:50");
   assert.equal(overlay.querySelector('[data-verdok-sbs-draft="1"]').disabled, false);
   assert.equal(overlay.querySelector('[data-verdok-sbs-submit="1"]').disabled, false);
   assert.equal(fiTrPill._clicked || 0, 0);

@@ -4888,6 +4888,13 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
   // --- Unified Auto Orchestrator (SLTA Umum & S-1 Umum; Buka & Scan Otomatis, F5 & Submit 100% Manual) ---
   let autoMode = "slta"; // "slta" | "s1"
   let autoS1Jabatan = "ALL_S1";
+  let autoStatusFilter = "BELUM_VERIFIKASI"; // "BELUM_VERIFIKASI" | "RESET"
+
+  function normalizeAutoStatusFilter(val) {
+    const raw = String(val ?? "").trim().toUpperCase().replace(/\s+/g, "_");
+    if (raw === "RESET") return "RESET";
+    return "BELUM_VERIFIKASI";
+  }
   const AUTO_LIST_REFRESH_MAX_SWEEPS = Infinity; // tanpa batas
   const AUTO_LIST_POLL_INTERVAL_MS = 80;
   const AUTO_LIST_REFRESH_MIN_COOLDOWN_MS = 180;
@@ -6297,6 +6304,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       enabled: true,
       mode: autoMode,
       targetJabatan: autoS1Jabatan,
+      statusFilter: autoStatusFilter,
       koreksiOnly,
       excludeNiks,
       excludeRegs,
@@ -6315,6 +6323,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       enabled: Boolean(autoSltaEnabled),
       mode: autoMode,
       targetJabatan: autoS1Jabatan,
+      statusFilter: autoStatusFilter,
       koreksiOnly,
       excludeNiks,
       excludeRegs,
@@ -6461,12 +6470,14 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         ? {
             type: "CLICK_TOP_S1_VERIFIKASI",
             targetJabatan: autoS1Jabatan,
+            statusFilter: autoStatusFilter,
             koreksiOnly,
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
           }
         : {
             type: "CLICK_TOP_SLTA_VERIFIKASI",
+            statusFilter: autoStatusFilter,
             excludeNiks: clickLists.excludeNiks,
             excludeRegs: clickLists.excludeRegs,
           }
@@ -6680,6 +6691,9 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
     renderS1TmsHuntUi();
     if (btnSltaPill) btnSltaPill.classList.toggle("active", !isS1);
     if (btnS1Pill) btnS1Pill.classList.toggle("active", isS1);
+    if ($("inAutoStatusFilter") && $("inAutoStatusFilter").value !== autoStatusFilter) {
+      $("inAutoStatusFilter").value = autoStatusFilter;
+    }
 
     if (titleEl) {
       titleEl.innerHTML = isS1
@@ -7218,6 +7232,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         knownDetailKey: "",
         mode: autoMode,
         targetJabatan: autoS1Jabatan,
+        statusFilter: autoStatusFilter,
         koreksiOnly,
         autoClaim: false,
         armFastClaim: { enabled: false },
@@ -7236,8 +7251,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       await sendTabMessageSafe(
         warmListTabId,
         isS1
-          ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan }
-          : { type: "APPLY_SLTA_UMUM_FILTER" }
+          ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan, statusFilter: autoStatusFilter }
+          : { type: "APPLY_SLTA_UMUM_FILTER", statusFilter: autoStatusFilter }
       ).catch(() => {});
     } catch {
       // Tab is still loading; retry after WARM_TAB_CHECK_INTERVAL_MS
@@ -7386,6 +7401,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             type: "GET_SSCASN_PAGE_STATE",
             knownDetailKey: entry.applicantKey || "",
             mode: autoMode,
+            statusFilter: autoStatusFilter,
             autoClaim: false,
             armFastClaim: { enabled: false },
             armFastRoam: { enabled: false },
@@ -7845,6 +7861,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           knownDetailKey: autoSltaHandledDetailKey,
           mode: autoMode,
           targetJabatan: autoS1Jabatan,
+          statusFilter: autoStatusFilter,
           koreksiOnly,
           excludeNiks,
           excludeRegs,
@@ -7989,8 +8006,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
           autoSltaAwaitingRefreshUntil = 0;
           autoSltaButtonWaitStartedAt = 0;
           const filterLabel = isS1
-            ? `S-1 (Status: BELUM_VERIFIKASI + ${getActiveS1TargetLabel()} + Umum)`
-            : "SLTA (Status: BELUM_VERIFIKASI + Pengadministrasi Perkantoran + Umum)";
+            ? `S-1 (Status: ${autoStatusFilter} + ${getActiveS1TargetLabel()} + Umum)`
+            : `SLTA (Status: ${autoStatusFilter} + Pengadministrasi Perkantoran + Umum)`;
           if (!autoSltaFilterAppliedOnList) {
             autoSltaFilterAppliedOnList = true;
             autoSltaPreFilterNiks = Array.isArray(st.allVisibleNiks) ? st.allVisibleNiks.slice() : [];
@@ -8001,8 +8018,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
             const applyResp = await sendTabMessageSafe(
               targetTabId,
               isS1
-                ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan }
-                : { type: "APPLY_SLTA_UMUM_FILTER" }
+                ? { type: "APPLY_S1_UMUM_FILTER", targetJabatan: autoS1Jabatan, statusFilter: autoStatusFilter }
+                : { type: "APPLY_SLTA_UMUM_FILTER", statusFilter: autoStatusFilter }
             );
             if (!autoSltaEnabled) return;
             if (applyResp && applyResp.ok === false) {
@@ -8594,6 +8611,17 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       updateAutoSltaUi();
     });
   }
+  if ($("inAutoStatusFilter")) {
+    $("inAutoStatusFilter").addEventListener("change", () => {
+      autoStatusFilter = normalizeAutoStatusFilter($("inAutoStatusFilter").value);
+      autoSltaFilterAppliedOnList = false;
+      autoSltaFilterWaitStartedAt = 0;
+      autoSltaPreFilterNiks = [];
+      autoSltaFilterSettleUntil = 0;
+      chrome.storage?.local?.set({ autoStatusFilter });
+      updateAutoSltaUi();
+    });
+  }
 
   if ($("btnToggleAutoSlta")) {
     $("btnToggleAutoSlta").addEventListener("click", () => {
@@ -8970,6 +8998,7 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
       "verdokPendingDetailClose",
       "autoMode",
       "autoS1Jabatan",
+      "autoStatusFilter",
       "s1TmsHuntEnabled",
       "s1TmsHunt1Page",
       "s1TmsHuntBiodata",
@@ -9039,6 +9068,8 @@ async function runQuickSltaCheck(prefetchedData = null, opts = {}) {
         autoS1Jabatan = res.autoS1Jabatan;
         if ($("inAutoS1Jabatan")) $("inAutoS1Jabatan").value = autoS1Jabatan;
       }
+      autoStatusFilter = normalizeAutoStatusFilter(res?.autoStatusFilter);
+      if ($("inAutoStatusFilter")) $("inAutoStatusFilter").value = autoStatusFilter;
       s1TmsHuntEnabled = Boolean(res?.s1TmsHuntEnabled);
       s1TmsHunt1Page = typeof res?.s1TmsHunt1Page === "boolean" ? res.s1TmsHunt1Page : true;
       s1TmsHuntBiodata = typeof res?.s1TmsHuntBiodata === "boolean" ? res.s1TmsHuntBiodata : true;

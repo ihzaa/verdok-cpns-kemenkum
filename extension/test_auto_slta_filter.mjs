@@ -654,3 +654,72 @@ test("sidepanel.js ignores SSCASN_FAST_ROAMED and SSCASN_FAST_CLAIMED from anoth
 
   elMap.get("btnToggleAutoSlta").click();
 });
+
+test("Flexible status filter supports RESET and switching back to BELUM_VERIFIKASI (SLTA + sidepanel UI)", async () => {
+  const html = fs.readFileSync(path.join(EXT_DIR, "sidepanel.html"), "utf8");
+  assert.match(html, /id="inAutoStatusFilter"/);
+  assert.match(html, /<option value="BELUM_VERIFIKASI">/);
+  assert.match(html, /<option value="RESET">/);
+
+  const body = new StubEl("body", { innerText: "" });
+  const selStatus = new StubEl("select", {
+    textContent: "RESET",
+    options: [
+      { value: "", text: "Semua Status" },
+      { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+      { value: "RESET", text: "RESET" },
+    ],
+  });
+  selStatus.value = "RESET";
+  const statusWrap = new StubEl("div");
+  statusWrap.appendChild(selStatus);
+
+  const selJab = new StubEl("select", {
+    name: "Jabatan",
+    options: [
+      { value: "", text: "Semua Jabatan" },
+      { value: "pp", text: "PENGADMINISTRASI PERKANTORAN" },
+    ],
+  });
+  const selJf = new StubEl("select", {
+    name: "Jenis Formasi",
+    options: [
+      { value: "", text: "Semua Jenis Formasi" },
+      { value: "umum", text: "UMUM" },
+    ],
+  });
+  const applyBtn = new StubEl("button", { innerText: "Terapkan" });
+  body.appendChild(statusWrap);
+  body.appendChild(selJab);
+  body.appendChild(selJf);
+  body.appendChild(applyBtn);
+
+  const { dispatch } = createContentHarness(body);
+
+  const resReset = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "RESET" });
+  assert.equal(resReset.ok, true);
+  assert.equal(selStatus.value, "RESET");
+  assert.match(resReset.message, /Status: RESET ✓/);
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMismatch = await dispatch({
+    type: "GET_SSCASN_PAGE_STATE",
+    mode: "slta",
+    statusFilter: "RESET",
+  });
+  assert.equal(stMismatch.state.filterActive, false);
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: RESET Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMatch = await dispatch({
+    type: "GET_SSCASN_PAGE_STATE",
+    mode: "slta",
+    statusFilter: "RESET",
+  });
+  assert.equal(stMatch.state.filterActive, true);
+
+  const resBack = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "BELUM_VERIFIKASI" });
+  assert.equal(resBack.ok, true);
+  assert.equal(selStatus.value, "BELUM_VERIFIKASI");
+});

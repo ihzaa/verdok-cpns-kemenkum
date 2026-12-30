@@ -60,13 +60,16 @@ const runtime = {
   activeCsv: "",
   lastConfig: {
     live: false,
-    concurrency: 1,
-    delayMs: 200,
-    maxItems: 10,
+    concurrency: 3,
+    delayMs: 50,
+    maxItems: 0,
+    dailyMax: 0,
     jabatanId: "",
     tipeResult: "SHUFFLE",
     allowDisabilitas: false,
   },
+  todayBaseBeforeRun: 0,
+  todayKeyAtStart: "",
   stats: {
     queue: 0,
     done: 0,
@@ -94,11 +97,80 @@ function pushLog(level, text) {
   }
 }
 
+function getWibDateKey(dateInput = new Date()) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(dateInput);
+  } catch {
+    const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+}
+
+const csvCountCache = new Map(); // filename -> { size, mtimeMs, dateKey, count }
+
+function countTodayLiveApproved(todayKey = getWibDateKey()) {
+  let total = 0;
+  try {
+    for (const name of fs.readdirSync(DATA_DIR)) {
+      if (!/^audit_supervisi_ms_.*\.csv$/i.test(name)) continue;
+      const full = path.join(DATA_DIR, name);
+      const st = fs.statSync(full);
+      const cached = csvCountCache.get(name);
+      if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs && cached.dateKey === todayKey) {
+        total += cached.count;
+        continue;
+      }
+      let count = 0;
+      const content = fs.readFileSync(full, "utf8");
+      const lines = content.split(/\r?\n/);
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line || !line.includes('"SETUJU"')) continue;
+        const mTs = line.match(/^"([^"]+)"/);
+        if (!mTs) continue;
+        const dt = new Date(mTs[1]);
+        if (Number.isNaN(dt.getTime())) continue;
+        if (getWibDateKey(dt) !== todayKey) continue;
+        if (/,"SETUJU",/.test(line)) count += 1;
+      }
+      csvCountCache.set(name, { size: st.size, mtimeMs: st.mtimeMs, dateKey: todayKey, count });
+      total += count;
+    }
+  } catch {
+    // ignore fs read races
+  }
+  return total;
+}
+
+function getTodaySummary() {
+  const dateKey = getWibDateKey();
+  const count =
+    runtime.running && runtime.mode === "live" && runtime.todayKeyAtStart === dateKey
+      ? runtime.todayBaseBeforeRun + runtime.stats.done
+      : countTodayLiveApproved(dateKey);
+  return {
+    date: dateKey,
+    count,
+    dailyMax: Number(runtime.lastConfig?.dailyMax || 0),
+  };
+}
+
 function classifyLogLevel(line) {
-  if (/\[(?:FILTER )?ERROR\]|\bFATAL\b|\bERROR\b|gagal/i.test(line)) return "error";
-  if (/\bSKIP\b|\bLOCK\b|429|\[WARN\]|tercapai|kadaluarsa/i.test(line)) return "warn";
+  if (/\]\s*\[W\d+\]\s*ERROR\b|\[FILTER ERROR\]|\bFATAL\b|Auto-relogin gagal|\[TestLogin\]\s*Gagal|Gagal menjalankan|Gagal menyimpan/i.test(line)) {
+    return "error";
+  }
+  if (/\]\s*\[W\d+\]\s*(?:SKIP|LOCK)\b|HTTP\s*429|\[WARN\]|Batas auto-relogin|Token kedaluwarsa|Mengirim SIGTERM/i.test(line)) {
+    return "warn";
+  }
   if (/\[STATS\]/.test(line)) return "stats";
-  if (/\bSETUJU\b|berhasil|SELESAI/i.test(line)) return "ok";
+  if (/\]\s*\[W\d+\]\s*(?:SETUJU|DRY-RUN)\b|\]\s*SELESAI\b|\[TestLogin\]\s*Berhasil|Auto-relogin berhasil|Login SSO berhasil|\bcode=0\b/i.test(line)) {
+    return "ok";
+  }
   return "info";
 }
 
@@ -304,9 +376,19 @@ function startRunner(cfg) {
   const concurrency = Math.max(1, Math.min(20, Math.floor(Number(cfg?.concurrency) || 1)));
   const delayMs = Math.max(0, Math.min(60000, Math.floor(Number(cfg?.delayMs) || 0)));
   const maxItems = Math.max(0, Math.floor(Number(cfg?.maxItems) || 0));
+  const dailyMax = Math.max(0, Math.floor(Number(cfg?.dailyMax) || 0));
   const jabatanId = String(cfg?.jabatanId || "").trim();
   const tipeResult = cfg?.tipeResult === "PAGING" ? "PAGING" : "SHUFFLE";
   const allowDisabilitas = Boolean(cfg?.allowDisabilitas);
+
+  const todayKey = getWibDateKey();
+  const todayAlready = countTodayLiveApproved(todayKey);
+  if (live && dailyMax > 0 && todayAlready >= dailyMax) {
+    return {
+      ok: false,
+      error: `Batas harian sudah tercapai (${todayAlready.toLocaleString("id-ID")}/${dailyMax.toLocaleString("id-ID")} pada ${todayKey}). Naikkan Batas Harian atau tunggu besok.`,
+    };
+  }
 
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const csvRel = path.join("data", `audit_supervisi_ms_${ts}.csv`);
@@ -317,6 +399,7 @@ function startRunner(cfg) {
     "--concurrency", String(concurrency),
     "--delay-ms", String(delayMs),
     "--max", String(maxItems),
+    "--daily-max", String(dailyMax),
     "--tipe-result", tipeResult,
     "--out", csvRel,
   ];
@@ -334,7 +417,9 @@ function startRunner(cfg) {
   }
 
   runtime.stats = { queue: 0, done: 0, skip: 0, lock: 0, err: 0, speed: 0 };
-  runtime.lastConfig = { live, concurrency, delayMs, maxItems, jabatanId, tipeResult, allowDisabilitas };
+  runtime.lastConfig = { live, concurrency, delayMs, maxItems, dailyMax, jabatanId, tipeResult, allowDisabilitas };
+  runtime.todayBaseBeforeRun = todayAlready;
+  runtime.todayKeyAtStart = todayKey;
   runtime.activeCsv = path.basename(csvRel);
   runtime.startedAt = Date.now();
   runtime.finishedAt = null;
@@ -344,7 +429,7 @@ function startRunner(cfg) {
 
   pushLog(
     "info",
-    `>>> Spawn CLI (${live ? "LIVE" : "DRY RUN"}) | concurrency=${concurrency} | delay=${delayMs}ms | max=${maxItems || "∞"} | jabatan=${jabatanId || "SEMUA"}`
+    `>>> Spawn CLI (${live ? "LIVE" : "DRY RUN"}) | concurrency=${concurrency} | delay=${delayMs}ms | max=${maxItems || "∞"} | dailyMax=${dailyMax || "∞"} | jabatan=${jabatanId || "SEMUA"}`
   );
 
   const child = spawn(process.execPath, args, {
@@ -544,6 +629,16 @@ const DASHBOARD_HTML = `<!doctype html>
     <div class="kpi"><div class="lbl">Kecepatan</div><div class="val info" id="kSpeed">0/s</div></div>
   </section>
 
+  <section class="card" style="padding:10px 16px;gap:6px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;">
+      <span><b>Progress Hari Ini (WIB):</b> <span id="todayLabel" style="color:#cbd5e1;">-</span></span>
+      <span id="todayPct" style="color:var(--muted);font-variant-numeric:tabular-nums;"></span>
+    </div>
+    <div style="height:8px;background:#0f172a;border:1px solid #1e293b;border-radius:999px;overflow:hidden;">
+      <div id="todayBar" style="height:100%;width:0%;background:linear-gradient(90deg,#16a34a,#38bdf8);transition:width 0.3s ease;"></div>
+    </div>
+  </section>
+
   <section class="grid2">
     <div class="card">
       <h2>Kredensial SSO MyASN <span id="credBadge" style="font-size:10.5px;color:var(--muted);"></span></h2>
@@ -571,31 +666,36 @@ const DASHBOARD_HTML = `<!doctype html>
       </div>
       <div class="row">
         <label class="f">Concurrency (worker)
-          <input type="number" id="rConc" min="1" max="20" value="1" />
+          <input type="number" id="rConc" min="1" max="20" value="3" />
         </label>
         <label class="f">Delay antar pelamar (ms)
-          <input type="number" id="rDelay" min="0" step="50" value="200" />
+          <input type="number" id="rDelay" min="0" step="50" value="50" />
         </label>
       </div>
       <div class="row">
-        <label class="f">Batas Max (0 = semua)
-          <input type="number" id="rMax" min="0" step="1" value="10" />
+        <label class="f">Batas Harian / WIB (0 = tanpa batas)
+          <input type="number" id="rDailyMax" min="0" step="100" value="0" />
         </label>
+        <label class="f">Batas Max per Run (0 = semua)
+          <input type="number" id="rMax" min="0" step="1" value="0" />
+        </label>
+      </div>
+      <div class="row">
         <label class="f">Tipe Urutan
           <select id="rTipe">
             <option value="SHUFFLE">SHUFFLE (acak)</option>
             <option value="PAGING">PAGING (urut)</option>
           </select>
         </label>
+        <label class="f">Filter Jabatan (opsional)
+          <select id="rJabPreset">
+            <option value="">SEMUA JABATAN</option>
+            <option value="8ae482884fde72e4014fdf1f1abe3f3c">PENGADMINISTRASI PERKANTORAN</option>
+            <option value="__custom__">Custom Jabatan ID...</option>
+          </select>
+        </label>
       </div>
-      <label class="f">Filter Jabatan (opsional)
-        <select id="rJabPreset">
-          <option value="">SEMUA JABATAN</option>
-          <option value="8ae482884fde72e4014fdf1f1abe3f3c">PENGADMINISTRASI PERKANTORAN</option>
-          <option value="__custom__">Custom Jabatan ID...</option>
-        </select>
-        <input type="text" id="rJabCustom" placeholder="UUID jabatan" style="display:none;margin-top:4px;" />
-      </label>
+      <input type="text" id="rJabCustom" placeholder="UUID jabatan" style="display:none;margin-top:-4px;" />
       <label class="chk">
         <input type="checkbox" id="rDisab" />
         <span>Izinkan UMUM - Disabilitas (default: skip &amp; unlock)</span>
@@ -659,7 +759,11 @@ const DASHBOARD_HTML = `<!doctype html>
     const filtered = q ? allLogs.filter((l) => l.text.toLowerCase().includes(q)) : allLogs;
     const box = $("logBox");
     box.innerHTML = filtered
-      .map((l) => '<div class="l-' + l.level + '">[' + l.ts + '] ' + esc(l.text) + "</div>")
+      .map((l) => {
+        const hasPrefixTs = /^\[\d{2}[:.]\d{2}[:.]\d{2}\]\s*/.test(l.text);
+        const line = hasPrefixTs ? l.text : "[" + l.ts + "] " + l.text;
+        return '<div class="l-' + l.level + '">' + esc(line) + "</div>";
+      })
       .join("");
     if ($("autoScroll").checked) {
       box.scrollTop = box.scrollHeight;
@@ -731,6 +835,7 @@ const DASHBOARD_HTML = `<!doctype html>
       concurrency: Number($("rConc").value) || 1,
       delayMs: Number($("rDelay").value) || 0,
       maxItems: Number($("rMax").value) || 0,
+      dailyMax: Math.max(0, Math.floor(Number($("rDailyMax").value) || 0)),
       jabatanId: getJabatanId(),
       tipeResult: $("rTipe").value,
       allowDisabilitas: $("rDisab").checked,
@@ -741,7 +846,9 @@ const DASHBOARD_HTML = `<!doctype html>
         "KONFIRMASI MODE LIVE!\\n\\n" +
         "Status: SELESAI - MS | Formasi: UMUM\\n" +
         "Jabatan: " + jabLbl + "\\n" +
-        "Concurrency: " + cfg.concurrency + " | Delay: " + cfg.delayMs + "ms | Max: " + (cfg.maxItems || "Tanpa batas") + "\\n\\n" +
+        "Concurrency: " + cfg.concurrency + " | Delay: " + cfg.delayMs + "ms\\n" +
+        "Batas Harian: " + (cfg.dailyMax ? cfg.dailyMax.toLocaleString("id-ID") : "Tanpa batas") +
+        " | Batas per Run: " + (cfg.maxItems ? cfg.maxItems.toLocaleString("id-ID") : "Tanpa batas") + "\\n\\n" +
         "Tindakan SETUJU tidak dapat dibatalkan. Lanjutkan?"
       );
       if (!ok) return;
@@ -808,6 +915,20 @@ const DASHBOARD_HTML = `<!doctype html>
       $("kLock").textContent = String(d.stats.lock || 0);
       $("kErr").textContent = String(d.stats.err || 0);
       $("kSpeed").textContent = (Number(d.stats.speed || 0)).toFixed(2) + "/s";
+
+      const td = d.today || { date: "-", count: 0, dailyMax: 0 };
+      const inputDailyMax = Math.max(0, Math.floor(Number($("rDailyMax").value) || 0));
+      const shownDailyMax = d.running ? Number(td.dailyMax || 0) : inputDailyMax;
+      if (shownDailyMax > 0) {
+        const pct = Math.min(100, (td.count / shownDailyMax) * 100);
+        $("todayLabel").textContent = td.count.toLocaleString("id-ID") + " / " + shownDailyMax.toLocaleString("id-ID") + " (" + td.date + ")";
+        $("todayPct").textContent = pct.toFixed(1) + "%";
+        $("todayBar").style.width = pct.toFixed(1) + "%";
+      } else {
+        $("todayLabel").textContent = td.count.toLocaleString("id-ID") + " SETUJU (tanpa batas harian • " + td.date + ")";
+        $("todayPct").textContent = "";
+        $("todayBar").style.width = "0%";
+      }
 
       $("btnStart").disabled = d.running;
       $("btnStop").disabled = !d.running;
@@ -889,6 +1010,7 @@ const server = http.createServer(async (req, res) => {
         activeCsv: runtime.activeCsv,
         lastConfig: runtime.lastConfig,
         stats: runtime.stats,
+        today: getTodaySummary(),
         creds: getCredsMeta(),
         csvFiles: listCsvFiles(),
         resetLogs,

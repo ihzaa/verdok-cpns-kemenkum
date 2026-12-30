@@ -7,8 +7,10 @@
  *   3. POST form#kc-otp-login-form (TOTP via extension/totp_helper.js) if required
  *   4. Extract ?code=... / #code=... from redirect back to verifikasi-sscasn.bkn.go.id
  *   5. POST .../protocol/openid-connect/token -> Keycloak access_token
- *   6. POST https://api-rekrutmen.bkn.go.id/verifikasi/api/auth/login-key
- *      { username: preferred_username, password: "secret", token: keycloakAccessToken }
+ *   6. POST https://api-rekrutmen.bkn.go.id/verifikasi/api/auth/login-sso
+ *      Header: Authorization: Bearer <keycloakAccessToken>
+ *      Body:   { token: keycloakAccessToken }
+ *      (fallback ke /auth/login-key jika 404)
  *      -> SSC-ASN API { accessToken, tokenType, userPrincipal }
  *
  * Security / safety:
@@ -356,37 +358,60 @@ export async function loginSsoHeadless({
   }
 
   // Step 6: exchange Keycloak access_token -> SSC-ASN Verifikasi API JWT
+  // BKN mengganti /auth/login-key menjadi /auth/login-sso (dengan Bearer token di header & body).
+  // Unwrap response mengikuti handleLoginAuthResponse() Angular: mapData.data ?? data ?? root.
   const payload = decodeJwtPayload(kcAccessToken);
   const preferredUsername = payload?.preferred_username || user;
-  onLog("SSO step 5: menukar token Keycloak ke JWT API SSC-ASN...");
-  const bknRes = await fetch(`${VERIF_API_BASE}/auth/login-key`, {
+  onLog("SSO step 5: menukar token Keycloak ke JWT API SSC-ASN (/auth/login-sso)...");
+  const baseHeaders = {
+    "content-type": "application/json",
+    accept: "application/json, text/plain, */*",
+    "user-agent": DEFAULT_UA,
+    origin: "https://verifikasi-sscasn.bkn.go.id",
+    referer: "https://verifikasi-sscasn.bkn.go.id/",
+  };
+
+  let bknRes = await fetch(`${VERIF_API_BASE}/auth/login-sso`, {
     method: "POST",
     headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/plain, */*",
-      "user-agent": DEFAULT_UA,
-      origin: "https://verifikasi-sscasn.bkn.go.id",
-      referer: "https://verifikasi-sscasn.bkn.go.id/",
+      ...baseHeaders,
+      authorization: `Bearer ${kcAccessToken}`,
     },
-    body: JSON.stringify({
-      username: preferredUsername,
-      password: "secret",
-      token: kcAccessToken,
-    }),
+    body: JSON.stringify({ token: kcAccessToken }),
     signal: timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined,
   });
+  let usedEndpoint = "/auth/login-sso";
+  if (bknRes.status === 404) {
+    onLog("SSO step 5b: /auth/login-sso 404, mencoba fallback /auth/login-key...");
+    usedEndpoint = "/auth/login-key";
+    bknRes = await fetch(`${VERIF_API_BASE}/auth/login-key`, {
+      method: "POST",
+      headers: baseHeaders,
+      body: JSON.stringify({
+        username: preferredUsername,
+        password: "secret",
+        token: kcAccessToken,
+      }),
+      signal: timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined,
+    });
+  }
   const bknText = await bknRes.text();
   if (!bknRes.ok) {
-    throw new Error(`Gagal /auth/login-key SSC-ASN (HTTP ${bknRes.status}): ${bknText.slice(0, 220)}`);
+    throw new Error(`Gagal ${usedEndpoint} SSC-ASN (HTTP ${bknRes.status}): ${bknText.slice(0, 220)}`);
   }
-  const bknAuth = JSON.parse(bknText);
-  if (!bknAuth?.accessToken) {
-    throw new Error("Response /auth/login-key tidak memuat accessToken.");
+  const bknRaw = JSON.parse(bknText);
+  if (bknRaw?.success === false) {
+    throw new Error(`Gagal ${usedEndpoint} SSC-ASN: ${bknRaw?.message || "success=false"}`);
+  }
+  const bknAuth = bknRaw?.mapData?.data ?? bknRaw?.data ?? bknRaw;
+  const finalToken = bknAuth?.accessToken || bknAuth?.access_token;
+  if (!finalToken) {
+    throw new Error(`Response ${usedEndpoint} tidak memuat accessToken.`);
   }
 
   return {
-    accessToken: String(bknAuth.accessToken).trim(),
-    tokenType: bknAuth.tokenType || "Bearer",
+    accessToken: String(finalToken).trim(),
+    tokenType: bknAuth.tokenType || bknAuth.token_type || "Bearer",
     userPrincipal: bknAuth.userPrincipal || null,
   };
 }

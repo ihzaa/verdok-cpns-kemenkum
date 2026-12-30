@@ -36,7 +36,8 @@
  *   --yes                  Lewati konfirmasi interaktif saat --live (untuk nohup/background)
  *   --concurrency <n>      Jumlah worker paralel (default: 3, disarankan 1..5)
  *   --delay-ms <n>         Jeda per worker antar pelamar dalam ms (default: 100)
- *   --max <n>              Batas maksimum pelamar (0 = semua, default: 0)
+ *   --max <n>              Batas maksimum pelamar per run (0 = semua, default: 0)
+ *   --daily-max <n>        Batas maksimum SETUJU per hari WIB lintas CSV (0 = tanpa batas, default: 0)
  *   --page-size <n>        Jumlah baris per request filter (default: 100)
  *   --jabatan-id <id>      Opsional: batasi ke 1 jabatan tertentu
  *   --rekrutmen-id <id>    Default: 2ebb3c23-e7db-11f1-961f-005056b4b9fa
@@ -93,6 +94,7 @@ function parseArgs(argv) {
     concurrency: 3,
     delayMs: 100,
     maxItems: 0,
+    dailyMax: 0,
     pageSize: 100,
     jabatanId: "",
     rekrutmenId: DEFAULT_REKRUTMEN_ID,
@@ -122,6 +124,7 @@ function parseArgs(argv) {
     else if (a === "--concurrency") opts.concurrency = Math.max(1, Math.floor(Number(next()) || 1));
     else if (a === "--delay-ms") opts.delayMs = Math.max(0, Math.floor(Number(next()) || 0));
     else if (a === "--max") opts.maxItems = Math.max(0, Math.floor(Number(next()) || 0));
+    else if (a === "--daily-max") opts.dailyMax = Math.max(0, Math.floor(Number(next()) || 0));
     else if (a === "--page-size") opts.pageSize = Math.min(200, Math.max(1, Math.floor(Number(next()) || 100)));
     else if (a === "--jabatan-id") opts.jabatanId = next().trim();
     else if (a === "--rekrutmen-id") opts.rekrutmenId = next().trim();
@@ -195,6 +198,50 @@ function sleep(ms, signal) {
       );
     }
   });
+}
+
+function getWibDateKey(dateInput = new Date()) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(dateInput);
+  } catch {
+    const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+}
+
+function countTodayLiveApproved(dataDir, todayKey = getWibDateKey()) {
+  if (!dataDir || !fs.existsSync(dataDir)) return 0;
+  let total = 0;
+  for (const name of fs.readdirSync(dataDir)) {
+    if (!/^audit_supervisi_ms_.*\.csv$/i.test(name)) continue;
+    const full = path.join(dataDir, name);
+    let content = "";
+    try {
+      content = fs.readFileSync(full, "utf8");
+    } catch {
+      continue;
+    }
+    const lines = content.split(/\r?\n/);
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line || !line.includes('"SETUJU"')) continue;
+      const mTs = line.match(/^"([^"]+)"/);
+      if (!mTs) continue;
+      const dt = new Date(mTs[1]);
+      if (Number.isNaN(dt.getTime())) continue;
+      if (getWibDateKey(dt) !== todayKey) continue;
+      if (/,"SETUJU",/.test(line)) total += 1;
+    }
+  }
+  return total;
 }
 
 function tsNow() {
@@ -282,6 +329,24 @@ async function main() {
     console.warn(`[WARN] concurrency=${opts.concurrency} sangat tinggi — rawan HTTP 429 atau beban berlebih pada server BKN.`);
   }
 
+  // Hitung batas harian (WIB) untuk mode LIVE sebelum meminta konfirmasi atau membuat file CSV baru
+  const todayKey = getWibDateKey();
+  const todayAlready = opts.live ? countTodayLiveApproved(path.dirname(opts.out), todayKey) : 0;
+  let effectiveMaxItems = opts.maxItems;
+  if (opts.live && opts.dailyMax > 0) {
+    const remainingToday = Math.max(0, opts.dailyMax - todayAlready);
+    if (remainingToday <= 0) {
+      console.log(
+        `[${tsNow()}] SELESAI (0.0s) | Batas harian tercapai (${todayAlready}/${opts.dailyMax} pada ${todayKey}). Tidak ada yang diproses.`
+      );
+      return;
+    }
+    effectiveMaxItems = opts.maxItems > 0 ? Math.min(opts.maxItems, remainingToday) : remainingToday;
+    console.log(
+      `[${tsNow()}] Batas Harian (${todayKey}): ${todayAlready}/${opts.dailyMax} (sisa hari ini: ${remainingToday}, limit run ini: ${effectiveMaxItems})`
+    );
+  }
+
   if (opts.live && !opts.yes) {
     const ok = await confirmPrompt(
       `KONFIRMASI MODE LIVE:\n` +
@@ -290,7 +355,8 @@ async function main() {
         `  Jabatan       : ${opts.jabatanId || "SEMUA JABATAN"}\n` +
         `  Concurrency   : ${opts.concurrency}\n` +
         `  Delay (ms)    : ${opts.delayMs}\n` +
-        `  Batas Max     : ${opts.maxItems || "Tanpa batas"}\n` +
+        `  Batas Max Run : ${opts.maxItems || "Tanpa batas"}\n` +
+        `  Batas Harian  : ${opts.dailyMax ? `${todayAlready}/${opts.dailyMax} (sisa ${Math.max(0, opts.dailyMax - todayAlready)})` : "Tanpa batas"}\n` +
         `  Audit CSV     : ${opts.out}\n` +
         `Lanjutkan? (y/N): `
     );
@@ -531,7 +597,7 @@ async function main() {
   }
 
   function reachedMaxItems() {
-    return opts.maxItems > 0 && doneCount() >= opts.maxItems;
+    return effectiveMaxItems > 0 && doneCount() >= effectiveMaxItems;
   }
 
   function triggerStop(reason) {
@@ -678,9 +744,9 @@ async function main() {
       const noRegister = item.noRegister || "-";
       const formasi = item.formasi || "-";
 
-      // Hormati batas maxItems secara ketat di antara worker paralel
-      if (opts.maxItems > 0) {
-        if (state.reserved >= opts.maxItems) {
+      // Hormati batas maxItems / dailyMax secara ketat di antara worker paralel
+      if (effectiveMaxItems > 0) {
+        if (state.reserved >= effectiveMaxItems) {
           state.inFlightIds.delete(id);
           // Kembalikan ke antrean jika worker lain masih mungkin gagal
           state.queue.unshift(item);
@@ -797,7 +863,7 @@ async function main() {
           }
         }
       } finally {
-        if (opts.maxItems > 0 && !slotCommitted) {
+        if (effectiveMaxItems > 0 && !slotCommitted) {
           state.reserved = Math.max(doneCount(), state.reserved - 1);
         }
         const lockedId = state.lockedByWorker.get(workerId);
@@ -831,7 +897,7 @@ async function main() {
   statsTimer.unref?.();
 
   console.log(
-    `[${tsNow()}] START (${opts.live ? "LIVE" : "DRY RUN"}) | Status: FINISH_MS | Formasi: UMUM | Jabatan: ${opts.jabatanId || "SEMUA"} | Concurrency: ${opts.concurrency} | Delay: ${opts.delayMs}ms | Max: ${opts.maxItems || "∞"} | CSV: ${opts.out}`
+    `[${tsNow()}] START (${opts.live ? "LIVE" : "DRY RUN"}) | Status: FINISH_MS | Formasi: UMUM | Jabatan: ${opts.jabatanId || "SEMUA"} | Concurrency: ${opts.concurrency} | Delay: ${opts.delayMs}ms | Max: ${opts.maxItems || "∞"} | DailyMax: ${opts.dailyMax || "∞"} | CSV: ${opts.out}`
   );
 
   try {
@@ -850,8 +916,13 @@ async function main() {
   }
 
   const elapsedSec = ((Date.now() - state.startedAt) / 1000).toFixed(1);
+  const doneReason =
+    state.fatalReason ||
+    (opts.live && opts.dailyMax > 0 && todayAlready + state.approved >= opts.dailyMax
+      ? "daily_limit"
+      : "done");
   console.log(
-    `[${tsNow()}] SELESAI (${elapsedSec}s) | ${opts.live ? "SETUJU" : "DRY-RUN"}=${doneCount()} | skip=${state.skipped} | lock=${state.conflicts} | err=${state.errors} | reason=${state.fatalReason || "done"} | CSV=${opts.out}`
+    `[${tsNow()}] SELESAI (${elapsedSec}s) | ${opts.live ? "SETUJU" : "DRY-RUN"}=${doneCount()} | skip=${state.skipped} | lock=${state.conflicts} | err=${state.errors} | reason=${doneReason} | CSV=${opts.out}`
   );
   if (state.fatalReason && /401|403|error berturut/i.test(state.fatalReason)) {
     process.exitCode = 1;

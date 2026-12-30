@@ -10860,6 +10860,10 @@ init();
   }
 
   const SUP_OPENING_GUARD_MS = 6000;
+  const SUP_POOL_BATCH_KEY = "supTabPoolBatch";
+  const SUP_POOL_LABEL_CLICK_TARGET = 5;
+  const SUP_POOL_LABEL_CLICK_WINDOW_MS = 2000;
+  const SUP_BATCH_MISS_LIMIT = 2;
   let supMode = "slta"; // "slta" | "s1"
   let supS1Jabatan = "ALL_S1";
   let supStatusFilter = "ALL"; // "ALL" | "FINISH_MS" | "FINISH_TMS"
@@ -10896,6 +10900,160 @@ init();
   let supSessionEpoch = 0;
   let supShortcuts = { ...SUP_SHORTCUT_DEFAULTS };
   let supRecordingField = null;
+  let supTabBatchItems = [];
+  let supTabBatchTapCount = 0;
+  let supTabBatchTapTimer = null;
+  let supSingleTargetNik = "";
+  let supSingleNikLookupStage = "";
+  let supSingleNikCooldownUntil = 0;
+  let supSingleNikMissCount = 0;
+
+  function supParseBatchTokens(text) {
+    const cleaned = String(text || "").replace(/^\uFEFF/, "").trim();
+    if (!cleaned) return [];
+    const seen = new Set();
+    const out = [];
+    const tokens = cleaned.split(/[\r\n,;\t\s|]+/);
+    for (const raw of tokens) {
+      let s = String(raw || "").trim();
+      if (!s) continue;
+      s = s.replace(/^=\s*"?(.*?)"?\s*$/, "$1").replace(/^'+/, "").replace(/^"(.*)"$/, "$1").trim();
+      if (/^\d{16}$/.test(s) && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    }
+    return out;
+  }
+
+  function supPersistBatchState() {
+    try {
+      chrome.storage?.local?.set?.({ [SUP_POOL_BATCH_KEY]: supTabBatchItems });
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function supLoadBatchState(raw) {
+    if (!Array.isArray(raw)) {
+      supTabBatchItems = [];
+      return;
+    }
+    const seen = new Set();
+    const restored = [];
+    for (const it of raw) {
+      const nik = String(it?.nik || "").replace(/\D+/g, "");
+      if (!/^\d{16}$/.test(nik) || seen.has(nik)) continue;
+      seen.add(nik);
+      const st = ["pending", "active", "done", "missing"].includes(it?.status) ? it.status : "pending";
+      restored.push({ nik, status: st === "active" ? "pending" : st });
+    }
+    supTabBatchItems = restored;
+  }
+
+  function supCountBatchPending() {
+    return supTabBatchItems.filter((it) => it && it.status === "pending").length;
+  }
+
+  function supNextBatchItem() {
+    const inUse = new Set();
+    for (const entry of supTabPool.values()) {
+      if (entry?.targetNik) inUse.add(entry.targetNik);
+    }
+    if (supSingleTargetNik) inUse.add(supSingleTargetNik);
+    for (const it of supTabBatchItems) {
+      if (!it || it.status !== "pending") continue;
+      if (inUse.has(it.nik)) continue;
+      return it;
+    }
+    return null;
+  }
+
+  function supMarkBatchItemStatus(nik, status) {
+    const clean = String(nik || "").trim();
+    if (!clean) return;
+    const item = supTabBatchItems.find((it) => it && it.nik === clean);
+    if (!item || item.status === status) return;
+    item.status = status;
+    supPersistBatchState();
+  }
+
+  function supReleasePoolEntryNik(entry) {
+    if (!entry?.targetNik) return;
+    const nik = entry.targetNik;
+    entry.targetNik = "";
+    entry.nikLookupStage = "";
+    entry.nikApplyCooldownUntil = 0;
+    entry.nikMissCount = 0;
+    if (entry.role !== "detail") {
+      const item = supTabBatchItems.find((it) => it && it.nik === nik);
+      if (item && item.status === "active") {
+        item.status = "pending";
+        supPersistBatchState();
+      }
+    }
+  }
+
+  async function supLoadBatchFile(file) {
+    if (!file) return { ok: false, count: 0 };
+    let text = "";
+    try {
+      if (typeof file.text === "function") {
+        text = await file.text();
+      } else if (typeof FileReader === "function") {
+        text = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(reader.error || new Error("gagal membaca file"));
+          reader.readAsText(file);
+        });
+      } else {
+        throw new Error("FileReader unavailable");
+      }
+    } catch (err) {
+      supSetStatus(`Gagal membaca file: ${err?.message || err}`);
+      return { ok: false, count: 0 };
+    }
+    const niks = supParseBatchTokens(text);
+    for (const entry of supTabPool.values()) {
+      entry.targetNik = "";
+      entry.nikLookupStage = "";
+      entry.nikApplyCooldownUntil = 0;
+      entry.nikMissCount = 0;
+    }
+    supSingleTargetNik = "";
+    supSingleNikLookupStage = "";
+    supSingleNikCooldownUntil = 0;
+    supSingleNikMissCount = 0;
+    for (const nik of niks) supSkippedNiks.delete(nik);
+    supTabBatchItems = niks.map((nik) => ({ nik, status: "pending" }));
+    supPersistBatchState();
+    supSetStatus(niks.length > 0 ? `Daftar NIK aktif: ${niks.length} data.` : "Daftar NIK dikosongkan.");
+    if (typeof showToast === "function") {
+      showToast(niks.length > 0 ? `${niks.length} NIK dimuat` : "Daftar NIK dikosongkan");
+    }
+    return { ok: true, count: niks.length };
+  }
+
+  function supHandleTabPoolLabelClick(e) {
+    if (!e?.target?.closest?.("#supTabPoolLabel")) return;
+    supTabBatchTapCount += 1;
+    if (supTabBatchTapTimer) clearTimeout(supTabBatchTapTimer);
+    if (supTabBatchTapCount >= SUP_POOL_LABEL_CLICK_TARGET) {
+      supTabBatchTapCount = 0;
+      supTabBatchTapTimer = null;
+      const input = $("supPoolBatchInput");
+      if (input) {
+        input.value = "";
+        input.click();
+      }
+      return;
+    }
+    supTabBatchTapTimer = setTimeout(() => {
+      supTabBatchTapCount = 0;
+      supTabBatchTapTimer = null;
+    }, SUP_POOL_LABEL_CLICK_WINDOW_MS);
+  }
 
   function supUpdateMultiTabBadge() {
     const badge = $("supMultiTabBadge");
@@ -10924,6 +11082,7 @@ init();
 
   function supResetPoolEntryToList(tabId) {
     const prev = supTabPool.get(tabId);
+    if (prev) supReleasePoolEntryNik(prev);
     if (!supSkipClosed && prev) {
       if (prev.nik) supSkippedNiks.delete(prev.nik);
       if (prev.noRegister) supSkippedRegs.delete(prev.noRegister);
@@ -10940,6 +11099,10 @@ init();
       clickedAt: 0,
       filterSig: "",
       filterCooldownUntil: 0,
+      targetNik: "",
+      nikLookupStage: "",
+      nikApplyCooldownUntil: 0,
+      nikMissCount: 0,
     });
   }
 
@@ -10991,6 +11154,10 @@ init();
         clickedAt: 0,
         filterSig: "",
         filterCooldownUntil: 0,
+        targetNik: "",
+        nikLookupStage: "",
+        nikApplyCooldownUntil: 0,
+        nikMissCount: 0,
       });
     }
     supActiveRoamTabId = tab.id;
@@ -11043,6 +11210,10 @@ init();
         clickedAt: 0,
         filterSig: "",
         filterCooldownUntil: 0,
+        targetNik: "",
+        nikLookupStage: "",
+        nikApplyCooldownUntil: 0,
+        nikMissCount: 0,
       });
       supActiveRoamTabId = newTab.id;
       supUpdateMultiTabBadge();
@@ -11137,6 +11308,7 @@ init();
       return;
     }
     const prev = supTabPool.get(tabId);
+    if (prev) supReleasePoolEntryNik(prev);
     supTabPool.delete(tabId);
     supTabResultsCache.delete(tabId);
     const qIdx = supOcrQueue.indexOf(tabId);
@@ -11221,8 +11393,8 @@ init();
     const titleEl = $("supAutoTitle");
     if (titleEl) {
       titleEl.innerHTML = isS1
-        ? `🛡️ Auto Supervisi S-1 <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small>`
-        : `🛡️ Auto Supervisi SLTA <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small>`;
+        ? `🛡️ Auto <span id="supTabPoolLabel">Supervisi</span> S-1 <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small>`
+        : `🛡️ Auto <span id="supTabPoolLabel">Supervisi</span> SLTA <small>(CEK ULANG • SETUJU/KOREKSI Manual)</small>`;
     }
     const btn = $("supBtnToggleAuto");
     if (btn) {
@@ -11959,11 +12131,61 @@ init();
         return;
       }
       const { excludeNiks, excludeRegs } = supGetExcludedLists();
+      const getTabTargetNik = () => (supMultiTabEnabled && entry ? entry.targetNik || "" : supSingleTargetNik || "");
+      const setTabTargetNik = (nik) => {
+        if (supMultiTabEnabled && entry) {
+          entry.targetNik = nik;
+          entry.nikLookupStage = nik ? "pending" : "";
+          entry.nikApplyCooldownUntil = 0;
+          entry.nikMissCount = 0;
+        } else {
+          supSingleTargetNik = nik;
+          supSingleNikLookupStage = nik ? "pending" : "";
+          supSingleNikCooldownUntil = 0;
+          supSingleNikMissCount = 0;
+        }
+      };
+      const getTabNikMeta = () =>
+        supMultiTabEnabled && entry
+          ? {
+              stage: entry.nikLookupStage || "",
+              cooldownUntil: entry.nikApplyCooldownUntil || 0,
+              missCount: entry.nikMissCount || 0,
+            }
+          : {
+              stage: supSingleNikLookupStage || "",
+              cooldownUntil: supSingleNikCooldownUntil || 0,
+              missCount: supSingleNikMissCount || 0,
+            };
+      const setTabNikMeta = (stage, cooldownUntil, missCount) => {
+        if (supMultiTabEnabled && entry) {
+          entry.nikLookupStage = stage;
+          entry.nikApplyCooldownUntil = cooldownUntil;
+          entry.nikMissCount = missCount;
+        } else {
+          supSingleNikLookupStage = stage;
+          supSingleNikCooldownUntil = cooldownUntil;
+          supSingleNikMissCount = missCount;
+        }
+      };
+
+      let activeTargetNik = getTabTargetNik();
+      if (!activeTargetNik && supTabBatchItems.length > 0 && (!entry || entry.role === "list")) {
+        const nextItem = supNextBatchItem();
+        if (nextItem) {
+          nextItem.status = "active";
+          supPersistBatchState();
+          setTabTargetNik(nextItem.nik);
+          activeTargetNik = nextItem.nik;
+        }
+      }
+
       const stateResp = await supSendTabMsg(targetTabId, {
         type: "SUP_GET_PAGE_STATE",
         mode: supMode,
         targetJabatan: supS1Jabatan,
         statusFilter: supStatusFilter,
+        targetNik: activeTargetNik || "",
         excludeNiks,
         excludeRegs,
       }).catch(() => null);
@@ -11988,6 +12210,84 @@ init();
           if (supMultiTabEnabled && !supStandbyListUrl) {
             supStandbyListUrl = supStartUrl || cleanListUrl;
           }
+        }
+        if (activeTargetNik) {
+          const nikMeta = getTabNikMeta();
+          if (supMultiTabEnabled && entry && entry.stage === "opening") {
+            if (Date.now() - entry.clickedAt < SUP_OPENING_GUARD_MS) {
+              supSetStatus(`Menunggu detail pelamar ${entry.nama || activeTargetNik} terbuka sebelum membuka tab berikutnya...`);
+              return;
+            }
+            entry.stage = "roaming";
+            entry.clickedAt = 0;
+          }
+          if (st.rowCount > 0) {
+            const clickRes = await supSendTabMsg(targetTabId, {
+              type: "SUP_CLICK_TOP_CEK_ULANG",
+              targetNik: activeTargetNik,
+              mode: supMode,
+              targetJabatan: supS1Jabatan,
+              statusFilter: supStatusFilter,
+              excludeNiks: [],
+              excludeRegs: [],
+            }).catch(() => null);
+            if (!supAutoEnabled) return;
+            if (clickRes?.ok) {
+              if (clickRes.nik) supSkippedNiks.add(clickRes.nik);
+              if (clickRes.noRegister) supSkippedRegs.add(clickRes.noRegister);
+              if (supMultiTabEnabled && entry) {
+                entry.stage = "opening";
+                entry.nik = clickRes.nik || activeTargetNik;
+                entry.noRegister = clickRes.noRegister || "";
+                entry.nama = clickRes.nama || "";
+                entry.clickedAt = Date.now();
+              }
+              supSetStatus(`Membuka CEK ULANG ${clickRes.nama || activeTargetNik}...`);
+            }
+            return;
+          }
+          if (nikMeta.stage !== "applied") {
+            if (Date.now() < nikMeta.cooldownUntil) return;
+            setTabNikMeta("applying", Date.now() + 3000, nikMeta.missCount);
+            supSetStatus(`Mencari NIK ${activeTargetNik}...`);
+            const applyRes = await supSendTabMsg(targetTabId, {
+              type: "SUP_APPLY_FILTER",
+              targetNik: activeTargetNik,
+              mode: supMode,
+              targetJabatan: supS1Jabatan,
+              statusFilter: supStatusFilter,
+            }).catch(() => null);
+            if (!supAutoEnabled) return;
+            if (applyRes?.ok) {
+              setTabNikMeta("applied", Date.now() + 2500, 0);
+              supSetStatus(`Filter aktif (${applyRes.message}). Memuat tabel...`);
+            } else if (applyRes && applyRes.nikInputFound === false) {
+              setTabNikMeta("pending", Date.now() + 10000, nikMeta.missCount);
+              supSetStatus(`⚠️ ${applyRes.message || "Input filter NIK tidak ditemukan di halaman."}`);
+            } else {
+              setTabNikMeta("pending", Date.now() + 2500, nikMeta.missCount);
+              supSetStatus(`Menunggu filter NIK siap: ${applyRes?.message || applyRes?.error || "coba ulang"}`);
+            }
+            return;
+          }
+          if (Date.now() < nikMeta.cooldownUntil) {
+            supSetStatus(`Menunggu hasil pencarian NIK ${activeTargetNik}...`);
+            return;
+          }
+          const nextMiss = nikMeta.missCount + 1;
+          if (nextMiss < SUP_BATCH_MISS_LIMIT) {
+            setTabNikMeta("applied", Date.now() + 1500, nextMiss);
+            return;
+          }
+          supMarkBatchItemStatus(activeTargetNik, "missing");
+          setTabTargetNik("");
+          const rem = supCountBatchPending();
+          supSetStatus(
+            rem > 0
+              ? `NIK ${activeTargetNik} tidak ditemukan / sudah disupervisi. Lanjut antrean (${rem} tersisa)...`
+              : `NIK ${activeTargetNik} tidak ditemukan / sudah disupervisi. Antrean NIK selesai.`
+          );
+          return;
         }
         const filterSig = `${supMode}|${supS1Jabatan}|${supStatusFilter}`;
         const curFilterSig = supMultiTabEnabled && entry ? entry.filterSig : supLastFilterSig;
@@ -12099,6 +12399,15 @@ init();
                 entry.noRegister = detReg;
                 supSkippedRegs.add(detReg);
               }
+              if (entry.targetNik) {
+                supMarkBatchItemStatus(entry.targetNik, "done");
+                supSkippedNiks.add(entry.targetNik);
+                entry.targetNik = "";
+                entry.nikLookupStage = "";
+                entry.nikApplyCooldownUntil = 0;
+                entry.nikMissCount = 0;
+              }
+              if (detNik) supMarkBatchItemStatus(detNik, "done");
               entry.clickedAt = 0;
               if (supActiveRoamTabId === targetTabId) {
                 supActiveRoamTabId = null;
@@ -12116,7 +12425,18 @@ init();
             }
           } else if (st.applicantKey !== supHandledDetailKey) {
             supHandledDetailKey = st.applicantKey;
-            if (detNik) supSkippedNiks.add(detNik);
+            if (detNik) {
+              supSkippedNiks.add(detNik);
+              supMarkBatchItemStatus(detNik, "done");
+            }
+            if (supSingleTargetNik) {
+              supMarkBatchItemStatus(supSingleTargetNik, "done");
+              supSkippedNiks.add(supSingleTargetNik);
+              supSingleTargetNik = "";
+              supSingleNikLookupStage = "";
+              supSingleNikCooldownUntil = 0;
+              supSingleNikMissCount = 0;
+            }
             if (detReg) supSkippedRegs.add(detReg);
             await supScanTab(targetTabId);
           }
@@ -12135,6 +12455,13 @@ init();
     supAutoEnabled = !supAutoEnabled;
     supSessionEpoch += 1;
     if (supAutoEnabled) {
+      for (const it of supTabBatchItems) {
+        if (it && it.status === "active") it.status = "pending";
+      }
+      supSingleTargetNik = "";
+      supSingleNikLookupStage = "";
+      supSingleNikCooldownUntil = 0;
+      supSingleNikMissCount = 0;
       supTabPool.clear();
       supOcrQueue.length = 0;
       supActiveRoamTabId = null;
@@ -12177,6 +12504,7 @@ init();
       "sltaSideBySidePdf",
       SUP_SHORTCUTS_KEY,
       SUP_DAILY_COUNTER_STORAGE_KEY,
+      SUP_POOL_BATCH_KEY,
     ],
     (res) => {
       if (res?.supMode === "s1" || res?.supMode === "slta") supMode = res.supMode;
@@ -12212,10 +12540,16 @@ init();
       supUpdateModeUi();
       supRenderShortcuts();
       loadSupDailyCounterFromStorage(res?.[SUP_DAILY_COUNTER_STORAGE_KEY]);
+      supLoadBatchState(res?.[SUP_POOL_BATCH_KEY]);
     }
   );
 
   // Event bindings
+  $("supAutoTitle")?.addEventListener("click", supHandleTabPoolLabelClick);
+  $("supPoolBatchInput")?.addEventListener("change", (e) => {
+    const file = e.target?.files?.[0];
+    if (file) void supLoadBatchFile(file);
+  });
   $("supBtnModeSlta")?.addEventListener("click", () => {
     supMode = "slta";
     chrome.storage?.local?.set({ supMode });
@@ -12400,6 +12734,9 @@ init();
     globalThis.supHandleTabActivated = supHandleTabActivated;
     globalThis.supGetExcludedLists = supGetExcludedLists;
     globalThis.supScanTab = supScanTab;
+    globalThis.supLoadBatchFile = supLoadBatchFile;
+    globalThis.supParseBatchTokens = supParseBatchTokens;
+    globalThis.getSupTabBatchItems = () => supTabBatchItems;
     globalThis.getSupDailyDateKey = getSupDailyDateKey;
     globalThis.formatSupDailyDateLabel = formatSupDailyDateLabel;
     globalThis.buildSupDailyApplicantKey = buildSupDailyApplicantKey;

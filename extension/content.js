@@ -16016,7 +16016,73 @@
     return out;
   }
 
+  function normalizeTargetNik(val) {
+    const d = String(val || "").replace(/\D+/g, "");
+    return /^\d{16}$/.test(d) ? d : "";
+  }
+
+  function findSupervisorNikInput() {
+    const inputs = Array.from(
+      document.querySelectorAll?.(
+        'input[type="text"], input[type="search"], input[type="number"], input:not([type])'
+      ) || []
+    );
+    const attrRe = /\bnik\b|by[_-]?nik|nomor\s*induk/i;
+    const denyRe = /no[_-]?reg|register|nama|email|catatan|koreksi|alasan|password|otp|cari\s+alasan/i;
+    for (const el of inputs) {
+      if (!el || el.disabled || el.readOnly || el.offsetParent === null) continue;
+      if (isInsideVerdokOverlayOrUi(el)) continue;
+      const attrs = [
+        el.getAttribute?.("formcontrolname") || "",
+        el.getAttribute?.("ng-reflect-name") || "",
+        el.name || "",
+        el.id || "",
+        el.placeholder || "",
+        el.getAttribute?.("aria-label") || "",
+      ]
+        .join(" ")
+        .trim();
+      if (attrRe.test(attrs) && !denyRe.test(attrs)) return el;
+    }
+    for (const el of inputs) {
+      if (!el || el.disabled || el.readOnly || el.offsetParent === null) continue;
+      if (isInsideVerdokOverlayOrUi(el)) continue;
+      const ctx = getTriggerContextText(el);
+      if (attrRe.test(ctx) && !denyRe.test(ctx)) return el;
+    }
+    return null;
+  }
+
+  function setInputValueNative(el, value) {
+    if (!el) return;
+    const str = String(value ?? "");
+    try {
+      const proto = Object.getPrototypeOf(el);
+      const desc =
+        Object.getOwnPropertyDescriptor(proto, "value") ||
+        (typeof HTMLInputElement !== "undefined"
+          ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")
+          : null);
+      if (desc && typeof desc.set === "function") {
+        desc.set.call(el, str);
+      } else {
+        el.value = str;
+      }
+    } catch {
+      el.value = str;
+    }
+    el.dispatchEvent?.(new Event("input", { bubbles: true }));
+    el.dispatchEvent?.(new Event("change", { bubbles: true }));
+  }
+
   function findVisibleSupervisorRows(opts = {}) {
+    const targetNik = normalizeTargetNik(opts?.targetNik);
+    if (targetNik) {
+      return findSupervisorTableRows().filter((row) => {
+        if (row.supervisiStatus === "SUDAH") return false;
+        return row.nik === targetNik;
+      });
+    }
     const mode = opts?.mode === "s1" ? "s1" : "slta";
     const targetJabatan = opts?.targetJabatan || "ALL_S1";
     const statusFilter = String(opts?.statusFilter || "ALL").toUpperCase();
@@ -16124,6 +16190,45 @@
   async function applySupervisorFilter(opts = {}) {
     const preNiks = findSupervisorTableRows().map((r) => r.nik).filter(Boolean);
     await ensureFilterPanelOpen();
+    const targetNik = normalizeTargetNik(opts?.targetNik);
+    if (targetNik) {
+      const nikInput = findSupervisorNikInput();
+      if (!nikInput) {
+        return {
+          ok: false,
+          nikApplied: false,
+          nikInputFound: false,
+          preNiks,
+          message: "Input filter NIK tidak ditemukan di halaman.",
+        };
+      }
+      setInputValueNative(nikInput, targetNik);
+      const applyBtn = Array.from(document.querySelectorAll("button")).find(
+        (b) => b.offsetParent !== null && /^\s*(Terapkan|Cari|Terapkan\s+Filter)\s*$/i.test(b.textContent || "")
+      );
+      if (applyBtn) {
+        applyBtn.click();
+      } else {
+        nikInput.dispatchEvent?.(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+        nikInput.dispatchEvent?.(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true }));
+      }
+      const preSig = preNiks.join(",");
+      await waitForCondition(() => {
+        const curNiks = findSupervisorTableRows().map((r) => r.nik).filter(Boolean);
+        if (curNiks.includes(targetNik)) return true;
+        if (preSig && curNiks.join(",") !== preSig) return true;
+        const bodyTxt = String(document.body?.innerText || "");
+        return /Data\s+Tidak\s+Ditemukan|Tidak\s+ada\s+data/i.test(bodyTxt);
+      }, 4500, 120);
+      return {
+        ok: true,
+        nikApplied: true,
+        nikInputFound: true,
+        targetNik,
+        preNiks,
+        message: `NIK: ${targetNik} ✓`,
+      };
+    }
     const mode = opts?.mode === "s1" ? "s1" : "slta";
     const targetJabatan = opts?.targetJabatan || "ALL_S1";
     const statusFilter = String(opts?.statusFilter || "ALL").toUpperCase();
@@ -16198,13 +16303,16 @@
     if (!isSupervisorListUrl(url)) {
       return { ok: false, error: "Bukan halaman tabel /portal/verification/Supervisor/." };
     }
+    const targetNik = normalizeTargetNik(opts?.targetNik);
     const allRows = findVisibleSupervisorRows(opts);
-    const filtered = filterCardsByExclusions(allRows, opts);
+    const filtered = targetNik ? allRows : filterCardsByExclusions(allRows, opts);
     if (!filtered.length) {
       return {
         ok: false,
         exhaustedPage: true,
-        error: allRows.length
+        error: targetNik
+          ? `NIK ${targetNik} tidak ditemukan di halaman ini.`
+          : allRows.length
           ? "Semua baris yang cocok di halaman ini sudah dilewati."
           : "Tidak ada baris yang cocok (BELUM supervisi) di halaman ini.",
       };
@@ -16260,9 +16368,10 @@
     const isSupList = isSupervisorListUrl(url);
     if (isSupList) {
       reconcilePendingSupSubmitFromSession();
-      const filterActive = isSupervisorFilterActive(opts);
+      const targetNik = normalizeTargetNik(opts?.targetNik);
+      const filterActive = targetNik ? true : isSupervisorFilterActive(opts);
       const allRows = findVisibleSupervisorRows(opts);
-      const rows = filterCardsByExclusions(allRows, opts);
+      const rows = targetNik ? allRows : filterCardsByExclusions(allRows, opts);
       return {
         url,
         pageType: "supervisor_list",

@@ -467,6 +467,7 @@ function loadSupervisiController({ standbyCount = 2, multiTab = true, skipClosed
   };
   for (const id of [
     "tab-supervisi", "supBtnModeSlta", "supBtnModeS1", "supWrapS1Jabatan", "supAutoTitle",
+    "supPoolBatchInput",
     "supBtnToggleAuto", "supAutoStatus", "supInStartUrl", "supMultiTabBadge",
     "supSelStatusFilter", "supChkMultiTab", "supInStandbyCount", "supChkSkipClosed",
     "supChkOcrKtp", "supChkOcrTranskrip", "supChkOcrLamaran", "supChkAutoHighlight",
@@ -1609,4 +1610,192 @@ test("evaluateSupervisiConclusion matches official 3k IPK TMS template and guard
       "TRANSKRIP NILAI: TERDAPAT KETIDAKSESUAIAN DATA IPK PADA SSCASN/PDDIKTI DENGAN DOKUMEN TRANSKRIP NILAI RESMI YANG DIUNGGAH",
   });
   assert.notEqual(neg3l.details[0].code, "ipk_below_min");
+});
+
+test("5-click on #supTabPoolLabel opens #supPoolBatchInput file picker without triggering early", () => {
+  const LIST_URL = "https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/batch-ui";
+  const env = loadSupervisiController({ multiTab: true, standbyCount: 2, initialTab: { id: 10, url: LIST_URL, windowId: 1 } });
+  const input = env.elements.get("supPoolBatchInput");
+  const title = env.elements.get("supAutoTitle");
+  let pickerOpens = 0;
+  input.value = "stale.txt";
+  input.click = () => {
+    assert.equal(input.value, "", "file input value should be cleared before opening picker");
+    pickerOpens += 1;
+  };
+  const labelTarget = { closest: (sel) => (sel === "#supTabPoolLabel" ? {} : null) };
+  const otherTarget = { closest: () => null };
+
+  // Clicking outside #supTabPoolLabel must not count
+  for (let i = 0; i < 6; i += 1) {
+    title.dispatchEvent({ type: "click", target: otherTarget });
+  }
+  assert.equal(pickerOpens, 0);
+
+  // 4 clicks must not open picker yet
+  for (let i = 0; i < 4; i += 1) {
+    title.dispatchEvent({ type: "click", target: labelTarget });
+  }
+  assert.equal(pickerOpens, 0);
+
+  // 5th click opens picker immediately
+  title.dispatchEvent({ type: "click", target: labelTarget });
+  assert.equal(pickerOpens, 1);
+
+  // Counter resets after opening
+  for (let i = 0; i < 4; i += 1) {
+    title.dispatchEvent({ type: "click", target: labelTarget });
+  }
+  assert.equal(pickerOpens, 1);
+  title.dispatchEvent({ type: "click", target: labelTarget });
+  assert.equal(pickerOpens, 2);
+});
+
+test("supLoadBatchFile parses txt NIK tokens and deduplicates Excel-wrapped values", async () => {
+  const LIST_URL = "https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/batch-parse";
+  const env = loadSupervisiController({ multiTab: true, standbyCount: 2, initialTab: { id: 10, url: LIST_URL, windowId: 1 } });
+  const sample = `\uFEFF3201000000000001\n="3201000000000002", '3201000000000001\nHEADER_INVALID\n3201000000000003;12345\n`;
+  const res = await env.sandbox.supLoadBatchFile({ text: async () => sample });
+  assert.equal(res.ok, true);
+  assert.equal(res.count, 3);
+  const items = env.sandbox.getSupTabBatchItems();
+  assert.deepEqual(
+    Array.from(items.map((it) => it.nik)),
+    ["3201000000000001", "3201000000000002", "3201000000000003"]
+  );
+  assert.ok(items.every((it) => it.status === "pending"));
+});
+
+test("Supervisi Multi-Tab consumes uploaded NIK batch sequentially without duplicate tabs, handles close/retry and missing NIK fallback", async () => {
+  const LIST_URL = "https://verifikasi-sscasn.bkn.go.id/portal/verification/Supervisor/batch-test";
+  const DETAIL_URL = `${LIST_URL}/detail`;
+  const env = loadSupervisiController({
+    standbyCount: 2,
+    multiTab: true,
+    skipClosed: true,
+    initialTab: { id: 10, url: LIST_URL, windowId: 1 },
+  });
+
+  await env.sandbox.supLoadBatchFile({
+    text: async () => "3201000000000001\n3201000000000002\n3201000000000003\n",
+  });
+
+  const tabPages = new Map([
+    [10, { pageType: "supervisor_list", url: LIST_URL, filterActive: true, rowCount: 0, detailReady: false, applicantKey: "" }],
+  ]);
+  const applyLog = [];
+  const clickLog = [];
+  env.setHandler((tabId, msg) => {
+    if (msg.type === "SUP_GET_PAGE_STATE") {
+      return { ok: true, state: { ...tabPages.get(tabId) } };
+    }
+    if (msg.type === "SUP_APPLY_FILTER") {
+      applyLog.push({ tabId, targetNik: msg.targetNik || "" });
+      if (msg.targetNik === "3201000000000001") {
+        tabPages.set(tabId, { pageType: "supervisor_list", url: LIST_URL, filterActive: true, rowCount: 1, detailReady: false, applicantKey: "" });
+      }
+      return { ok: true, nikApplied: true, nikInputFound: true, message: `NIK: ${msg.targetNik} ✓` };
+    }
+    if (msg.type === "SUP_CLICK_TOP_CEK_ULANG") {
+      clickLog.push({ tabId, targetNik: msg.targetNik || "" });
+      return { ok: true, nik: msg.targetNik || "9999999999999999", noRegister: "888888888888", nama: "PESERTA" };
+    }
+    if (msg.type === "EXTRACT_SSCASN_DATA") {
+      const st = tabPages.get(tabId);
+      return { ok: true, data: st?.pageData || { nik: "", nama: "", formasi: "Umum", docs: [] } };
+    }
+    return { ok: true };
+  });
+
+  // Tick 1 on Tab 10 applies filter for NIK #1
+  env.sandbox.supToggleAuto();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(applyLog, [{ tabId: 10, targetNik: "3201000000000001" }]);
+  assert.equal(clickLog.length, 0);
+
+  // Tick 2 finds rowCount=1 and clicks CEK ULANG for NIK #1
+  await env.sandbox.supAutoTick();
+  assert.deepEqual(clickLog, [{ tabId: 10, targetNik: "3201000000000001" }]);
+
+  // Tick 3 confirms detailReady for NIK #1, marks it done, and spawns Tab 2
+  tabPages.set(10, {
+    pageType: "supervisor_detail",
+    url: DETAIL_URL,
+    detailReady: true,
+    applicantKey: "3201000000000001",
+    pageData: { nik: "3201000000000001", no_register: "888888888888", nama: "PESERTA 1", formasi: "Umum", docs: [] },
+  });
+  await env.sandbox.supAutoTick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(env.sandbox.getSupTabBatchItems()[0].status, "done");
+  assert.equal(env.createdTabs.length, 1);
+
+  // Tab 2 picks NIK #2 (never NIK #1)
+  const tab2Id = env.createdTabs[0].id;
+  tabPages.set(tab2Id, { pageType: "supervisor_list", url: LIST_URL, filterActive: true, rowCount: 0, detailReady: false, applicantKey: "" });
+  await env.sandbox.supAutoTick();
+  assert.deepEqual(applyLog[1], { tabId: tab2Id, targetNik: "3201000000000002" });
+
+  // Closing Tab 2 before opening detail must re-queue NIK #2 as pending
+  env.closeTab(tab2Id);
+  assert.equal(env.sandbox.getSupTabBatchItems()[1].status, "pending");
+
+  // Replacement Tab 3 retries NIK #2
+  await env.sandbox.supAutoTick();
+  const tab3Id = env.createdTabs[1].id;
+  tabPages.set(tab3Id, { pageType: "supervisor_list", url: LIST_URL, filterActive: true, rowCount: 0, detailReady: false, applicantKey: "" });
+  await env.sandbox.supAutoTick();
+  assert.deepEqual(applyLog[2], { tabId: tab3Id, targetNik: "3201000000000002" });
+
+  // Simulate cooldown passed with rowCount still 0 twice -> mark NIK #2 missing and move to NIK #3
+  const e3 = env.sandbox.supTabPool.get(tab3Id);
+  e3.nikApplyCooldownUntil = 0;
+  await env.sandbox.supAutoTick(); // missCount 1
+  e3.nikApplyCooldownUntil = 0;
+  await env.sandbox.supAutoTick(); // missCount 2 -> missing
+  assert.equal(env.sandbox.getSupTabBatchItems()[1].status, "missing");
+
+  await env.sandbox.supAutoTick();
+  assert.deepEqual(applyLog[3], { tabId: tab3Id, targetNik: "3201000000000003" });
+});
+
+test("content.js matches and applies DOM NIK filter without touching passive api_hook.js", async () => {
+  const contentSrc = readExt("content.js");
+  assert.ok(contentSrc.includes("function findSupervisorNikInput()"));
+  assert.ok(contentSrc.includes("function setInputValueNative("));
+
+  // Verify Supervisor NIK filter DOM helper logic directly in isolated VM
+  const start = contentSrc.indexOf("  function normalizeTargetNik(val)");
+  const end = contentSrc.indexOf("  function findVisibleSupervisorRows(opts = {})");
+  assert.ok(start >= 0 && end > start);
+  const events = [];
+  const nikInput = {
+    disabled: false,
+    readOnly: false,
+    offsetParent: {},
+    value: "",
+    name: "byNik",
+    placeholder: "Masukkan NIK",
+    id: "",
+    getAttribute: (k) => (k === "formcontrolname" ? "byNik" : ""),
+    dispatchEvent: (ev) => events.push(ev.type),
+  };
+  const ctx = {
+    document: { querySelectorAll: () => [nikInput] },
+    isInsideVerdokOverlayOrUi: () => false,
+    getTriggerContextText: () => "NIK",
+    Object,
+    String,
+    RegExp,
+    Array,
+    Event,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(contentSrc.slice(start, end), ctx);
+  assert.equal(ctx.normalizeTargetNik("3201-0000-0000-0001"), "3201000000000001");
+  assert.equal(ctx.normalizeTargetNik("12345"), "");
+  assert.equal(ctx.findSupervisorNikInput(), nikInput);
+  ctx.setInputValueNative(nikInput, "3201000000000001");
+  assert.equal(nikInput.value, "3201000000000001");
+  assert.deepEqual(events, ["input", "change"]);
 });

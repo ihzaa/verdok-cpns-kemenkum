@@ -188,6 +188,81 @@ test("rules_engine.js exports evaluateSupervisiConclusion and main-specific expa
     findings: [],
   });
   assert.equal(conc.action, "SETUJU");
+
+  const tms3k =
+    "TRANSKRIP NILAI: INDEKS PRESTASI KUMULATIF (IPK) PELAMAR LULUSAN S-2/S-1/D-IV/D-III KURANG DARI 2,75 (SKALA 4,00)";
+  const concMatch = eng.evaluateSupervisiConclusion({
+    verifikatorStatus: "TMS",
+    verifikatorAlasan: tms3k,
+    jenjang: "S-1",
+    ipkCheck: { severity: "TMS", title: "IPK TMS (2.50 < 2,75)", tms_id: "3k" },
+    docs: {
+      ktp: { status: "ok", ocrData: { findings: [] } },
+      transkrip: { status: "ok", ocrData: { findings: [{ severity: "TMS", title: "IPK Transkrip TMS: 2.50 (< 2,75)", tms_id: "3k" }] } },
+      surat_lamaran: { status: "ok", ocrData: { findings: [] } },
+    },
+  });
+  assert.equal(concMatch.action, "SETUJU");
+  assert.equal(concMatch.details[0].code, "ipk_below_min");
+  assert.equal(concMatch.details[0].status, "match");
+
+  const concContradict = eng.evaluateSupervisiConclusion({
+    verifikatorStatus: "TMS",
+    verifikatorAlasan: tms3k,
+    jenjang: "S-1",
+    ipkCheck: { severity: "MS", title: "IPK MS (3.40 ≥ 2,75)", tms_id: "" },
+    docs: {
+      ktp: { status: "ok", ocrData: { findings: [] } },
+      transkrip: { status: "ok", ocrData: { findings: [{ severity: "MS", title: "IPK Transkrip Cocok dengan SSCASN (3.40 ≥ 2,75)", tms_id: "" }] } },
+      surat_lamaran: { status: "ok", ocrData: { findings: [] } },
+    },
+  });
+  assert.equal(concContradict.action, "KOREKSI");
+  assert.equal(concContradict.details[0].code, "ipk_below_min");
+  assert.equal(concContradict.details[0].status, "contradict");
+
+  const concUnreadable = eng.evaluateSupervisiConclusion({
+    verifikatorStatus: "TMS",
+    verifikatorAlasan: tms3k,
+    jenjang: "S-1",
+    ipkCheck: { severity: "MS", title: "IPK MS (3.10 ≥ 2,75)", tms_id: "" },
+    docs: {
+      ktp: { status: "ok", ocrData: { findings: [] } },
+      transkrip: { status: "ok", ocrData: { findings: [{ severity: "WARN", title: "IPK Tidak Terbaca Otomatis pada Transkrip", tms_id: "" }] } },
+      surat_lamaran: { status: "ok", ocrData: { findings: [] } },
+    },
+  });
+  assert.equal(concUnreadable.action, "CEK_MANUAL");
+  assert.equal(concUnreadable.details[0].code, "ipk_below_min");
+  assert.equal(concUnreadable.details[0].status, "unverified");
+
+  const concBedaIpkAboveMin = eng.evaluateSupervisiConclusion({
+    verifikatorStatus: "TMS",
+    verifikatorAlasan: tms3k,
+    jenjang: "S-1",
+    ipkCheck: { severity: "MS", title: "IPK MS (3.50 ≥ 2,75)", tms_id: "" },
+    docs: {
+      ktp: { status: "ok", ocrData: { findings: [] } },
+      transkrip: {
+        status: "ok",
+        ocrData: {
+          checks: { ipk_found: 3.15 },
+          findings: [{ severity: "WARN", title: "Beda IPK: Transkrip 3.15 ≠ SSCASN 3.50", tms_id: "3l" }],
+        },
+      },
+      surat_lamaran: { status: "ok", ocrData: { findings: [] } },
+    },
+  });
+  assert.equal(concBedaIpkAboveMin.action, "KOREKSI");
+  assert.equal(concBedaIpkAboveMin.details[0].code, "ipk_below_min");
+  assert.equal(concBedaIpkAboveMin.details[0].status, "contradict");
+
+  const neg3l = eng.evaluateSupervisiConclusion({
+    verifikatorStatus: "TMS",
+    verifikatorAlasan:
+      "TRANSKRIP NILAI: TERDAPAT KETIDAKSESUAIAN DATA IPK PADA SSCASN/PDDIKTI DENGAN DOKUMEN TRANSKRIP NILAI RESMI YANG DIUNGGAH",
+  });
+  assert.notEqual(neg3l.details[0].code, "ipk_below_min");
 });
 
 test("api_hook.js Supervisor pre-lock books SLTA and S-1 via /supervisi-take-detail, unlocks via /free-supervisi, never calls /supervise", async () => {

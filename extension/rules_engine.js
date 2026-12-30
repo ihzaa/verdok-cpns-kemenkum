@@ -2722,7 +2722,7 @@
         tmsId: "3k",
         label: "IPK Kurang dari 2,75",
         defaultScope: "transkrip",
-        re: /ipk.*(?:kurang\s+dari|di\s*bawah|<\s*)2[.,]75|ipk.*tidak\s+memenuhi/i,
+        re: /(?:ipk|indeks\s+prestasi\s+kumulatif).*(?:kurang\s+dari|di\s*bawah|<)\s*2[.,]75|(?:ipk|indeks\s+prestasi\s+kumulatif).*tidak\s+memenuhi/i,
       },
       {
         code: "wrong_prodi",
@@ -3066,8 +3066,23 @@
         return makeRes("match", `Sesuai: ${fTms?.title || ipkCheck?.title || "IPK < 2,75"}`);
       }
       const fMs = supFindDocFinding(ocr, (f) => f.severity === "MS" && /\bipk\b/i.test(f.title || ""));
-      if (ipkCheck?.severity === "MS" || fMs) {
-        return makeRes("contradict", `Tidak sesuai: ${ipkCheck?.title || fMs?.title || "IPK memenuhi >= 2,75"}`);
+      const ocrIpkNum = typeof ocr?.checks?.ipk_found === "number" ? ocr.checks.ipk_found : null;
+      if (fMs || (ocrIpkNum !== null && ocrIpkNum >= 2.75)) {
+        const proof = fMs?.title || `IPK Transkrip ${ocrIpkNum.toFixed(2)} ≥ 2,75`;
+        return makeRes("contradict", `Tidak sesuai: ${proof}`);
+      }
+      const fUnreadable = supFindDocFinding(
+        ocr,
+        (f) => f.severity === "WARN" && /\bipk\b.*tidak\s+terbaca/i.test(f.title || "")
+      );
+      if (ipkCheck?.severity === "MS" && fUnreadable) {
+        return makeRes(
+          "unverified",
+          `IPK SSCASN memenuhi ≥ 2,75 (${ipkCheck.title}), tetapi angka IPK pada Transkrip belum terbaca OCR — cek visual.`
+        );
+      }
+      if (ipkCheck?.severity === "MS") {
+        return makeRes("contradict", `Tidak sesuai: ${ipkCheck.title}`);
       }
       return makeRes("unverified", "Nilai IPK belum terbaca pasti.");
     }

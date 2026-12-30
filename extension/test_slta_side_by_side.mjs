@@ -640,6 +640,27 @@ test("SLTA side-by-side skips Supervisor detail pages and respects auto-magnifie
   assert.ok(document.getElementById("verdok-sbs-overlay"));
 });
 
+test("SLTA side-by-side detects Supervisor table rows using <a class='btn'>Lihat</a> links before early return", () => {
+  const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "content.js"), "utf8");
+  const getBtnsIdx = src.indexOf("function getSltaSbsDocButtons()");
+  const getInfoIdx = src.indexOf("function getSltaSbsApplicantInfo()");
+  assert.ok(getBtnsIdx > 0 && getInfoIdx > getBtnsIdx);
+  const fnBody = src.slice(getBtnsIdx, getInfoIdx);
+  assert.match(fnBody, /table tbody tr/);
+  const trIdx = fnBody.indexOf("table tbody tr");
+  const trSection = fnBody.slice(trIdx);
+  assert.ok(
+    trSection.indexOf("Transkrip\\s+nilai") < trSection.indexOf("Akreditasi|Disabilitas"),
+    "Must classify Transkrip row before checking extra-doc keywords (Transkrip description mentions 'akreditasi')"
+  );
+  assert.ok(
+    trSection.indexOf("Surat\\s+Lamaran") < trSection.indexOf("Akreditasi|Disabilitas"),
+    "Must classify Surat Lamaran row before checking extra-doc keywords"
+  );
+  const infoBody = src.slice(getInfoIdx, src.indexOf("function findRealViewerForSbsKind("));
+  assert.match(infoBody, /eligible:\s*false/);
+});
+
 test("SLTA side-by-side natively enables magnifier on both panes, skips hidden background viewers, supports +/- zoom, and cleans up on Esc / toggle OFF", async () => {
   let renderCalls = 0;
   const { document, body, windowObj, sendMessage } = makeSandbox({

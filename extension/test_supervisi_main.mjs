@@ -528,6 +528,14 @@ test("api_hook.js handles VERDOK_API_LOOKUP_BY_NIK using byNik and extracts rekr
   assert.equal(res.results[0].found, true);
   assert.equal(res.results[0].id, "00000000-0000-4000-8000-000000000001");
   assert.equal(res.results[0].nama, "PELAMAR CONTOH SATU");
+  assert.match(res.results[0].filterResponseTemplate || "", /"content":\[\]/);
+});
+
+test("api_hook.js replays Spring Page object (never bare array) on Supervisor filter even when template is '[]'", () => {
+  const apiHook = readExt("api_hook.js");
+  assert.match(apiHook, /function buildSupervisorPageFallback\(winningItem\)/);
+  assert.match(apiHook, /isSupervisor \? buildSupervisorPageFallback\(winningItem\) : JSON\.stringify\(\[winningItem\]\)/);
+  assert.match(apiHook, /isSupervisorFilterUrl\(url\) \|\| Boolean\(wonLockCache\.isSupervisor\) \|\| isSupervisorPage\(\)/);
 });
 
 test("sidepanel.js parses TXT/CSV/JSON NIK lists safely and prioritizes manualNikImport in queue", () => {
@@ -578,4 +586,8 @@ test("sidepanel.js parses TXT/CSV/JSON NIK lists safely and prioritizes manualNi
   assert.match(contentJs, /target\.preLocked && target\.refreshedForCarrier && preLockWaitAge < 3500/);
   const apiHook = readExt("api_hook.js");
   assert.match(apiHook, /isValidUmumFilterReq\(payload\.filterReq, payloadIsSup\)/);
+  // 6. Verify Supervisor highlight lookup supports Lihat:: links and supScanTab detects S-1 even when supMode='slta'
+  assert.match(contentJs, /function findPdfViewerForHighlight[\s\S]*?findSupervisorRowLihatLink\(lihatMatch\[1\]\)/);
+  assert.match(sp, /const isS1ApplicantByData =/);
+  assert.match(sp, /\(!isS1ApplicantByData && supMode === "slta"\)/);
 });

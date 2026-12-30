@@ -604,6 +604,11 @@ test("Floating inspector stays hidden on Supervisor (/Supervisor/.../detail) pag
   h2.window.location.href = supUrl;
   for (const fn of h2.winListeners.popstate || []) fn();
   assert.ok(h2.document.getElementById("verdok-pdf-inspector"));
+
+  // Regression: ageGuard / MutationObserver must NOT wipe floating inspector on Supervisor detail pages
+  const contentSrc = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "content.js"), "utf8");
+  assert.doesNotMatch(contentSrc, /isSupervisorPageUrl\(url\)\s*&&\s*\(floatingInspectorState\.applicantKey/);
+  assert.doesNotMatch(contentSrc, /sltaSideBySideEnabled\s*&&\s*!isSupervisorPageUrl\(\)/);
 });
 
 test("Floating inspector shows complete S-1 details (formasi, lokasi, jurusan, kampus, IPK, lulus, OCR diffs)", async () => {

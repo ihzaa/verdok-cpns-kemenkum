@@ -14701,6 +14701,9 @@ init();
               // Clear any stale skip flags so explicitly booked priority NIKs ALWAYS open!
               if (lr.nik) supSkippedNiks.delete(lr.nik);
               if (lr.noRegister) supSkippedRegs.delete(lr.noRegister);
+              if (lr.filterResponseTemplate && lr.filterResponseTemplate !== "[]") {
+                supFilterResponseTemplate = lr.filterResponseTemplate;
+              }
               supPushPreBookItem({
                 id: lr.id,
                 nik: lr.nik,
@@ -14708,7 +14711,7 @@ init();
                 nama: lr.nama || "",
                 winningItem: lr.winningItem,
                 responseText: String(r.text),
-                filterResponseTemplate: supFilterResponseTemplate || "[]",
+                filterResponseTemplate: lr.filterResponseTemplate || supFilterResponseTemplate || "[]",
                 filterReq: supFilterReq || null,
                 apiBase: supApiBase || "",
                 bookedAt: Date.now(),
@@ -15873,7 +15876,12 @@ init();
         supPlayChime("tms_found");
         return;
       }
-      const isSltaApplicant = /pengadministrasi\s+perkantoran/i.test(d.jabatan || "") || supMode === "slta";
+      const isS1ApplicantByData =
+        Boolean(window.VerdokRulesEngine?.isS1Jabatan?.(RULES, d.jabatan || "")) ||
+        /\b(?:S-?1|D-?IV|DIV|AHLI\s+PERTAMA)\b/i.test(`${d.prodi || ""} ${d.jabatan || ""}`);
+      const isSltaApplicant =
+        /pengadministrasi\s+perkantoran/i.test(d.jabatan || "") ||
+        (!isS1ApplicantByData && supMode === "slta");
       const effJenjang = isSltaApplicant
         ? "SLTA"
         : window.VerdokRulesEngine?.isS1Jabatan?.(RULES, d.jabatan || "")

@@ -3705,7 +3705,7 @@
       if (hasAddedElement && floatingInspectorState.verifInfo?.is_selesai && !floatingInspectorState.verifInfo?.oleh) {
         scheduleBegalanVerifRefresh();
       }
-      if (sltaSideBySideEnabled && !isSupervisorPageUrl() && (hasAddedElement || hasViewerMutation)) {
+      if (sltaSideBySideEnabled && (hasAddedElement || hasViewerMutation)) {
         scheduleSltaSbsSync();
         if (hasAddedElement && isSltaSbsOverlayVisible()) {
           for (const m of mutations) {
@@ -5316,14 +5316,6 @@
         resetFloatingInspector();
       }
       return { blocked: false, ageBlocked: false, status: "NOT_DETAIL", items: [], affectedKinds: [] };
-    }
-    if (
-      isSupervisorPageUrl(url) &&
-      (floatingInspectorState.applicantKey ||
-        Object.keys(floatingInspectorState.docs).length > 0 ||
-        document.getElementById?.(FLOATING_INSPECTOR_ID))
-    ) {
-      resetFloatingInspector();
     }
     let d = prefetchedData;
     if (!d) {
@@ -11487,15 +11479,18 @@
 
     let scopedViewers = [];
     if (buttonText) {
-      const btn = Array.from(document.querySelectorAll("button")).find(
-        (b) => (b.innerText || "").trim().slice(0, 80) === buttonText
-      );
+      const lihatMatch = String(buttonText || "").match(/^Lihat::([a-z_]+)$/i);
+      const btn = lihatMatch
+        ? findSupervisorRowLihatLink(lihatMatch[1])
+        : Array.from(document.querySelectorAll("button")).find(
+            (b) => (b.innerText || "").trim().slice(0, 80) === buttonText
+          );
       if (btn) {
         const strictScope = findSingleDocCardContainer(btn);
         if (strictScope && typeof strictScope.querySelectorAll === "function") {
           scopedViewers = Array.from(
             strictScope.querySelectorAll("iframe[src], embed[src], object[data]")
-          ).filter((el) => el.offsetParent !== null);
+          ).filter((el) => !isInsideSltaSbsOverlay(el) && el.offsetParent !== null);
         }
       }
     }
@@ -12246,6 +12241,26 @@
         lamaranBtn = b;
       }
     }
+    // Live SSCASN Supervisor /detail: document triggers are <a class="btn">Lihat</a> inside table rows
+    if (!transkripBtn || !lamaranBtn) {
+      const trs = Array.from(document.querySelectorAll("table tbody tr"));
+      for (const tr of trs) {
+        if (isInsideSltaSbsOverlay(tr)) continue;
+        const descText = String(tr.querySelector("td")?.innerText || tr.innerText || "").replace(/\s+/g, " ").trim();
+        if (!descText) continue;
+        const lihatEl = Array.from(tr.querySelectorAll("a, button")).find(
+          (el) => el.offsetParent !== null && /^(?:lihat|preview)$/i.test(String(el.innerText || el.textContent || "").trim())
+        );
+        if (!lihatEl) continue;
+        if (!transkripBtn && /Transkrip\s+nilai|Daftar\s+Nilai/i.test(descText)) {
+          transkripBtn = lihatEl;
+        } else if (!lamaranBtn && /Surat\s+Lamaran|Surat\s+Pernyataan/i.test(descText)) {
+          lamaranBtn = lihatEl;
+        } else if (/Akreditasi|Disabilitas|Papua|OAP|Akta/i.test(descText)) {
+          hasExtraDoc = true;
+        }
+      }
+    }
     return { transkripBtn, lamaranBtn, hasExtraDoc };
   }
 
@@ -12258,6 +12273,7 @@
     if (hasExtraDoc || !hasTranskrip || !hasLamaran) {
       return {
         isSlta: false,
+        eligible: false,
         key: window.location?.href || "",
         nama: "",
         transkripBtn,
@@ -12287,24 +12303,6 @@
       window.location?.href ||
       "detail";
     const nama = extracted?.nama || lastDetailIdentity?.nama || "";
-    // Live SSCASN Supervisor /detail: document triggers are <a class="btn">Lihat</a> inside table rows
-    if (!transkripBtn || !lamaranBtn) {
-      const trs = Array.from(document.querySelectorAll("table tbody tr"));
-      for (const tr of trs) {
-        if (isInsideSltaSbsOverlay(tr)) continue;
-        const descText = String(tr.querySelector("td")?.innerText || tr.innerText || "").replace(/\s+/g, " ").trim();
-        if (!descText) continue;
-        const lihatEl = Array.from(tr.querySelectorAll("a, button")).find(
-          (el) => el.offsetParent !== null && /^(?:lihat|preview)$/i.test(String(el.innerText || el.textContent || "").trim())
-        );
-        if (!lihatEl) continue;
-        if (!transkripBtn && /Transkrip\s+nilai|Daftar\s+Nilai/i.test(descText)) {
-          transkripBtn = lihatEl;
-        } else if (!lamaranBtn && /Surat\s+Lamaran|Surat\s+Pernyataan/i.test(descText)) {
-          lamaranBtn = lihatEl;
-        }
-      }
-    }
     return {
       isSlta,
       isS1Umum,

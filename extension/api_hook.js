@@ -258,14 +258,48 @@
     return "[]";
   }
 
-  function buildSingleItemFilterResponse(winningItem, templateText) {
+  function buildSupervisorPageFallback(winningItem) {
+    return JSON.stringify({
+      content: [winningItem],
+      pageable: {
+        sort: { sorted: false, unsorted: true, empty: true },
+        offset: 0,
+        pageNumber: 0,
+        pageSize: 10,
+        paged: true,
+        unpaged: false,
+      },
+      last: true,
+      totalElements: 1,
+      totalPages: 1,
+      sort: { sorted: false, unsorted: true, empty: true },
+      size: 10,
+      number: 0,
+      numberOfElements: 1,
+      first: true,
+      empty: false,
+    });
+  }
+
+  function buildSingleItemFilterResponse(winningItem, templateText, isSupervisor = false) {
     const parsed = parseJsonSafe(templateText);
     if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
-      return JSON.stringify([winningItem]);
+      return isSupervisor ? buildSupervisorPageFallback(winningItem) : JSON.stringify([winningItem]);
     }
     try {
       if (Array.isArray(parsed.data)) return JSON.stringify({ ...parsed, data: [winningItem] });
-      if (Array.isArray(parsed.content)) return JSON.stringify({ ...parsed, content: [winningItem] });
+      if (Array.isArray(parsed.content)) {
+        return JSON.stringify({
+          ...parsed,
+          content: [winningItem],
+          ...(typeof parsed.totalElements === "number" ? { totalElements: 1 } : {}),
+          ...(typeof parsed.totalPages === "number" ? { totalPages: 1 } : {}),
+          ...(typeof parsed.numberOfElements === "number" ? { numberOfElements: 1 } : {}),
+          ...(typeof parsed.first === "boolean" ? { first: true } : {}),
+          ...(typeof parsed.last === "boolean" ? { last: true } : {}),
+          ...(typeof parsed.empty === "boolean" ? { empty: false } : {}),
+        });
+      }
       if (Array.isArray(parsed.rows)) return JSON.stringify({ ...parsed, rows: [winningItem] });
       if (Array.isArray(parsed.items)) return JSON.stringify({ ...parsed, items: [winningItem] });
       if (Array.isArray(parsed.list)) return JSON.stringify({ ...parsed, list: [winningItem] });
@@ -276,9 +310,9 @@
         if (Array.isArray(parsed.data.list)) return JSON.stringify({ ...parsed, data: { ...parsed.data, list: [winningItem] } });
       }
     } catch {
-      // fallback to bare array
+      // fallback to bare array or supervisor Spring Page
     }
-    return JSON.stringify([winningItem]);
+    return isSupervisor ? buildSupervisorPageFallback(winningItem) : JSON.stringify([winningItem]);
   }
 
   function isValidUmumFilterReq(req, expectedIsSupervisor = undefined) {
@@ -1724,6 +1758,10 @@
             }
             reportApiAuthStatus(200, filterUrl);
             const parsed = parseJsonSafe(text);
+            const tpl = extractFilterResponseTemplate(parsed);
+            if (tpl && tpl !== "[]") {
+              lastFilterResponseTemplate = tpl;
+            }
             const list = extractListArray(parsed) || [];
             const match =
               list.find((it) => getItemNik(it) === nik) ||
@@ -1754,6 +1792,7 @@
               formasi,
               statusVerifikasi,
               winningItem: match,
+              filterResponseTemplate: tpl && tpl !== "[]" ? tpl : "",
               status: 200,
               message: "",
               isFatal: false,
@@ -2965,9 +3004,11 @@
       // If we already won a lock (e.g., from Direct API Loop or Standby Pre-Lock) and Angular
       // requests POST /filter, replay just the winning item so Angular renders it at 0ms!
       if (hasActiveWonLock() && wonLockCache.winningItem) {
+        const isSupReplay = isSupervisorFilterUrl(url) || Boolean(wonLockCache.isSupervisor) || isSupervisorPage();
         const singleBody = buildSingleItemFilterResponse(
           wonLockCache.winningItem,
-          wonLockCache.filterResponseSample || lastFilterResponseTemplate
+          wonLockCache.filterResponseSample || lastFilterResponseTemplate,
+          isSupReplay
         );
         replayCachedXhr(this, { responseText: singleBody });
         return;
@@ -3130,9 +3171,11 @@
 
       const isFilter = FILTER_URL_RE.test(url);
       if (isFilter && hasActiveWonLock() && wonLockCache.winningItem && typeof Response === "function") {
+        const isSupReplay = isSupervisorFilterUrl(url) || Boolean(wonLockCache.isSupervisor) || isSupervisorPage();
         const singleBody = buildSingleItemFilterResponse(
           wonLockCache.winningItem,
-          wonLockCache.filterResponseSample || lastFilterResponseTemplate
+          wonLockCache.filterResponseSample || lastFilterResponseTemplate,
+          isSupReplay
         );
         return Promise.resolve(
           new Response(singleBody, {

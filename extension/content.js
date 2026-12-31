@@ -268,6 +268,7 @@
     enabled: false,
     mode: "slta",
     targetJabatan: "ALL_S1",
+    statusFilter: "BELUM_VERIFIKASI",
     excludeNiks: [],
     excludeRegs: [],
     previousNiks: [],
@@ -282,6 +283,7 @@
     enabled: false,
     mode: "slta",
     targetJabatan: "ALL_S1",
+    statusFilter: "BELUM_VERIFIKASI",
     excludeNiks: [],
     excludeRegs: [],
     persistentExcludeNiks: [],
@@ -299,6 +301,7 @@
     enabled: false,
     mode: "slta",
     targetJabatan: "ALL_S1",
+    statusFilter: "BELUM_VERIFIKASI",
     excludeNiks: [],
     excludeRegs: [],
     pickOrder: "random",
@@ -331,6 +334,7 @@
   let lastCapturedS1Filter = null;
   let lastStateMode = "slta";
   let lastStateS1Target = "ALL_S1";
+  let lastStateStatusFilter = "BELUM_VERIFIKASI";
   const pendingPreLockResolvers = new Map();
   let preLockReqSeq = 0;
   const pendingReclaimResolvers = new Map();
@@ -3868,9 +3872,9 @@
   }
 
   const SCRAPED_NAMA_STATUS_TOKEN_SRC =
-    "(?:butuh\\s+koreksi|koreksi|memenuhi\\s+syarat|tidak\\s+memenuhi(?:\\s+syarat)?|tidak\\s+valid|valid|tms|ms|terverifikasi|diverifikasi|verifikasi|supervisi|disetujui|ditolak|selesai|sudah|belum|sedang|diproses|proses|menunggu|pending|perbaikan|perlu\\s+perbaikan|hasil\\s+verifikasi|hasil\\s+supervisi|draf|draft|baru|terkunci)";
+    "(?:butuh\\s+koreksi|koreksi|memenuhi\\s+syarat|tidak\\s+memenuhi(?:\\s+syarat)?|tidak\\s+valid|valid|tms|ms|terverifikasi|diverifikasi|verifikasi|supervisi|disetujui|ditolak|selesai|sudah|belum|sedang|diproses|proses|menunggu|pending|perbaikan|perlu\\s+perbaikan|hasil\\s+verifikasi|hasil\\s+supervisi|draf|draft|baru|terkunci|reset|direset|simpan|disimpan)";
   const SCRAPED_NAMA_STATUS_RE = new RegExp(
-    `^\\(?${SCRAPED_NAMA_STATUS_TOKEN_SRC}(?:(?:\\s*[-–—/:|(),]+\\s*|\\s+)${SCRAPED_NAMA_STATUS_TOKEN_SRC})*\\)?$`,
+    `^\\(?${SCRAPED_NAMA_STATUS_TOKEN_SRC}(?:(?:\\s*[-–—/:|(),_]+\\s*|\\s+)${SCRAPED_NAMA_STATUS_TOKEN_SRC})*\\)?$`,
     "i"
   );
   const SCRAPED_NAMA_SINGLE_RE =
@@ -14435,14 +14439,14 @@
     }
 
     if (msg?.type === "APPLY_SLTA_UMUM_FILTER") {
-      applySltaUmumFilter()
+      applySltaUmumFilter(msg.statusFilter)
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
       return true;
     }
 
     if (msg?.type === "APPLY_S1_UMUM_FILTER") {
-      applyS1UmumFilter(msg.targetJabatan || "ALL_S1")
+      applyS1UmumFilter(msg.targetJabatan || "ALL_S1", msg.statusFilter)
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
       return true;
@@ -14455,6 +14459,7 @@
           state: getSscasnPageState(msg.knownDetailKey || "", {
             mode: msg.mode || "slta",
             targetJabatan: msg.targetJabatan || "ALL_S1",
+            statusFilter: msg.statusFilter,
             koreksiOnly: Boolean(msg.koreksiOnly),
             excludeNiks: msg.excludeNiks || [],
             excludeRegs: msg.excludeRegs || [],
@@ -14895,6 +14900,7 @@
       try {
         sendResponse(
           clickTopSltaVerifikasi({
+            statusFilter: msg.statusFilter,
             excludeNiks: msg.excludeNiks || [],
             excludeRegs: msg.excludeRegs || [],
             pickOrder: msg.pickOrder,
@@ -14912,6 +14918,7 @@
       try {
         sendResponse(
           clickTopS1Verifikasi(msg.targetJabatan || "ALL_S1", {
+            statusFilter: msg.statusFilter,
             koreksiOnly: Boolean(msg.koreksiOnly),
             excludeNiks: msg.excludeNiks || [],
             excludeRegs: msg.excludeRegs || [],
@@ -15032,6 +15039,17 @@
   }
 
   async function selectFilterDropdown(fieldName, contextRegex, optionRegex) {
+    const regexes = (Array.isArray(optionRegex) ? optionRegex : [optionRegex]).filter(Boolean);
+    const matchesOptionText = (re, text, val) =>
+      re.test((text || "").trim()) || re.test((val || "").trim());
+    const findOptionByPriority = (items, getText, getVal) => {
+      for (const re of regexes) {
+        const hit = items.find((item) => matchesOptionText(re, getText(item), getVal(item)));
+        if (hit) return hit;
+      }
+      return null;
+    };
+
     const triggers = findAllSelectTriggers();
     const matchingTriggers = triggers.filter((el) => contextRegex.test(getTriggerContextText(el)));
     let trigger = matchingTriggers[0];
@@ -15040,9 +15058,7 @@
         matchingTriggers.find(
           (el) =>
             el.tagName === "SELECT" &&
-            Array.from(el.options || []).some(
-              (o) => optionRegex.test((o.text || "").trim()) || optionRegex.test((o.value || "").trim())
-            )
+            Boolean(findOptionByPriority(Array.from(el.options || []), (o) => o.text, (o) => o.value))
         ) || matchingTriggers[0];
     }
 
@@ -15053,9 +15069,7 @@
 
     // Native <select>
     if (trigger.tagName === "SELECT") {
-      const opt = Array.from(trigger.options).find(
-        (o) => optionRegex.test((o.text || "").trim()) || optionRegex.test((o.value || "").trim())
-      );
+      const opt = findOptionByPriority(Array.from(trigger.options), (o) => o.text, (o) => o.value);
       if (!opt) return { ok: false, reason: `Opsi ${fieldName} tidak ada di dropdown` };
       trigger.value = opt.value;
       trigger.dispatchEvent(new Event("input", { bubbles: true }));
@@ -15073,10 +15087,10 @@
       return { ok: false, reason: `Menu opsi tidak muncul untuk ${fieldName}` };
     }
 
-    const target = options.find(
-      (el) =>
-        optionRegex.test((el.textContent || "").trim()) ||
-        optionRegex.test((el.getAttribute?.("data-value") || "").trim())
+    const target = findOptionByPriority(
+      options,
+      (el) => el.textContent || "",
+      (el) => el.getAttribute?.("data-value") || ""
     );
     if (!target) {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -15094,15 +15108,84 @@
     return { ok: true, selected: chosenText };
   }
 
-  async function applySltaUmumFilter() {
+  const DEFAULT_AUTO_STATUS_FILTER = "BELUM_VERIFIKASI";
+  const AUTO_STATUS_TRIGGER_RE =
+    /\bStatus(?:\s+Verifikasi)?\b|Status[\s_]?Verifikasi|byStatus|Semua\s+Status|BELUM[\s_]+(?:DI)?VERIFIKASI|\bRESET\b|\b(?:BUTUH[\s_]+)?KOREKSI\b|\bSIMPAN\b|\bSELESAI\b/i;
+
+  function normalizeAutoStatusFilter(val) {
+    const raw = String(val ?? "").trim().toUpperCase();
+    if (!raw || raw === "__CUSTOM__") return DEFAULT_AUTO_STATUS_FILTER;
+    const cleaned = raw
+      .replace(/[\s/]+/g, "_")
+      .replace(/[^A-Z0-9_-]/g, "")
+      .replace(/_+/g, "_")
+      .replace(/^[-_]+|[-_]+$/g, "");
+    if (!cleaned) return DEFAULT_AUTO_STATUS_FILTER;
+    if (/^BELUM_(?:DI)?VERIFIKASI$/.test(cleaned)) return DEFAULT_AUTO_STATUS_FILTER;
+    return cleaned;
+  }
+
+  function escapeStatusRegex(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function buildAutoStatusPattern(statusFilter) {
+    const norm = normalizeAutoStatusFilter(statusFilter);
+    if (norm === "BELUM_VERIFIKASI") return "BELUM[\\s_]+(?:DI)?VERIFIKASI";
+    if (norm === "KOREKSI") return "(?:BUTUH[\\s_]+)?KOREKSI";
+    return norm
+      .split(/[_\s-]+/)
+      .filter(Boolean)
+      .map(escapeStatusRegex)
+      .join("[\\s_-]+");
+  }
+
+  function getAutoStatusTriggerRegex(statusFilter, prevStatusFilter = lastStateStatusFilter) {
+    const parts = [buildAutoStatusPattern(statusFilter)];
+    if (prevStatusFilter) parts.push(buildAutoStatusPattern(prevStatusFilter));
+    return new RegExp(`${AUTO_STATUS_TRIGGER_RE.source}|\\b(?:${parts.join("|")})\\b`, "i");
+  }
+
+  function getAutoStatusOptionRegex(statusFilter) {
+    const norm = normalizeAutoStatusFilter(statusFilter);
+    if (norm === "BELUM_VERIFIKASI") {
+      return /\bBELUM[\s_]+(?:DI)?VERIFIKASI\b/i;
+    }
+    if (norm === "KOREKSI") {
+      return [/^KOREKSI$/i, /^BUTUH[\s_]+KOREKSI$/i];
+    }
+    return new RegExp(`^${buildAutoStatusPattern(norm)}$`, "i");
+  }
+
+  function getAutoStatusChipRegex(statusFilter) {
+    const norm = normalizeAutoStatusFilter(statusFilter);
+    if (norm === "BELUM_VERIFIKASI") {
+      return /Status\s*:\s*BELUM[\s_]+(?:DI)?VERIFIKASI/i;
+    }
+    return new RegExp(`Status\\s*:\\s*${buildAutoStatusPattern(norm)}\\b`, "i");
+  }
+
+  function syncLastStateStatusFilter(statusFilter) {
+    const next = normalizeAutoStatusFilter(statusFilter);
+    if (next !== lastStateStatusFilter) {
+      lastStateStatusFilter = next;
+      lastCapturedSltaFilter = null;
+      lastCapturedS1Filter = null;
+    }
+    return next;
+  }
+
+  async function applySltaUmumFilter(statusFilter = DEFAULT_AUTO_STATUS_FILTER) {
+    const prevStatus = lastStateStatusFilter;
+    const targetStatus = syncLastStateStatusFilter(statusFilter);
     // Step 1: Open Filter Pencarian panel if Status/Jabatan/Jenis Formasi dropdowns are not visible yet
     await ensureFilterPanelOpen();
 
-    // Step 2: Select Status = BELUM_VERIFIKASI
+    // Step 2: Select Status (BELUM_VERIFIKASI / RESET / KOREKSI / Custom)
     const statusRes = await selectFilterDropdown(
       "Status",
-      /\bStatus(?:\s+Verifikasi)?\b|Status[\s_]?Verifikasi|byStatus|Semua\s+Status|BELUM[\s_]+(?:DI)?VERIFIKASI/i,
-      /\bBELUM[\s_]+(?:DI)?VERIFIKASI\b/i
+      getAutoStatusTriggerRegex(targetStatus, prevStatus),
+      getAutoStatusOptionRegex(targetStatus)
     );
 
     // Step 3: Select Jabatan = PENGADMINISTRASI PERKANTORAN
@@ -15163,10 +15246,10 @@
     return txt;
   }
 
-  function isSltaUmumFilterActive() {
+  function isSltaUmumFilterActive(statusFilter = DEFAULT_AUTO_STATUS_FILTER) {
     const txt = getFilterStatusText();
     return (
-      /Status\s*:\s*BELUM[\s_]+(?:DI)?VERIFIKASI/i.test(txt) &&
+      getAutoStatusChipRegex(statusFilter).test(txt) &&
       /Jabatan\s*:\s*PENGADMINISTRASI\s+PERKANTORAN/i.test(txt) &&
       /Jenis\s+Formasi\s*:\s*UMUM\b/i.test(txt)
     );
@@ -15243,14 +15326,16 @@
     }
   }
 
-  async function applyS1UmumFilter(targetJabatan = "ALL_S1") {
+  async function applyS1UmumFilter(targetJabatan = "ALL_S1", statusFilter = DEFAULT_AUTO_STATUS_FILTER) {
+    const prevStatus = lastStateStatusFilter;
+    const targetStatus = syncLastStateStatusFilter(statusFilter);
     await ensureFilterPanelOpen();
 
-    // Step 2: Select Status = BELUM_VERIFIKASI
+    // Step 2: Select Status (BELUM_VERIFIKASI / RESET / KOREKSI / Custom)
     const statusRes = await selectFilterDropdown(
       "Status",
-      /\bStatus(?:\s+Verifikasi)?\b|Status[\s_]?Verifikasi|byStatus|Semua\s+Status|BELUM[\s_]+(?:DI)?VERIFIKASI/i,
-      /\bBELUM[\s_]+(?:DI)?VERIFIKASI\b/i
+      getAutoStatusTriggerRegex(targetStatus, prevStatus),
+      getAutoStatusOptionRegex(targetStatus)
     );
 
     const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");
@@ -15339,9 +15424,9 @@
     return candidates.some((cand) => normalizeJabatanChipText(cand).startsWith(normPrefix));
   }
 
-  function isS1UmumFilterActive(targetJabatan = "ALL_S1") {
+  function isS1UmumFilterActive(targetJabatan = "ALL_S1", statusFilter = DEFAULT_AUTO_STATUS_FILTER) {
     const txt = getFilterStatusText();
-    if (!/Status\s*:\s*BELUM[\s_]+(?:DI)?VERIFIKASI/i.test(txt)) return false;
+    if (!getAutoStatusChipRegex(statusFilter).test(txt)) return false;
     if (!/Jenis\s+Formasi\s*:\s*UMUM\b/i.test(txt)) return false;
 
     const isSpecific = Boolean(targetJabatan && targetJabatan !== "ALL_S1");
@@ -15835,9 +15920,10 @@
     if (!data || !data.filterReq || !data.filterReq.url || !data.filterReq.bodyText) return;
     const emitNow = () => {
       if (!isListPageUrl()) return false;
-      const sltaActive = isSltaUmumFilterActive();
+      const activeStatus = normalizeAutoStatusFilter(lastStateStatusFilter);
+      const sltaActive = isSltaUmumFilterActive(activeStatus);
       const s1Active =
-        lastStateMode === "s1" && isS1UmumFilterActive(lastStateS1Target || "ALL_S1");
+        lastStateMode === "s1" && isS1UmumFilterActive(lastStateS1Target || "ALL_S1", activeStatus);
       if (sltaActive && lastStateMode !== "s1") {
         const captured = {
           filterReq: {
@@ -15849,6 +15935,7 @@
           apiBase: String(data.apiBase || ""),
           filterResponseTemplate: String(data.filterResponseTemplate || "[]"),
           listUrl: String(window.location.href || "").split(/[?#]/)[0].replace(/\/+$/, ""),
+          statusFilter: activeStatus,
           capturedAt: Date.now(),
         };
         lastCapturedSltaFilter = captured;
@@ -15877,6 +15964,7 @@
           filterResponseTemplate: String(data.filterResponseTemplate || "[]"),
           listUrl: String(window.location.href || "").split(/[?#]/)[0].replace(/\/+$/, ""),
           targetJabatan: String(lastStateS1Target || "ALL_S1"),
+          statusFilter: activeStatus,
           capturedAt: Date.now(),
         };
         lastCapturedS1Filter = capturedS1;
@@ -16021,6 +16109,7 @@
       enabled: nextEnabled,
       mode: cfg?.mode === "s1" ? "s1" : "slta",
       targetJabatan: cfg?.targetJabatan || "ALL_S1",
+      statusFilter: normalizeAutoStatusFilter(cfg?.statusFilter),
       excludeNiks: Array.isArray(cfg?.excludeNiks) ? cfg.excludeNiks.slice() : [],
       excludeRegs: Array.isArray(cfg?.excludeRegs) ? cfg.excludeRegs.slice() : [],
       pickOrder: normalizePickOrder(cfg?.pickOrder),
@@ -16622,6 +16711,7 @@
       enabled: true,
       mode: cfg.mode === "s1" ? "s1" : "slta",
       targetJabatan: cfg.targetJabatan || "ALL_S1",
+      statusFilter: normalizeAutoStatusFilter(cfg.statusFilter),
       koreksiOnly: Boolean(cfg.koreksiOnly),
       excludeNiks: Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [],
       excludeRegs: Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [],
@@ -16690,8 +16780,14 @@
 
     const mode = fastRoamConfig.mode === "s1" ? "s1" : "slta";
     const targetJabatan = fastRoamConfig.targetJabatan || "ALL_S1";
+    const statusFilter = normalizeAutoStatusFilter(fastRoamConfig.statusFilter);
     const koreksiOnly = mode === "s1" && Boolean(fastRoamConfig.koreksiOnly);
-    const filterActive = mode === "s1" ? (koreksiOnly ? true : isS1UmumFilterActive(targetJabatan)) : isSltaUmumFilterActive();
+    const filterActive =
+      mode === "s1"
+        ? koreksiOnly
+          ? true
+          : isS1UmumFilterActive(targetJabatan, statusFilter)
+        : isSltaUmumFilterActive(statusFilter);
     if (!filterActive) {
       return emitFastRoamEvent({
         action: "error_only",
@@ -16740,6 +16836,8 @@
           enabled: true,
           mode,
           targetJabatan,
+          statusFilter,
+          koreksiOnly,
           excludeNiks: persistentExcludes,
           excludeRegs: fastRoamConfig.excludeRegs.slice(),
           previousNiks: prevNiks,
@@ -16778,6 +16876,7 @@
       enabled: true,
       mode: cfg.mode === "s1" ? "s1" : "slta",
       targetJabatan: cfg.targetJabatan || "ALL_S1",
+      statusFilter: normalizeAutoStatusFilter(cfg.statusFilter),
       koreksiOnly: Boolean(cfg.koreksiOnly),
       excludeNiks: Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [],
       excludeRegs: Array.isArray(cfg.excludeRegs) ? cfg.excludeRegs.slice() : [],
@@ -16962,8 +17061,14 @@
 
     const mode = cfg.mode === "s1" ? "s1" : "slta";
     const targetJabatan = cfg.targetJabatan || "ALL_S1";
+    const statusFilter = normalizeAutoStatusFilter(cfg.statusFilter);
     const koreksiOnly = mode === "s1" && Boolean(cfg.koreksiOnly);
-    const filterActive = mode === "s1" ? (koreksiOnly ? true : isS1UmumFilterActive(targetJabatan)) : isSltaUmumFilterActive();
+    const filterActive =
+      mode === "s1"
+        ? koreksiOnly
+          ? true
+          : isS1UmumFilterActive(targetJabatan, statusFilter)
+        : isSltaUmumFilterActive(statusFilter);
     if (!filterActive) return null;
 
     const excludeNiks = Array.isArray(cfg.excludeNiks) ? cfg.excludeNiks.slice() : [];
@@ -17136,11 +17241,12 @@
         }
       }
       let autoClaimed = consumePendingAutoClaim();
+      const statusFilter = syncLastStateStatusFilter(opts?.statusFilter);
       if (mode === "s1") {
         lastStateMode = "s1";
         lastStateS1Target = targetJabatan;
         const koreksiOnly = Boolean(opts?.koreksiOnly);
-        const filterActive = koreksiOnly ? true : isS1UmumFilterActive(targetJabatan);
+        const filterActive = koreksiOnly ? true : isS1UmumFilterActive(targetJabatan, statusFilter);
         if (filterActive && !koreksiOnly && !lastCapturedS1Filter) {
           pingApiHook(true);
         }
@@ -17168,6 +17274,7 @@
           autoClaimed = tryFastClaimOnList("state_sync", {
             mode: "s1",
             targetJabatan,
+            statusFilter,
             koreksiOnly,
             excludeNiks: opts.excludeNiks || [],
             excludeRegs: opts.excludeRegs || [],
@@ -17184,7 +17291,7 @@
           ) {
             disarmFastClaim();
           } else {
-            syncFastClaimConfig({ ...opts.armFastClaim, koreksiOnly });
+            syncFastClaimConfig({ ...opts.armFastClaim, koreksiOnly, statusFilter });
           }
         }
         return {
@@ -17219,7 +17326,7 @@
         };
       }
       lastStateMode = "slta";
-      const filterActive = isSltaUmumFilterActive();
+      const filterActive = isSltaUmumFilterActive(statusFilter);
       if (filterActive && !lastCapturedSltaFilter) {
         pingApiHook(true);
       }
@@ -17246,6 +17353,7 @@
       ) {
         autoClaimed = tryFastClaimOnList("state_sync", {
           mode: "slta",
+          statusFilter,
           excludeNiks: opts.excludeNiks || [],
           excludeRegs: opts.excludeRegs || [],
           previousNiks: opts.previousNiks || [],
@@ -17394,8 +17502,9 @@
     if (isApiDirectBusy()) {
       return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "Mode API Langsung sedang memproses pelamar..." };
     }
-    if (!isSltaUmumFilterActive()) {
-      return { ok: false, error: "Filter SLTA (Status: BELUM_VERIFIKASI + Pengadministrasi Perkantoran + Umum) belum aktif." };
+    if (!isSltaUmumFilterActive(opts?.statusFilter)) {
+      const targetStatus = normalizeAutoStatusFilter(opts?.statusFilter);
+      return { ok: false, error: `Filter SLTA (Status: ${targetStatus} + Pengadministrasi Perkantoran + Umum) belum aktif.` };
     }
     if (apiDirectConfig.enabled || opts?.apiDirect) {
       const trig = triggerApiDirectLoop({ ensureEnabled: true });
@@ -17437,11 +17546,12 @@
     if (!koreksiOnly && isApiDirectBusy()) {
       return { ok: false, busy: true, apiDirect: true, error: apiDirectStatusText || "Mode API Langsung sedang memproses pelamar..." };
     }
-    if (!koreksiOnly && !isS1UmumFilterActive(targetJabatan)) {
+    if (!koreksiOnly && !isS1UmumFilterActive(targetJabatan, opts?.statusFilter)) {
+      const targetStatus = normalizeAutoStatusFilter(opts?.statusFilter);
       const label =
         targetJabatan && targetJabatan !== "ALL_S1"
-          ? `Status: BELUM_VERIFIKASI + ${targetJabatan} + Umum`
-          : "Status: BELUM_VERIFIKASI + S-1 Umum";
+          ? `Status: ${targetStatus} + ${targetJabatan} + Umum`
+          : `Status: ${targetStatus} + S-1 Umum`;
       return { ok: false, error: `Filter ${label} belum aktif.` };
     }
     if (!koreksiOnly && (apiDirectConfig.enabled || opts?.apiDirect)) {

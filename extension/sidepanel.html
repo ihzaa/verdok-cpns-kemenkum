@@ -121,6 +121,26 @@
         <button id="btnModeSlta" type="button" class="mode-pill active" data-mode="slta">SLTA Umum</button>
         <button id="btnModeS1" type="button" class="mode-pill" data-mode="s1">S-1 Umum</button>
       </div>
+      <div id="wrapAutoStatusFilter" style="margin-bottom:6px;">
+        <label style="margin-bottom:0;">
+          <span>Status Verifikasi (Filter Auto &amp; 1-Klik)</span>
+          <select id="inAutoStatusFilter">
+            <option value="BELUM_VERIFIKASI">BELUM_VERIFIKASI</option>
+            <option value="RESET">RESET</option>
+            <option value="KOREKSI">KOREKSI</option>
+            <option value="__CUSTOM__">Lainnya (ketik manual)...</option>
+          </select>
+        </label>
+        <input
+          id="inAutoStatusFilterCustom"
+          type="text"
+          class="hidden"
+          style="margin-top:4px;"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Contoh: SIMPAN, SELESAI, BUTUH_KOREKSI"
+        />
+      </div>
       <div id="wrapS1TargetJabatan" class="hidden" style="margin-bottom:6px;">
         <label style="margin-bottom:0;">
           <span>Target Jabatan S-1 (Formasi Umum)</span>

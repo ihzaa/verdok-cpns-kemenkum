@@ -3347,11 +3347,13 @@
       const nextTargetJabatan = next.targetJabatan || "ALL_S1";
       const nextIsSupervisor =
         typeof next.isSupervisor === "boolean" ? next.isSupervisor : isSupervisorPage();
-      const nextStatusFilter = String(next.statusFilter || "ALL").toUpperCase();
+      const prevStatusFilter = String(config.statusFilter || "ALL").toUpperCase();
+      const nextStatusFilter = String(
+        next.statusFilter || (nextIsSupervisor ? "ALL" : "BELUM_VERIFIKASI")
+      ).toUpperCase();
       const modeChanged = hasSyncedConfig && prevMode !== nextMode;
       const roleChanged = hasSyncedConfig && Boolean(config.isSupervisor) !== nextIsSupervisor;
-      const statusChanged =
-        hasSyncedConfig && nextIsSupervisor && String(config.statusFilter || "ALL").toUpperCase() !== nextStatusFilter;
+      const statusChanged = hasSyncedConfig && prevStatusFilter !== nextStatusFilter;
       const s1TargetChanged =
         hasSyncedConfig && nextMode === "s1" && prevMode === "s1" && prevTargetJabatan !== nextTargetJabatan;
       hasSyncedConfig = true;
@@ -3374,7 +3376,7 @@
       }
       if (
         next.sharedFilterReq &&
-        (modeChanged || s1TargetChanged || roleChanged || !lastFilterReq) &&
+        (modeChanged || s1TargetChanged || roleChanged || statusChanged || !lastFilterReq) &&
         isValidUmumFilterReq(next.sharedFilterReq, nextIsSupervisor)
       ) {
         lastFilterReq = {
@@ -3387,7 +3389,10 @@
       if (next.sharedApiBase) {
         lastApiBase = String(next.sharedApiBase).replace(/\/+$/, "");
       }
-      if (next.sharedFilterResponseTemplate && (modeChanged || s1TargetChanged || !lastFilterResponseTemplate)) {
+      if (
+        next.sharedFilterResponseTemplate &&
+        (modeChanged || s1TargetChanged || statusChanged || !lastFilterResponseTemplate)
+      ) {
         lastFilterResponseTemplate = String(next.sharedFilterResponseTemplate);
       }
       config = {

@@ -190,6 +190,9 @@ test("extractPageData ignores compound status badges like SELESAI - MS / TMS and
     "HASIL SUPERVISI - TMS",
     "DISETUJUI - MS",
     "DITOLAK - TMS",
+    "RESET",
+    "SIMPAN",
+    "BELUM_VERIFIKASI",
   ];
 
   for (const badgeText of statusBadges) {

@@ -654,3 +654,175 @@ test("sidepanel.js ignores SSCASN_FAST_ROAMED and SSCASN_FAST_CLAIMED from anoth
 
   elMap.get("btnToggleAutoSlta").click();
 });
+
+test("Flexible status filter supports RESET and switching back to BELUM_VERIFIKASI (SLTA + sidepanel UI)", async () => {
+  const html = fs.readFileSync(path.join(EXT_DIR, "sidepanel.html"), "utf8");
+  assert.match(html, /id="inAutoStatusFilter"/);
+  assert.match(html, /<option value="BELUM_VERIFIKASI">/);
+  assert.match(html, /<option value="RESET">/);
+
+  const body = new StubEl("body", { innerText: "" });
+  const selStatus = new StubEl("select", {
+    textContent: "RESET",
+    options: [
+      { value: "", text: "Semua Status" },
+      { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+      { value: "RESET", text: "RESET" },
+    ],
+  });
+  selStatus.value = "RESET";
+  const statusWrap = new StubEl("div");
+  statusWrap.appendChild(selStatus);
+
+  const selJab = new StubEl("select", {
+    name: "Jabatan",
+    options: [
+      { value: "", text: "Semua Jabatan" },
+      { value: "pp", text: "PENGADMINISTRASI PERKANTORAN" },
+    ],
+  });
+  const selJf = new StubEl("select", {
+    name: "Jenis Formasi",
+    options: [
+      { value: "", text: "Semua Jenis Formasi" },
+      { value: "umum", text: "UMUM" },
+    ],
+  });
+  const applyBtn = new StubEl("button", { innerText: "Terapkan" });
+  body.appendChild(statusWrap);
+  body.appendChild(selJab);
+  body.appendChild(selJf);
+  body.appendChild(applyBtn);
+
+  const { dispatch } = createContentHarness(body);
+
+  // Apply RESET
+  const resReset = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "RESET" });
+  assert.equal(resReset.ok, true);
+  assert.equal(selStatus.value, "RESET");
+  assert.equal(selJab.value, "pp");
+  assert.equal(selJf.value, "umum");
+  assert.match(resReset.message, /Status: RESET ✓/);
+
+  // Filter active check must strictly match the chosen statusFilter
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMismatch = await dispatch({
+    type: "GET_SSCASN_PAGE_STATE",
+    mode: "slta",
+    statusFilter: "RESET",
+  });
+  assert.equal(stMismatch.state.filterActive, false, "BELUM_VERIFIKASI chip must not satisfy RESET");
+
+  const blockedReset = await dispatch({
+    type: "CLICK_TOP_SLTA_VERIFIKASI",
+    statusFilter: "RESET",
+  });
+  assert.equal(blockedReset.ok, false);
+  assert.match(blockedReset.error || "", /RESET/i);
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: RESET Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMatch = await dispatch({
+    type: "GET_SSCASN_PAGE_STATE",
+    mode: "slta",
+    statusFilter: "RESET",
+  });
+  assert.equal(stMatch.state.filterActive, true);
+
+  // Switch back from RESET to BELUM_VERIFIKASI using RESET trigger label
+  const resBack = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "BELUM_VERIFIKASI" });
+  assert.equal(resBack.ok, true);
+  assert.equal(selStatus.value, "BELUM_VERIFIKASI");
+  assert.match(resBack.message, /Status: BELUM_VERIFIKASI ✓/);
+});
+
+test("Flexible status filter supports KOREKSI (priority + BUTUH KOREKSI fallback) and custom status values", async () => {
+  const html = fs.readFileSync(path.join(EXT_DIR, "sidepanel.html"), "utf8");
+  assert.match(html, /<option value="KOREKSI">/);
+  assert.match(html, /<option value="__CUSTOM__">/);
+  assert.match(html, /id="inAutoStatusFilterCustom"/);
+
+  // 1) Exact KOREKSI preferred even if BUTUH KOREKSI appears earlier
+  const body = new StubEl("body", { innerText: "" });
+  const selStatus = new StubEl("select", {
+    textContent: "BELUM_VERIFIKASI",
+    options: [
+      { value: "", text: "Semua Status" },
+      { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+      { value: "BUTUH_KOREKSI", text: "BUTUH KOREKSI" },
+      { value: "KOREKSI", text: "KOREKSI" },
+      { value: "PENDING_CEK", text: "PENDING CEK" },
+    ],
+  });
+  selStatus.value = "BELUM_VERIFIKASI";
+  const selJab = new StubEl("select", {
+    name: "Jabatan",
+    options: [{ value: "pp", text: "PENGADMINISTRASI PERKANTORAN" }],
+  });
+  const selJf = new StubEl("select", {
+    name: "Jenis Formasi",
+    options: [{ value: "umum", text: "UMUM" }],
+  });
+  body.appendChild(selStatus);
+  body.appendChild(selJab);
+  body.appendChild(selJf);
+  body.appendChild(new StubEl("button", { innerText: "Terapkan" }));
+
+  const { dispatch } = createContentHarness(body);
+
+  const resKoreksi = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "KOREKSI" });
+  assert.equal(resKoreksi.ok, true);
+  assert.equal(selStatus.value, "KOREKSI");
+  assert.match(resKoreksi.message, /Status: KOREKSI ✓/);
+
+  // Chip matching accepts KOREKSI & BUTUH KOREKSI, rejects BELUM_VERIFIKASI
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMismatch = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta", statusFilter: "KOREKSI" });
+  assert.equal(stMismatch.state.filterActive, false);
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: KOREKSI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMatch = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta", statusFilter: "KOREKSI" });
+  assert.equal(stMatch.state.filterActive, true);
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: BUTUH KOREKSI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMatchButuh = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta", statusFilter: "KOREKSI" });
+  assert.equal(stMatchButuh.state.filterActive, true);
+
+  // 2) Custom status value (PENDING_CEK) matches option "PENDING CEK" & can switch back to BELUM_VERIFIKASI
+  const resCustom = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "pending cek" });
+  assert.equal(resCustom.ok, true);
+  assert.equal(selStatus.value, "PENDING_CEK");
+  selStatus.textContent = "PENDING CEK";
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: PENDING CEK Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stCustom = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta", statusFilter: "PENDING_CEK" });
+  assert.equal(stCustom.state.filterActive, true);
+
+  const resBackFromCustom = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "BELUM_VERIFIKASI" });
+  assert.equal(resBackFromCustom.ok, true);
+  assert.equal(selStatus.value, "BELUM_VERIFIKASI");
+
+  // 3) Fallback to BUTUH KOREKSI when exact KOREKSI option is absent
+  const body2 = new StubEl("body", { innerText: "" });
+  const selStatus2 = new StubEl("select", {
+    textContent: "BELUM_VERIFIKASI",
+    options: [
+      { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+      { value: "BUTUH_KOREKSI", text: "BUTUH KOREKSI" },
+    ],
+  });
+  body2.appendChild(selStatus2);
+  body2.appendChild(new StubEl("select", { name: "Jabatan", options: [{ value: "pp", text: "PENGADMINISTRASI PERKANTORAN" }] }));
+  body2.appendChild(new StubEl("select", { name: "Jenis Formasi", options: [{ value: "umum", text: "UMUM" }] }));
+  body2.appendChild(new StubEl("button", { innerText: "Terapkan" }));
+  const { dispatch: dispatch2 } = createContentHarness(body2);
+  const resFallback = await dispatch2({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "KOREKSI" });
+  assert.equal(resFallback.ok, true);
+  assert.equal(selStatus2.value, "BUTUH_KOREKSI");
+  assert.match(resFallback.message, /Status: BUTUH KOREKSI ✓/);
+});

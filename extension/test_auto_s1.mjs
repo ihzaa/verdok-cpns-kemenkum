@@ -1229,3 +1229,68 @@ test("content.js GET_SSCASN_PAGE_STATE and CLICK_TOP_S1_VERIFIKASI recognize SSC
   });
   assert.equal(stSpbeShort.state.filterActive, true);
 });
+
+test("content.js S-1 filter supports statusFilter RESET and blocks BELUM_VERIFIKASI mismatch", async () => {
+  const body = new StubEl("body", { innerText: "" });
+  const statusSelect = new StubEl("select", {
+    name: "status_verifikasi",
+    options: [
+      { value: "", text: "Semua Status" },
+      { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+      { value: "RESET", text: "RESET" },
+    ],
+  });
+  const jabSelect = new StubEl("select", {
+    name: "Jabatan",
+    options: [
+      { value: "", text: "Semua Jabatan" },
+      { value: "ah", text: "Analis Hukum Ahli Pertama" },
+    ],
+  });
+  const jfSelect = new StubEl("select", {
+    name: "Jenis Formasi",
+    options: [
+      { value: "", text: "Semua Jenis Formasi" },
+      { value: "umum", text: "UMUM" },
+    ],
+  });
+  const applyBtn = new StubEl("button", { innerText: "Terapkan" });
+  body.appendChild(statusSelect);
+  body.appendChild(jabSelect);
+  body.appendChild(jfSelect);
+  body.appendChild(applyBtn);
+
+  const { dispatch } = createContentHarness(
+    body,
+    "https://verifikasi-sscasn.bkn.go.id/portal/verification/verifikator/evt-2026"
+  );
+
+  const r1 = await dispatch({
+    type: "APPLY_S1_UMUM_FILTER",
+    targetJabatan: "Analis Hukum Ahli Pertama",
+    statusFilter: "RESET",
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(statusSelect.value, "RESET");
+  assert.match(r1.message, /Status: RESET ✓/);
+
+  body.innerText =
+    "Filter Data: Status: BELUM_VERIFIKASI Jabatan: Analis Hukum Ahli Pertama Jenis Formasi: UMUM";
+  const stMismatch = await dispatch({
+    type: "GET_SSCASN_PAGE_STATE",
+    mode: "s1",
+    targetJabatan: "Analis Hukum Ahli Pertama",
+    statusFilter: "RESET",
+  });
+  assert.equal(stMismatch.state.filterActive, false);
+
+  body.innerText =
+    "Filter Data: Status: RESET Jabatan: Analis Hukum Ahli Pertama Jenis Formasi: UMUM";
+  const stMatch = await dispatch({
+    type: "GET_SSCASN_PAGE_STATE",
+    mode: "s1",
+    targetJabatan: "Analis Hukum Ahli Pertama",
+    statusFilter: "RESET",
+  });
+  assert.equal(stMatch.state.filterActive, true);
+});

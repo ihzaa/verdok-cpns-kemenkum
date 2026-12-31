@@ -103,8 +103,19 @@
           <select id="inAutoStatusFilter">
             <option value="BELUM_VERIFIKASI">BELUM_VERIFIKASI</option>
             <option value="RESET">RESET</option>
+            <option value="KOREKSI">KOREKSI</option>
+            <option value="__CUSTOM__">Lainnya (ketik manual)...</option>
           </select>
         </label>
+        <input
+          id="inAutoStatusFilterCustom"
+          type="text"
+          class="hidden"
+          style="margin-top:4px;"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Contoh: SIMPAN, SELESAI, BUTUH_KOREKSI"
+        />
       </div>
       <div id="wrapS1TargetJabatan" class="hidden" style="margin-bottom:6px;">
         <label style="margin-bottom:0;">

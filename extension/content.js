@@ -14505,6 +14505,17 @@
   }
 
   async function selectFilterDropdown(fieldName, contextRegex, optionRegex) {
+    const regexes = (Array.isArray(optionRegex) ? optionRegex : [optionRegex]).filter(Boolean);
+    const matchesOptionText = (re, text, val) =>
+      re.test((text || "").trim()) || re.test((val || "").trim());
+    const findOptionByPriority = (items, getText, getVal) => {
+      for (const re of regexes) {
+        const hit = items.find((item) => matchesOptionText(re, getText(item), getVal(item)));
+        if (hit) return hit;
+      }
+      return null;
+    };
+
     const triggers = findAllSelectTriggers();
     const matchingTriggers = triggers.filter((el) => contextRegex.test(getTriggerContextText(el)));
     let trigger = matchingTriggers[0];
@@ -14513,9 +14524,7 @@
         matchingTriggers.find(
           (el) =>
             el.tagName === "SELECT" &&
-            Array.from(el.options || []).some(
-              (o) => optionRegex.test((o.text || "").trim()) || optionRegex.test((o.value || "").trim())
-            )
+            Boolean(findOptionByPriority(Array.from(el.options || []), (o) => o.text, (o) => o.value))
         ) || matchingTriggers[0];
     }
 
@@ -14526,9 +14535,7 @@
 
     // Native <select>
     if (trigger.tagName === "SELECT") {
-      const opt = Array.from(trigger.options).find(
-        (o) => optionRegex.test((o.text || "").trim()) || optionRegex.test((o.value || "").trim())
-      );
+      const opt = findOptionByPriority(Array.from(trigger.options), (o) => o.text, (o) => o.value);
       if (!opt) return { ok: false, reason: `Opsi ${fieldName} tidak ada di dropdown` };
       trigger.value = opt.value;
       trigger.dispatchEvent(new Event("input", { bubbles: true }));
@@ -14546,10 +14553,10 @@
       return { ok: false, reason: `Menu opsi tidak muncul untuk ${fieldName}` };
     }
 
-    const target = options.find(
-      (el) =>
-        optionRegex.test((el.textContent || "").trim()) ||
-        optionRegex.test((el.getAttribute?.("data-value") || "").trim())
+    const target = findOptionByPriority(
+      options,
+      (el) => el.textContent || "",
+      (el) => el.getAttribute?.("data-value") || ""
     );
     if (!target) {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -14568,36 +14575,74 @@
   }
 
   const DEFAULT_AUTO_STATUS_FILTER = "BELUM_VERIFIKASI";
+  let lastAutoStatusFilter = DEFAULT_AUTO_STATUS_FILTER;
   const AUTO_STATUS_TRIGGER_RE =
-    /\bStatus(?:\s+Verifikasi)?\b|Status[\s_]?Verifikasi|byStatus|Semua\s+Status|BELUM[\s_]+(?:DI)?VERIFIKASI|\bRESET\b|\bKOREKSI\b|\bSIMPAN\b|\bSELESAI\b/i;
+    /\bStatus(?:\s+Verifikasi)?\b|Status[\s_]?Verifikasi|byStatus|Semua\s+Status|BELUM[\s_]+(?:DI)?VERIFIKASI|\bRESET\b|\b(?:BUTUH[\s_]+)?KOREKSI\b|\bSIMPAN\b|\bSELESAI\b/i;
 
   function normalizeAutoStatusFilter(val) {
-    const raw = String(val ?? "").trim().toUpperCase().replace(/\s+/g, "_");
-    if (raw === "RESET") return "RESET";
-    return DEFAULT_AUTO_STATUS_FILTER;
+    const raw = String(val ?? "").trim().toUpperCase();
+    if (!raw || raw === "__CUSTOM__") return DEFAULT_AUTO_STATUS_FILTER;
+    const cleaned = raw
+      .replace(/[\s/]+/g, "_")
+      .replace(/[^A-Z0-9_-]/g, "")
+      .replace(/_+/g, "_")
+      .replace(/^[-_]+|[-_]+$/g, "");
+    if (!cleaned) return DEFAULT_AUTO_STATUS_FILTER;
+    if (/^BELUM_(?:DI)?VERIFIKASI$/.test(cleaned)) return DEFAULT_AUTO_STATUS_FILTER;
+    return cleaned;
+  }
+
+  function escapeStatusRegex(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function buildAutoStatusPattern(statusFilter) {
+    const norm = normalizeAutoStatusFilter(statusFilter);
+    if (norm === "BELUM_VERIFIKASI") return "BELUM[\\s_]+(?:DI)?VERIFIKASI";
+    if (norm === "KOREKSI") return "(?:BUTUH[\\s_]+)?KOREKSI";
+    return norm
+      .split(/[_\s-]+/)
+      .filter(Boolean)
+      .map(escapeStatusRegex)
+      .join("[\\s_-]+");
+  }
+
+  function getAutoStatusTriggerRegex(statusFilter, prevStatusFilter = lastAutoStatusFilter) {
+    const parts = [buildAutoStatusPattern(statusFilter)];
+    if (prevStatusFilter) parts.push(buildAutoStatusPattern(prevStatusFilter));
+    return new RegExp(`${AUTO_STATUS_TRIGGER_RE.source}|\\b(?:${parts.join("|")})\\b`, "i");
   }
 
   function getAutoStatusOptionRegex(statusFilter) {
-    return normalizeAutoStatusFilter(statusFilter) === "RESET"
-      ? /^RESET$/i
-      : /\bBELUM[\s_]+(?:DI)?VERIFIKASI\b/i;
+    const norm = normalizeAutoStatusFilter(statusFilter);
+    if (norm === "BELUM_VERIFIKASI") {
+      return /\bBELUM[\s_]+(?:DI)?VERIFIKASI\b/i;
+    }
+    if (norm === "KOREKSI") {
+      return [/^KOREKSI$/i, /^BUTUH[\s_]+KOREKSI$/i];
+    }
+    return new RegExp(`^${buildAutoStatusPattern(norm)}$`, "i");
   }
 
   function getAutoStatusChipRegex(statusFilter) {
-    return normalizeAutoStatusFilter(statusFilter) === "RESET"
-      ? /Status\s*:\s*RESET\b/i
-      : /Status\s*:\s*BELUM[\s_]+(?:DI)?VERIFIKASI/i;
+    const norm = normalizeAutoStatusFilter(statusFilter);
+    if (norm === "BELUM_VERIFIKASI") {
+      return /Status\s*:\s*BELUM[\s_]+(?:DI)?VERIFIKASI/i;
+    }
+    return new RegExp(`Status\\s*:\\s*${buildAutoStatusPattern(norm)}\\b`, "i");
   }
 
   async function applySltaUmumFilter(statusFilter = DEFAULT_AUTO_STATUS_FILTER) {
+    const prevStatus = lastAutoStatusFilter;
     const targetStatus = normalizeAutoStatusFilter(statusFilter);
+    lastAutoStatusFilter = targetStatus;
     // Step 1: Open Filter Pencarian panel if Status/Jabatan/Jenis Formasi dropdowns are not visible yet
     await ensureFilterPanelOpen();
 
-    // Step 2: Select Status (BELUM_VERIFIKASI / RESET)
+    // Step 2: Select Status (BELUM_VERIFIKASI / RESET / KOREKSI / Custom)
     const statusRes = await selectFilterDropdown(
       "Status",
-      AUTO_STATUS_TRIGGER_RE,
+      getAutoStatusTriggerRegex(targetStatus, prevStatus),
       getAutoStatusOptionRegex(targetStatus)
     );
 
@@ -14740,13 +14785,15 @@
   }
 
   async function applyS1UmumFilter(targetJabatan = "ALL_S1", statusFilter = DEFAULT_AUTO_STATUS_FILTER) {
+    const prevStatus = lastAutoStatusFilter;
     const targetStatus = normalizeAutoStatusFilter(statusFilter);
+    lastAutoStatusFilter = targetStatus;
     await ensureFilterPanelOpen();
 
-    // Step 2: Select Status (BELUM_VERIFIKASI / RESET)
+    // Step 2: Select Status (BELUM_VERIFIKASI / RESET / KOREKSI / Custom)
     const statusRes = await selectFilterDropdown(
       "Status",
-      AUTO_STATUS_TRIGGER_RE,
+      getAutoStatusTriggerRegex(targetStatus, prevStatus),
       getAutoStatusOptionRegex(targetStatus)
     );
 

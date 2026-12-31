@@ -723,3 +723,79 @@ test("Flexible status filter supports RESET and switching back to BELUM_VERIFIKA
   assert.equal(resBack.ok, true);
   assert.equal(selStatus.value, "BELUM_VERIFIKASI");
 });
+
+test("Flexible status filter supports KOREKSI (priority + BUTUH KOREKSI fallback) and custom status values", async () => {
+  const html = fs.readFileSync(path.join(EXT_DIR, "sidepanel.html"), "utf8");
+  assert.match(html, /<option value="KOREKSI">/);
+  assert.match(html, /<option value="__CUSTOM__">/);
+  assert.match(html, /id="inAutoStatusFilterCustom"/);
+
+  const body = new StubEl("body", { innerText: "" });
+  const selStatus = new StubEl("select", {
+    textContent: "BELUM_VERIFIKASI",
+    options: [
+      { value: "", text: "Semua Status" },
+      { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+      { value: "BUTUH_KOREKSI", text: "BUTUH KOREKSI" },
+      { value: "KOREKSI", text: "KOREKSI" },
+      { value: "PENDING_CEK", text: "PENDING CEK" },
+    ],
+  });
+  selStatus.value = "BELUM_VERIFIKASI";
+  body.appendChild(selStatus);
+  body.appendChild(new StubEl("select", { name: "Jabatan", options: [{ value: "pp", text: "PENGADMINISTRASI PERKANTORAN" }] }));
+  body.appendChild(new StubEl("select", { name: "Jenis Formasi", options: [{ value: "umum", text: "UMUM" }] }));
+  body.appendChild(new StubEl("button", { innerText: "Terapkan" }));
+
+  const { dispatch } = createContentHarness(body);
+
+  const resKoreksi = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "KOREKSI" });
+  assert.equal(resKoreksi.ok, true);
+  assert.equal(selStatus.value, "KOREKSI");
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: BELUM_VERIFIKASI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMismatch = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta", statusFilter: "KOREKSI" });
+  assert.equal(stMismatch.state.filterActive, false);
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: KOREKSI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMatch = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta", statusFilter: "KOREKSI" });
+  assert.equal(stMatch.state.filterActive, true);
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: BUTUH KOREKSI Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stMatchButuh = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta", statusFilter: "KOREKSI" });
+  assert.equal(stMatchButuh.state.filterActive, true);
+
+  const resCustom = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "pending cek" });
+  assert.equal(resCustom.ok, true);
+  assert.equal(selStatus.value, "PENDING_CEK");
+  selStatus.textContent = "PENDING CEK";
+
+  body.innerText =
+    "Daftar Pelamar\nFilter Data: Status: PENDING CEK Jabatan: PENGADMINISTRASI PERKANTORAN Jenis Formasi: UMUM";
+  const stCustom = await dispatch({ type: "GET_SSCASN_PAGE_STATE", mode: "slta", statusFilter: "PENDING_CEK" });
+  assert.equal(stCustom.state.filterActive, true);
+
+  const resBackFromCustom = await dispatch({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "BELUM_VERIFIKASI" });
+  assert.equal(resBackFromCustom.ok, true);
+  assert.equal(selStatus.value, "BELUM_VERIFIKASI");
+
+  const body2 = new StubEl("body", { innerText: "" });
+  const selStatus2 = new StubEl("select", {
+    textContent: "BELUM_VERIFIKASI",
+    options: [
+      { value: "BELUM_VERIFIKASI", text: "BELUM_VERIFIKASI" },
+      { value: "BUTUH_KOREKSI", text: "BUTUH KOREKSI" },
+    ],
+  });
+  body2.appendChild(selStatus2);
+  body2.appendChild(new StubEl("select", { name: "Jabatan", options: [{ value: "pp", text: "PENGADMINISTRASI PERKANTORAN" }] }));
+  body2.appendChild(new StubEl("select", { name: "Jenis Formasi", options: [{ value: "umum", text: "UMUM" }] }));
+  body2.appendChild(new StubEl("button", { innerText: "Terapkan" }));
+  const { dispatch: dispatch2 } = createContentHarness(body2);
+  const resFallback = await dispatch2({ type: "APPLY_SLTA_UMUM_FILTER", statusFilter: "KOREKSI" });
+  assert.equal(resFallback.ok, true);
+  assert.equal(selStatus2.value, "BUTUH_KOREKSI");
+});
